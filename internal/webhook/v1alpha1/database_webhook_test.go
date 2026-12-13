@@ -1,23 +1,25 @@
-package v1alpha1
+package webhookv1alpha1
 
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
 )
 
 var _ = Describe("Database Webhook", func() {
-	var database *Database
+	var database *mysqlv1alpha1.Database
 
 	DescribeTable("Name rules",
 		func(name string) {
-			database = &Database{
+			database = &mysqlv1alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "namerules",
 					Namespace: "default",
 				},
-				Spec: DatabaseSpec{
+				Spec: mysqlv1alpha1.DatabaseSpec{
 					Name: name,
 				},
 			}
@@ -32,12 +34,12 @@ var _ = Describe("Database Webhook", func() {
 
 	Describe("Changing names", func() {
 		BeforeEach(func() {
-			database = &Database{
+			database = &mysqlv1alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test",
 					Namespace: "default",
 				},
-				Spec: DatabaseSpec{
+				Spec: mysqlv1alpha1.DatabaseSpec{
 					Name: "test",
 				},
 			}
@@ -68,18 +70,18 @@ var _ = Describe("Database Webhook", func() {
 	})
 
 	var _ = Describe("Charset and Collation", func() {
-		var database *Database
+		var database *mysqlv1alpha1.Database
 
 		DescribeTable("Charset and Collation rules on create",
 			func(name string, charset string, collation string, expectError bool, expectedError string, expectedWarnings admission.Warnings) {
-				database = &Database{
+				database = &mysqlv1alpha1.Database{
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "comborules",
 						Namespace: "default",
 					},
-					Spec: DatabaseSpec{
+					Spec: mysqlv1alpha1.DatabaseSpec{
 						Name: name,
-						AdminConnection: AdminConnectionRef{
+						AdminConnection: mysqlv1alpha1.AdminConnectionRef{
 							Name: ServerAdminConnection.Name,
 						},
 						CharacterSet: charset,
