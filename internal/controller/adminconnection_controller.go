@@ -175,40 +175,42 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Ch
 }
 
 // charsetDefaultCollations determines the default collation for every
-// charset. MariaDB and MySQL <= 8.0 mark it in the Default column of
-// SHOW COLLATION; MySQL 8.0.3+ dropped that column entirely, so fall
-// back to the "Default collation" column of a single SHOW CHARACTER SET
-// scan. The row-map access must stay optional throughout: gorm surfaces
-// absent columns as nil and a bare type assertion panics the reconcile.
+// charset. Servers disagree on where this is discoverable: MariaDB and
+// MySQL <= 8.0 mark it in the Default column of SHOW COLLATION;
+// MariaDB 11.4+ leaves some charsets unmarked (its own server default,
+// utf8mb4_uca1400_ai_ci, is invisible to every catalog); some MySQL
+// 8.0.3+ builds drop the column entirely. The "Default collation"
+// column of SHOW CHARACTER SET is complete everywhere observed, so it
+// fills any gaps. Row-map access must stay optional throughout: gorm
+// surfaces absent columns as nil and a bare type assertion panics the
+// reconcile.
 func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB, results []map[string]interface{}) map[string]string {
 
 	defaults := make(map[string]string)
-	hasDefaultColumn := false
+	known := make(map[string]bool)
 
 	for _, row := range results {
-		if isDefault, ok := row["Default"].(string); ok {
-			hasDefaultColumn = true
-			if isDefault == "Yes" {
-				if charset, ok := row["Charset"].(string); ok {
-					if collation, ok := row["Collation"].(string); ok {
-						defaults[charset] = collation
-					}
-				}
+		charset, charsetOk := row["Charset"].(string)
+		collation, collationOk := row["Collation"].(string)
+		if charsetOk && collationOk {
+			known[charset] = true
+			if isDefault, ok := row["Default"].(string); ok && isDefault == "Yes" {
+				defaults[charset] = collation
 			}
 		}
 	}
 
-	if !hasDefaultColumn {
-		var rows []map[string]interface{}
-		tx := db.Raw("SHOW CHARACTER SET").Scan(&rows)
-		if tx.Error != nil {
-			r.Log.Error(tx.Error, "Failed to query default collations via SHOW CHARACTER SET")
-			return defaults
-		}
-		for _, row := range rows {
-			charset, charsetOk := row["Charset"].(string)
-			collation, collationOk := row["Default collation"].(string)
-			if charsetOk && collationOk {
+	var charsets []map[string]interface{}
+	tx := db.Raw("SHOW CHARACTER SET").Scan(&charsets)
+	if tx.Error != nil {
+		r.Log.Error(tx.Error, "Failed to query default collations via SHOW CHARACTER SET")
+		return defaults
+	}
+	for _, row := range charsets {
+		charset, charsetOk := row["Charset"].(string)
+		collation, collationOk := row["Default collation"].(string)
+		if charsetOk && collationOk && known[charset] {
+			if _, marked := defaults[charset]; !marked {
 				defaults[charset] = collation
 			}
 		}

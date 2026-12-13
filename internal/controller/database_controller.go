@@ -273,7 +273,23 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 			})
 			return true
 		}
-		// Charset found, collation not offered for it.
+		// Charset found, collation not offered for it. One exception: the
+		// catalogs (SHOW COLLATION / INFORMATION_SCHEMA.COLLATIONS) do not
+		// expose every server default. MariaDB 11.4+ defaults its server
+		// collation to utf8mb4_uca1400_ai_ci, which is absent from both
+		// catalogs entirely - yet the pair the server itself reports as its
+		// defaults is valid by definition, whatever the catalog says.
+		if charset == adminConnection.Status.CharacterSet &&
+			collation == adminConnection.Status.Collation {
+			meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
+				Type:               mysqlv2alpha1.DatabaseValid,
+				Status:             metav1.ConditionTrue,
+				Reason:             mysqlv2alpha1.DatabaseReasonValidationSucceeded,
+				Message:            "Charset and collation combination valid for this server.",
+				ObservedGeneration: database.Generation,
+			})
+			return true
+		}
 		meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
 			Type:               mysqlv2alpha1.DatabaseValid,
 			Status:             metav1.ConditionFalse,
