@@ -60,7 +60,7 @@ spec:
               name:
                 maxLength: 64
                 minLength: 1
-                pattern: ^[^\\/?%*:|"<>.]{1,64}$
+                pattern: ^[^\\/?%*:|"<>.\x60]{1,64}$
                 type: string
                 x-kubernetes-validations:
                 - message: name is immutable
@@ -243,8 +243,8 @@ spec:
                 type: string
                 x-kubernetes-validations:
                 - message: 'name must not contain any of: question mark, percent,
-                    asterisk, colon, pipe, angle brackets, or period'
-                  rule: self.matches('^[^?%*:|<>.]{1,64}$')
+                    asterisk, colon, pipe, backtick, angle brackets, or period'
+                  rule: self.matches('^[^?%*:|<>.\x60]{1,64}$')
                 - message: name is immutable
                   rule: self == oldSelf
             required:

@@ -30,7 +30,7 @@ type DatabaseSpec struct {
 	AdminConnection AdminConnectionRef `json:"adminConnection"`
 	// +kubebuilder:validation:MinLength:=1
 	// +kubebuilder:validation:MaxLength:=64
-	// +kubebuilder:validation:Pattern=`^[^\\/?%*:|"<>.]{1,64}$`
+	// +kubebuilder:validation:Pattern=`^[^\\/?%*:|"<>.\x60]{1,64}$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="name is immutable"
 	Name string `json:"name"`
 	// +kubebuilder:validation:MaxLength:=64
