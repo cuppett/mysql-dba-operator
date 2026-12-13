@@ -31,7 +31,7 @@ type DatabaseSpec struct {
 	// not contain the characters `? % * : | < > .`.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
-	// +kubebuilder:validation:XValidation:rule="self.matches('^[^?%*:|<>.]{1,64}$')",message="name must not contain any of: question mark, percent, asterisk, colon, pipe, angle brackets, or period"
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[^?%*:|<>.\\x60]{1,64}$')",message="name must not contain any of: question mark, percent, asterisk, colon, pipe, backtick, angle brackets, or period"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="name is immutable"
 	// +required
 	Name string `json:"name,omitempty"`

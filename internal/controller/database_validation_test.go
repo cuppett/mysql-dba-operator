@@ -53,6 +53,7 @@ var _ = Describe("Database validation", func() {
 		Entry("should not allow names with backslash", `test\test`),
 		Entry("should not allow names with question mark", "test?test"),
 		Entry("should not allow names with asterisks", "test*test"),
+		Entry("should not allow names with backticks", "test`test"),
 		Entry("should not allow long names", "test0123456789012345678901234567890123456789012345678901234567890123456789"),
 	)
 

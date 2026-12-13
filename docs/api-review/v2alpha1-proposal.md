@@ -17,6 +17,24 @@ on `api/v2alpha1` from the first commit.
   as `characterSet`, `collate`, `host` always serialize. Wire-visible breakage
   risk on any v2alpha1 retrofit; fixed cleanly by changing the tags - and the
   CRD requirement semantics - in v2alpha1 only.
+* **Unconstrained wildcard patterns (allowedNamespaces)** — admission never
+  validated pattern shape: `*` alone granted allow-everything (the runtime's
+  empty-prefix prefix match), and malformed patterns (`te*t`, `**`) were
+  silently unmatchable. The runtime matcher itself was (and remains)
+  trailing-star prefix matching only - no path.Match, no regexp - but supply
+  and semantics could disagree, which is its own availability/authorization
+  footgun. v2alpha1 closes the supply side with the CEL shape rule
+  (see section 3); bare `*` is deliberately no longer expressible.
+* **Backtick was never excluded from the database name charset** — the old
+  webhook-era regex class and every rule since omitted the one character
+  that breaks out of the operator's backtick-wrapped SQL
+  (`CREATE/ALTER/DROP DATABASE \`` + name + ``\``, and the GRANT ... ON
+  statement). Usernames and auth strings are `Escape()`d, but names are not.
+  Fixed in both versions' schemas with a `\x60` exclusion and a regression
+  test (`test\`test` is rejected at admission). v2alpha1 additionally CEL
+  validates grant tokens (`^[A-Z][A-Z_]+$` style rule), closing the raw
+  interpolation of spec.grants into GRANT statements that v1alpha1 allows
+  until Stage B retires it.
 * `DatabaseStatus.Port` (json:"port", no omitempty, schema minimum 1024) must
   be populated before **any** status write; a status update on a fresh object
   is rejected by the API server (`status.port: Invalid value: 0`). This bit
@@ -83,8 +101,9 @@ better error messages (OpenShift preferredmarkers).
    * `allowedNamespaces` stays policy data on the AdminConnection, but with a
      split enforcement model:
      - CEL on the AdminConnection CRD validates the *shape* of each entry
-       (namespace names or trailing-`*` prefix patterns only - replacing the
-       arbitrary Go path.Match wildcard classes).
+       (namespace names or trailing-`*` prefix patterns only - matching the
+       trailing-star prefix semantics the reconciler has always implemented;
+       bare `*` (allow-all) is deliberately not expressible).
      - The *match* is enforced in-process at reconcile time
        (`GetAdminConnection`), because it requires cross-resource reads that
        structural-schema CEL and ValidatingAdmissionPolicy params cannot
