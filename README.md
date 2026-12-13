@@ -1,9 +1,35 @@
 # MySQL DBA Operator
 
 This operator does **not** provision MySQL database servers.
-It works against and within existing database servers.
+It works against and within existing database servers (MySQL and MariaDB).
 It helps user applications by allowing provisioning of individual
 databases and database users inside an existing MySQL database server.
+
+The current API version is **v2alpha1** — a breaking redesign of the
+original v1alpha1 API, conformant to the OpenShift API conventions
+(see [docs/api-review/v2alpha1-proposal.md](docs/api-review/v2alpha1-proposal.md)
+for the full rationale). There is **no conversion path** from v1alpha1:
+existing resources must be recreated from manifests.
+
+## Design highlights
+
+* **No admission webhook server.** Everything the old webhook validated
+  at admission is either enforced by CEL rules in the CustomResourceDefinition
+  schema (object-local and immutable facts) or by the reconciler
+  (cross-resource facts), reported via standard `metav1.Condition`s on
+  each resource. The operator runs with a smaller footprint and less
+  wiring: no cert-manager, no per-webhook RBAC, no secret plumbing.
+* **Charset/collation validation happens in the reconciler** against the
+  capabilities reported in the AdminConnection status (what the live
+  server actually offers) and surfaces as the `Valid` condition.
+* **Namespace permissions** on each AdminConnection are enforced by the
+  reconciler and reported as `Valid=False / NamespaceNotPermitted`
+  conditions on the referring resources.
+* **Admission-time fences are CVE-conscious**: database names exclude
+  the quoting characters that the operator's SQL builders cannot
+  safely wrap (including backtick), namespace patterns admit only
+  exactly the trailing-`*` prefix grammar the matcher implements, and
+  grant tokens are CEL-validated privilege names.
 
 ## Types
 
@@ -11,41 +37,53 @@ databases and database users inside an existing MySQL database server.
 
 Database servers can be provisioned separately and then made available
 for use with this operator by defining an <code>AdminConnection</code>.
-<code>AdminConnection</code> resources can be created in any namespace 
+<code>AdminConnection</code> resources can be created in any namespace
 separate from user applications.
 
 Sample:
 
 <pre>
-apiVersion: mysql.apps.cuppett.dev/v1alpha1
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
 kind: AdminConnection
 metadata:
   name: db1
   namespace: cuppett
 spec:
   host: 172.25.234.155.nip.io
-  adminPassword:
+  port: 3306            # optional, defaults to 3306
+  adminUser:            # optional, defaults to root
     secretKeyRef:
-      name: mysql
+      name: mysql-admin
+      key: username
+  adminPassword:        # optional, defaults to an empty password
+    secretKeyRef:
+      name: mysql-admin
       key: database-root-password
   allowedNamespaces:
     - tenant1
     - openshift-*
-    - blog-*
 </pre>
 
-<code>adminUser</code> can be defined similarly to <code>adminPassword</code>.
-The default username is 'root' and the default password is an empty string.
-<code>host</code> is required to be a valid hostname.
+<code>host</code> is required to be a valid hostname. The status reports the
+server's default <code>characterSet</code>/<code>collation</code>, the full set of
+offered charsets/collations, the detected <code>serverFlavor</code>
+(MySQL or MariaDB) and <code>serverVersion</code>, and a
+<code>controlDatabase</code> used for bookkeeping.
 
-<code>allowedNamespaces</code> is there to enable usage of the admin connection for provisioning only where desired.
-By default, only the namespace containing the <code>AdminConnection</code> is permitted (and does not need specified).
-Allows specifying prefix by adding a trailing '*' character (e.g. blog-*).
+<code>allowedNamespaces</code> enables usage of the admin connection for
+provisioning only where desired. By default, only the namespace
+containing the <code>AdminConnection</code> is permitted (and does not need to
+be specified). Entries are either exact namespace names or a prefix
+pattern with a single trailing <code>*</code> — enforced by CEL at admission.
+A bare <code>*</code> (allow all namespaces) is deliberately not expressible;
+grant namespace-wide access by listing each namespace or by pinning
+down the set of prefixes that need it.
 
-With each <code>AdminConnection</code> an administrative database is created and updated to track the objects
-provisioned with this operator.
-This database helps ensure that unique UID, name and namespace databases are created and that those previously
-existing or provisioned in other namespaces are not overridden, commandeered or inadvertently removed.
+With each <code>AdminConnection</code> an administrative database is created and
+updated to track the objects provisioned with this operator. This
+database helps ensure that unique UID, name and namespace databases
+are created and that those previously existing or provisioned in other
+namespaces are not overridden, commandeered or inadvertently removed.
 
 The following tables are created and updated as objects are created/destroyed:
 
@@ -79,77 +117,109 @@ mysql> describe zz_dba_operator.managed_users;
 
 ### Database
 
-Once you have an <code>AdminConnection</code> resource, you can create a <code>Database</code>
-resource. Creating a new <code>Database</code> resource effectively triggers a <sql>CREATE DATABASE</sql> 
-against the server to match the specification in your custom resource.
+Once you have an <code>AdminConnection</code> resource, you can create a
+<code>Database</code> resource. Creating a new <code>Database</code> resource effectively
+triggers a <sql>CREATE DATABASE</sql> against the server to match the
+specification in your custom resource.
 
 Sample:
 
 <pre>
-apiVersion: mysql.apps.cuppett.dev/v1alpha1
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
 kind: Database
 metadata:
   name: mydb
   namespace: customer-ns
 spec:
   adminConnection:
-    namespace: cuppett /* Optional */
+    namespace: cuppett   /* Optional, defaults to the object namespace */
     name: db1
   name: mydb
-  characterSet: utf8
-  collate: utf8_general_ci
+  characterSet: utf8mb4       /* Optional, server default applied when empty */
+  collate: utf8mb4_general_ci /* Optional, character set default applied when empty */
 </pre>
 
-Modifications to either <code>characterSet</code> or <code>collate</code> trigger
-changes to the database defaults. 
-Updates to <code>name</code> are rejected by CEL validation rules in the
-CustomResourceDefinition schema (immutable, pattern-constrained). 
-The character set/collation combination itself is validated by the operator
-against the capabilities reported by the admin connection and surfaced as the
-<code>Valid</code> status condition.
+Modifications to <code>characterSet</code> or <code>collate</code> trigger changes to the
+database defaults. Updates to <code>name</code> are rejected at admission by a CEL
+immutability rule in the CustomResourceDefinition schema; the name is
+also pattern-constrained (no <code>? % * : | < > .</code>, no backtick).
+
+The character set/collation combination itself is validated by the
+operator against the capabilities reported by the admin connection and
+surfaced as the <code>Valid</code> status condition, with reasons such as
+<code>CharsetNotSupported</code>, <code>CollationNotSupported</code> and
+<code>CollationNotDefault</code>.
 
 ### DatabaseUser
 
-Finally, you can create a <code>DatabaseUser</code> resource to programmatically create
-users and control a few attributes and permissions for the user. 
-This object used to drive <sql>CREATE USER</sql> and <sql>ALTER USER</sql> operations within
-the database.
+Finally, you can create a <code>DatabaseUser</code> resource to programmatically
+create users and control a few attributes and permissions for the user.
+This object drives <sql>CREATE USER</sql>, <sql>ALTER USER</sql> and
+<sql>RENAME USER</sql> operations within the database — renaming the user
+in the spec renames it on the server.
 
 Sample:
+
 <pre>
-apiVersion: mysql.apps.cuppett.dev/v1alpha1
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
 kind: DatabaseUser
 metadata:
   name: cuppett
   namespace: customer-ns
 spec:
   adminConnection:
-    namespace: cuppett /* Optional */
+    namespace: cuppett   /* Optional, defaults to the object namespace */
     name: db1
   username: cuppett
-  identification:
-    authPlugin: ''
-    clearText: true
-    authString:
-      secretKeyRef:
-        name: db-password
-        key: password
+  authentication:
+    secretRef:
+      name: db-password
+      key: password
+    generate:            /* Optional password generation policy */
+      length: 20
+  tlsOptions:
+    required: none       /* none (default) or required */
   databasePermissions:
-  - databaseName: mydb
-    grants: /* Optional */
+  - name: mydb
+    grants:
     - SELECT
     - INSERT
     - UPDATE
     - DELETE
 </pre>
 
-<code>databasePermissions</code> is a list of <code>Database</code> object names in the cluster (not names in the database server).
-This allows for maintaining correct constraints and permission controls via both systems (Kubernetes and MySQL).
+<code>databasePermissions</code> is a list of <code>Database</code> object names in the
+cluster (not names in the database server). This allows for maintaining
+correct constraints and permission controls via both systems
+(Kubernetes and MySQL). Grant tokens are CEL-validated privilege names
+in upper case; use <code>ALL</code> to grant everything on a database.
 
-> NOTE: Optional <code>authString</code> references a <code>v1.Secret</code> created by the user.
-The <code>v1.Secret</code> will have <code>ownerReferences</code> updated to belong to the operator once consumed.
-This is to facilitate one-use passwords and automatically clean them up or scrub them when the user is
-removed/dropped.
+<code>authentication</code> configures how the user authenticates:
+
+* <code>secretRef</code> references a <code>v1.Secret</code> key holding the **plaintext**
+  password. Provisioning pre-hashed auth strings — a v1alpha1 feature
+  that relied on deprecated server syntax — is no longer supported.
+* <code>plugin</code> selects the authentication plugin (e.g.
+  <code>mysql_native_password</code>, <code>caching_sha2_password</code>); when empty, the
+  server default is used. The value is shape-validated at admission;
+  a plugin the server does not support fails when the change is applied
+  and the operator retries with the error recorded.
+* <code>generate</code> describes the password generation policy used when the
+  referenced secret does not exist yet: <code>length</code> (8-128, default 20)
+  and optional counts for special, numeric and uppercase characters
+  (omit a count to default to one; zero is a valid, explicit choice).
+
+> NOTE: When the referenced secret does not exist, the operator creates
+> it with a generated password per the <code>generate</code> policy (or the
+> historical default of 24 characters). Once consumed, the secret's
+> <code>ownerReferences</code> are updated to belong to the operator. This
+> facilitates one-use passwords and automatic cleanup when the user is
+> removed/dropped.
+
+Administrators can also spot refusals without reading operator logs: a
+DatabaseUser (or Database) in a namespace not permitted by its
+AdminConnection reports <code>Valid=False</code> with reason
+<code>NamespaceNotPermitted</code>.
 
 ## Development & Testing
 
@@ -158,7 +228,8 @@ removed/dropped.
 * [Kubebuilder](https://book.kubebuilder.io/quick-setup.html) (scaffold/CLI, v4+)
 * [Kustomize](https://kubectl.docs.kubernetes.io/installation/kustomize/)
 * [Testcontainers for Go](https://golang.testcontainers.org/)
-* [Docker](https://docs.docker.com/get-docker/) -or- [Podman](https://podman.io/getting-started/installation)
+* [Docker](https://docs.docker.com/get-docker/) -or- [Podman](https://podman.io/getting-started/installation) (rootless works; the suite sets
+  <code>DOCKER_HOST</code> to the podman socket)
 
 ### Testing
 
@@ -168,10 +239,24 @@ Ensure you've installed the prerequisites above.
 make test
 ```
 
+The suite runs against envtest (Kubernetes 1.37 assets) plus a real
+MySQL/MariaDB container via testcontainers. Set <code>MYSQL_IMAGE</code> to run
+it against a different server image; CI covers the LTS lines
+(MariaDB 11.4/11.8, MySQL 8.4/9.7) against envtest 1.36 and 1.37.
+
+API conformance to the OpenShift conventions is gated in-repo:
+
+```bash
+make lint-api
+```
+
 ### Lineage
 
 Operator originally built using [Operator SDK 1.3.0](https://v1-3-x.sdk.operatorframework.io/) and
 maintained on Operator SDK scaffolding through 1.32.0.<br />
-Operator currently built using [Kubebuilder v4](https://book.kubebuilder.io/) —
+Operator currently built using [Kubebuilder v4](https://book.kubebuilder.io/)
+with Go 1.26, Kubernetes 1.37 and controller-runtime v0.25 —
 see [docs/api-review/v2alpha1-proposal.md](docs/api-review/v2alpha1-proposal.md)
-for the API modernization plan.
+for the API modernization plan and
+[docs/api-review/v1alpha1-findings.txt](docs/api-review/v1alpha1-findings.txt)
+for the recorded findings that drove the v2alpha1 redesign.
