@@ -102,8 +102,11 @@ spec:
 
 Modifications to either <code>characterSet</code> or <code>collate</code> trigger
 changes to the database defaults. 
-Updates to <code>name</code> are rejected by a
-validating webhook. 
+Updates to <code>name</code> are rejected by CEL validation rules in the
+CustomResourceDefinition schema (immutable, pattern-constrained). 
+The character set/collation combination itself is validated by the operator
+against the capabilities reported by the admin connection and surfaced as the
+<code>Valid</code> status condition.
 
 ### DatabaseUser
 
@@ -152,7 +155,7 @@ removed/dropped.
 
 ### Prerequisites
 
-* [Operator SDK](https://sdk.operatorframework.io/docs/installation/)
+* [Kubebuilder](https://book.kubebuilder.io/quick-setup.html) (scaffold/CLI, v4+)
 * [Kustomize](https://kubectl.docs.kubernetes.io/installation/kustomize/)
 * [Testcontainers for Go](https://golang.testcontainers.org/)
 * [Docker](https://docs.docker.com/get-docker/) -or- [Podman](https://podman.io/getting-started/installation)
@@ -167,5 +170,8 @@ make test
 
 ### Lineage
 
-Operator originally built using [Operator SDK 1.3.0](https://v1-3-x.sdk.operatorframework.io/)<br />
-Operator currently built using [Operator SDK 1.32.0](https://v1-29-x.sdk.operatorframework.io/)
+Operator originally built using [Operator SDK 1.3.0](https://v1-3-x.sdk.operatorframework.io/) and
+maintained on Operator SDK scaffolding through 1.32.0.<br />
+Operator currently built using [Kubebuilder v4](https://book.kubebuilder.io/) —
+see [docs/api-review/v2alpha1-proposal.md](docs/api-review/v2alpha1-proposal.md)
+for the API modernization plan.
