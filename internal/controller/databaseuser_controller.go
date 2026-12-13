@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
+
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"gorm.io/gorm"
 	v1 "k8s.io/api/core/v1"
@@ -333,6 +335,13 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 		Namespace: loop.instance.Namespace,
 		Name:      loop.instance.Name,
 		Username:  loop.instance.Spec.Username,
+		// Gorm Save() issues an UPDATE-first carrying the struct's zero
+		// timestamps; MySQL 9.x strict mode rejects the zero date with
+		// Error 1292, which also disables gorm's zero-rows INSERT
+		// fallback - so the ownership row is never written and every
+		// later reconcile reports Ownership failed. Stamp real times.
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
 	}
 
 	tx := loop.db.Save(&managedUser)
@@ -365,6 +374,9 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 			Namespace: loop.instance.Namespace,
 			Name:      loop.instance.Name,
 			Username:  loop.instance.Spec.Username,
+			// See userCreate: zero timestamps break Save() on MySQL 9.x.
+			CreatedAt: time.Now(),
+			UpdatedAt: time.Now(),
 		}
 
 		tx := loop.db.Save(&managedUser)
