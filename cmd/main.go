@@ -36,7 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsServer "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	controller "github.com/cuppett/mysql-dba-operator/internal/controller"
 	// +kubebuilder:scaffold:imports
 )
@@ -49,7 +49,7 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
-	utilruntime.Must(mysqlv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(mysqlv2alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 

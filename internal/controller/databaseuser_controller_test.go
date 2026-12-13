@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"time"
 
-	. "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
+	. "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
 
 var _ = Describe("DatabaseUser", func() {
@@ -107,7 +107,7 @@ var _ = Describe("DatabaseUser", func() {
 				// Fetch a fresh DatabaseUser
 				err = k8sClient.Get(ctx, databaseNamespacedName, databaseUser)
 				Expect(err).ToNot(HaveOccurred())
-				databaseUser.Spec.TlsOptions.Required = true
+				databaseUser.Spec.TlsOptions = &TlsOptions{Required: TlsRequired}
 				err = k8sClient.Update(ctx, databaseUser)
 				return err
 			}).WithContext(ctx).Should(BeNil())
@@ -177,7 +177,7 @@ var _ = Describe("DatabaseUser", func() {
 						Name: ServerAdminConnection.Name,
 					},
 					Username: username,
-					DatabaseList: []DatabasePermission{
+					DatabasePermissions: []DatabasePermission{
 						{
 							Name: "test-database-grant",
 							Grants: []string{
@@ -218,7 +218,7 @@ var _ = Describe("DatabaseUser", func() {
 				// Fetch a fresh DatabaseUser
 				err = k8sClient.Get(ctx, databaseNamespacedName, databaseUser)
 				Expect(err).ToNot(HaveOccurred())
-				databaseUser.Spec.TlsOptions.Required = true
+				databaseUser.Spec.TlsOptions = &TlsOptions{Required: TlsRequired}
 				err = k8sClient.Update(ctx, databaseUser)
 				return err
 			}).WithContext(ctx).Should(BeNil())

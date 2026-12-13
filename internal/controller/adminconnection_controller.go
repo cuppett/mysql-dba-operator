@@ -28,9 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"time"
+	"strings"
 
-	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
 
 // AdminConnectionReconciler reconciles a AdminConnection object
@@ -55,7 +55,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	_ = r.Log.WithValues("AdminConnection", req.NamespacedName)
 
 	// Fetch the AdminConnection instance
-	instance := &mysqlv1alpha1.AdminConnection{}
+	instance := &mysqlv2alpha1.AdminConnection{}
 	err := r.Client.Get(ctx, req.NamespacedName, instance)
 	if err != nil {
 		if errors.IsNotFound(err) {
@@ -71,7 +71,8 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	// No matter what, we're saving out the timestamp and the loop.
-	instance.Status.SyncTime = metav1.NewTime(time.Now())
+	now := metav1.Now()
+	instance.Status.SyncTime = &now
 	defer r.Status().Update(ctx, instance)
 
 	// Establish the database connection
@@ -99,6 +100,20 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 
+	// Detect the server flavor and version. The auth dialect used when
+	// provisioning users (e.g. mysql_native_password vs
+	// caching_sha2_password) depends on this.
+	version, err := r.getVariable("version", db)
+	if err != nil {
+		instance.Status.Message = "Failed to retrieve server version"
+		return ctrl.Result{}, err
+	}
+	instance.Status.ServerVersion = version
+	instance.Status.ServerFlavor = "MySQL"
+	if strings.Contains(version, "MariaDB") {
+		instance.Status.ServerFlavor = "MariaDB"
+	}
+
 	instance.Status.Message = "Successfully pinged database"
 	instance.Status.ControlDatabase = orm.DatabaseName
 	return ctrl.Result{}, nil
@@ -107,7 +122,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 func (r *AdminConnectionReconciler) getVariable(name string, db *gorm.DB) (string, error) {
 
 	var results []map[string]interface{}
-	query := "SHOW VARIABLES LIKE '" + mysqlv1alpha1.Escape(name) + "'"
+	query := "SHOW VARIABLES LIKE '" + mysqlv2alpha1.Escape(name) + "'"
 	tx := db.Raw(query).Scan(&results)
 	if tx.Error != nil {
 		return "", tx.Error
@@ -120,9 +135,9 @@ func (r *AdminConnectionReconciler) getVariable(name string, db *gorm.DB) (strin
 	return results[0]["Value"].(string), nil
 }
 
-func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv1alpha1.Charset, error) {
+func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Charset, error) {
 
-	var toReturn []mysqlv1alpha1.Charset
+	var toReturn []mysqlv2alpha1.Charset
 
 	query := "SHOW COLLATION WHERE Charset IS NOT NULL"
 	var results []map[string]interface{}
@@ -131,37 +146,65 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv1alpha1.Ch
 		return toReturn, tx.Error
 	}
 
-	var collation, charset string
-	var isDefault bool
-	var sortedResults map[string][]mysqlv1alpha1.Collation
-	sortedResults = make(map[string][]mysqlv1alpha1.Collation)
+	var collation, charset, defaultCollation string
+	var sortedResults map[string][]mysqlv2alpha1.Collation
+	sortedResults = make(map[string][]mysqlv2alpha1.Collation)
+	defaults := make(map[string]string)
 	for _, row := range results {
 		collation = row["Collation"].(string)
 		charset = row["Charset"].(string)
-		isDefault = row["Default"].(string) == "Yes"
 
 		if _, ok := sortedResults[charset]; !ok {
-			sortedResults[charset] = make([]mysqlv1alpha1.Collation, 0)
+			sortedResults[charset] = make([]mysqlv2alpha1.Collation, 0)
 		}
-		sortedResults[charset] = append(sortedResults[charset], mysqlv1alpha1.Collation{
-			Name:    collation,
-			Default: isDefault,
+		sortedResults[charset] = append(sortedResults[charset], mysqlv2alpha1.Collation{
+			Name: collation,
 		})
+		// SHOW COLLATION marks the default collation for each charset.
+		if row["Default"].(string) == "Yes" {
+			defaults[charset] = collation
+		}
 	}
 
 	for charset, collations := range sortedResults {
-		toReturn = append(toReturn, mysqlv1alpha1.Charset{
-			Name:       charset,
-			Collations: collations,
+		defaultCollation = defaults[charset]
+		if defaultCollation == "" {
+			// MySQL 8.4/9.x no longer reports a Default column for
+			// SHOW COLLATION; fall back to the server's default for
+			// the charset as reported by SHOW CHARACTER SET.
+			defaultCollation = r.charsetDefaultCollation(db, charset)
+		}
+		toReturn = append(toReturn, mysqlv2alpha1.Charset{
+			Name:             charset,
+			DefaultCollation: defaultCollation,
+			Collations:       collations,
 		})
 	}
 
 	return toReturn, nil
 }
 
+// charsetDefaultCollation falls back to SHOW CHARACTER SET for the default
+// collation of a charset. Newer MySQL versions do not populate the Default
+// column of SHOW COLLATION.
+func (r *AdminConnectionReconciler) charsetDefaultCollation(db *gorm.DB, charset string) string {
+
+	query := "SHOW CHARACTER SET LIKE '" + mysqlv2alpha1.Escape(charset) + "'"
+	var results []map[string]interface{}
+	tx := db.Raw(query).Scan(&results)
+	if tx.Error != nil || len(results) != 1 {
+		return ""
+	}
+
+	if value, ok := results[0]["Default collation"].(string); ok {
+		return value
+	}
+	return ""
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *AdminConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&mysqlv1alpha1.AdminConnection{}).
+		For(&mysqlv2alpha1.AdminConnection{}).
 		Complete(r)
 }

@@ -1,0 +1,21 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: DatabaseUser
+metadata:
+  name: databaseuser-sample
+spec:
+  adminConnection:
+    name: admin-connection-sample
+  username: sample-user
+  authentication:
+    secretRef:
+      name: sample-user-password
+      key: password
+    generate:
+      length: 20
+  databasePermissions:
+    - name: database-sample
+      grants:
+        - SELECT
+        - INSERT
+        - UPDATE
+        - DELETE

@@ -9,7 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
 
 var _ = Describe("AdminConnection_Types", func() {
@@ -17,7 +17,7 @@ var _ = Describe("AdminConnection_Types", func() {
 	Describe("AllowedNamespace", func() {
 		DescribeTable("Namespace rules",
 			func(namespaceList []string, name string, good bool) {
-				adminConnection := &mysqlv1alpha1.AdminConnection{
+				adminConnection := &mysqlv2alpha1.AdminConnection{
 					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unused"},
 				}
 				adminConnection.Spec.AllowedNamespaces = namespaceList
@@ -45,7 +45,7 @@ var _ = Describe("AdminConnection_Types", func() {
 		var gormDB *gorm.DB
 		var err error
 		var managedDatabase *orm.ManagedDatabase
-		var database *mysqlv1alpha1.Database
+		var database *mysqlv2alpha1.Database
 		cache := make(map[types.UID]*orm.ConnectionDefinition)
 		var saveGormDb, createDb bool
 
@@ -58,13 +58,13 @@ var _ = Describe("AdminConnection_Types", func() {
 			gormDB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&orm.ManagedDatabase{})
 
 			newUID := uuid.New()
-			database = &mysqlv1alpha1.Database{
+			database = &mysqlv2alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{
 					UID:       types.UID(newUID.String()),
 					Namespace: "default",
 					Name:      "test",
 				},
-				Spec: mysqlv1alpha1.DatabaseSpec{
+				Spec: mysqlv2alpha1.DatabaseSpec{
 					Name: "test",
 				},
 			}
@@ -173,7 +173,7 @@ var _ = Describe("AdminConnection_Types", func() {
 		var gormDB *gorm.DB
 		var err error
 		var managedUser *orm.ManagedUser
-		var user *mysqlv1alpha1.DatabaseUser
+		var user *mysqlv2alpha1.DatabaseUser
 		cache := make(map[types.UID]*orm.ConnectionDefinition)
 		var saveGormDb, createUser bool
 
@@ -186,13 +186,13 @@ var _ = Describe("AdminConnection_Types", func() {
 			gormDB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&orm.ManagedUser{})
 
 			newUID := uuid.New()
-			user = &mysqlv1alpha1.DatabaseUser{
+			user = &mysqlv2alpha1.DatabaseUser{
 				ObjectMeta: metav1.ObjectMeta{
 					UID:       types.UID(newUID.String()),
 					Namespace: "default",
 					Name:      "test",
 				},
-				Spec: mysqlv1alpha1.DatabaseUserSpec{
+				Spec: mysqlv2alpha1.DatabaseUserSpec{
 					Username: "test",
 				},
 			}
@@ -214,7 +214,7 @@ var _ = Describe("AdminConnection_Types", func() {
 			}
 
 			if createUser {
-				createQuery := "CREATE USER '" + mysqlv1alpha1.Escape(user.Spec.Username) + "'"
+				createQuery := "CREATE USER '" + mysqlv2alpha1.Escape(user.Spec.Username) + "'"
 				tx := gormDB.Exec(createQuery)
 				Expect(tx.Error).To(BeNil())
 			}
@@ -222,7 +222,7 @@ var _ = Describe("AdminConnection_Types", func() {
 
 		JustAfterEach(func() {
 			if createUser {
-				dropQuery := "DROP USER IF EXISTS '" + mysqlv1alpha1.Escape(user.Spec.Username) + "'"
+				dropQuery := "DROP USER IF EXISTS '" + mysqlv2alpha1.Escape(user.Spec.Username) + "'"
 				tx := gormDB.Exec(dropQuery)
 				Expect(tx.Error).To(BeNil())
 			}
