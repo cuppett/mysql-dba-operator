@@ -1,0 +1,138 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
+)
+
+// fetchDatabase fetches a fresh copy of the Database with the given name in
+// the default namespace.
+func fetchDatabase(name string) *mysqlv1alpha1.Database {
+	database := &mysqlv1alpha1.Database{}
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: name}, database)).To(Succeed())
+	return database
+}
+
+var _ = Describe("Database validation", func() {
+
+	DescribeTable("Name rules (enforced by CEL in the CRD schema)",
+		func(name string) {
+			database := &mysqlv1alpha1.Database{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "namerules",
+					Namespace: "default",
+				},
+				Spec: mysqlv1alpha1.DatabaseSpec{
+					Name: name,
+				},
+			}
+			err := k8sClient.Create(ctx, database)
+			Expect(err).To(HaveOccurred())
+		},
+		Entry("should not allow names with backslash", `test\test`),
+		Entry("should not allow names with question mark", "test?test"),
+		Entry("should not allow names with asterisks", "test*test"),
+		Entry("should not allow long names", "test0123456789012345678901234567890123456789012345678901234567890123456789"),
+	)
+
+	Describe("Immutability (enforced by CEL in the CRD schema)", func() {
+		It("should not allow changing spec.name", func() {
+			database := &mysqlv1alpha1.Database{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "immutable-name",
+					Namespace: "default",
+				},
+				Spec: mysqlv1alpha1.DatabaseSpec{
+					Name: "test",
+				},
+			}
+			Expect(k8sClient.Create(ctx, database)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+			})
+
+			fetched := fetchDatabase("immutable-name")
+			fetched.Spec.Name = "test2"
+			err := k8sClient.Update(ctx, fetched)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("name is immutable"))
+		})
+
+		It("should allow changing something else", func() {
+			database := &mysqlv1alpha1.Database{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "mutable-other",
+					Namespace: "default",
+				},
+				Spec: mysqlv1alpha1.DatabaseSpec{
+					Name: "test",
+				},
+			}
+			Expect(k8sClient.Create(ctx, database)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+			})
+
+			fetched := fetchDatabase("mutable-other")
+			fetched.Spec.CharacterSet = "utf8mb4"
+			Expect(k8sClient.Update(ctx, fetched)).To(Succeed())
+		})
+	})
+
+	DescribeTable("Charset and collation validation (reported by the reconciler)",
+		func(name string, charset string, collation string, expectStatus metav1.ConditionStatus, expectReason string) {
+			database := &mysqlv1alpha1.Database{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: "default",
+				},
+				Spec: mysqlv1alpha1.DatabaseSpec{
+					Name: name,
+					AdminConnection: mysqlv1alpha1.AdminConnectionRef{
+						Name: ServerAdminConnection.Name,
+					},
+					CharacterSet: charset,
+					Collate:      collation,
+				},
+			}
+			Expect(k8sClient.Create(ctx, database)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+			})
+
+			Eventually(func() string {
+				condition := meta.FindStatusCondition(fetchDatabase(name).Status.Conditions, mysqlv1alpha1.DatabaseValid)
+				if condition == nil {
+					return ""
+				}
+				return string(condition.Status) + "/" + condition.Reason
+			}, "30s", "1s").Should(Equal(string(expectStatus) + "/" + expectReason))
+		},
+		Entry("Defaults", "default-charset-collate", "", "", metav1.ConditionTrue, mysqlv1alpha1.DatabaseReasonValidationSucceeded),
+		Entry("Good combination", "good-charset-collate", "utf8mb4", "utf8mb4_general_ci", metav1.ConditionTrue, mysqlv1alpha1.DatabaseReasonValidationSucceeded),
+		Entry("Bad charset", "bad-charset", "foo", "", metav1.ConditionFalse, mysqlv1alpha1.DatabaseReasonCharsetNotSupported),
+		Entry("Bad collation for charset", "bad-collate", "utf8mb4", "foo", metav1.ConditionFalse, mysqlv1alpha1.DatabaseReasonCollationNotSupported),
+		Entry("Non default collation for charset", "non-default-collate", "utf8mb4", "utf8mb4_unicode_ci", metav1.ConditionTrue, mysqlv1alpha1.DatabaseReasonCollationNotDefault),
+	)
+})

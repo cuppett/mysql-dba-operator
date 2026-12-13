@@ -1,4 +1,4 @@
-package webhookv1alpha1
+package controller
 
 import (
 	"github.com/cuppett/mysql-dba-operator/orm"
@@ -17,8 +17,11 @@ var _ = Describe("AdminConnection_Types", func() {
 	Describe("AllowedNamespace", func() {
 		DescribeTable("Namespace rules",
 			func(namespaceList []string, name string, good bool) {
-				ServerAdminConnection.Spec.AllowedNamespaces = namespaceList
-				condition := ServerAdminConnection.AllowedNamespace(name)
+				adminConnection := &mysqlv1alpha1.AdminConnection{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unused"},
+				}
+				adminConnection.Spec.AllowedNamespaces = namespaceList
+				condition := adminConnection.AllowedNamespace(name)
 
 				if good {
 					Expect(condition).To(BeTrue())

@@ -25,6 +25,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -139,6 +140,18 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
+	// Validate the requested character set/collation combination against the
+	// capabilities reported for the server in the AdminConnection status.
+	// (Previously enforced by an admission webhook; reported as a status
+	// condition so no webhook server is required.)
+	if !r.validateCharsetCollation(&loop) {
+		err := r.Status().Update(ctx, loop.instance)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, nil
+	}
+
 	// Add finalizer for this CR
 	if !controllerutil.ContainsFinalizer(loop.instance, dbFinalizer) {
 		controllerutil.AddFinalizer(loop.instance, dbFinalizer)
@@ -183,6 +196,90 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	return ctrl.Result{}, err
+}
+
+// validateCharsetCollation checks the effective character set/collation
+// combination against the capabilities reported by the server in the
+// AdminConnection status. It records the result in the DatabaseValid status
+// condition and returns false when reconciliation should not proceed.
+func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext) bool {
+	database := loop.instance
+	adminConnection := loop.adminConnection
+
+	// If there is no admin connection reference, there is nothing to
+	// validate against.
+	if database.Spec.AdminConnection.Name == "" {
+		return true
+	}
+
+	// Effective charset/collation: spec value or the server default.
+	charset := database.Spec.CharacterSet
+	if charset == "" {
+		charset = adminConnection.Status.CharacterSet
+	}
+	collation := database.Spec.Collate
+	if collation == "" {
+		collation = adminConnection.Status.Collation
+	}
+
+	if len(adminConnection.Status.AvailableCharsets) == 0 {
+		// The admin connection has not (yet) reported server capabilities.
+		meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
+			Type:               mysqlv1alpha1.DatabaseValid,
+			Status:             metav1.ConditionFalse,
+			Reason:             mysqlv1alpha1.DatabaseReasonAdminConnectionNotReady,
+			Message:            "Waiting for the AdminConnection to report server character set capabilities.",
+			ObservedGeneration: database.Generation,
+		})
+		return false
+	}
+
+	for _, charsetCollationCombo := range adminConnection.Status.AvailableCharsets {
+		if charsetCollationCombo.Name != charset {
+			continue
+		}
+		for _, collationEntry := range charsetCollationCombo.Collations {
+			if collationEntry.Name != collation {
+				continue
+			}
+			if !collationEntry.Default {
+				meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
+					Type:               mysqlv1alpha1.DatabaseValid,
+					Status:             metav1.ConditionTrue,
+					Reason:             mysqlv1alpha1.DatabaseReasonCollationNotDefault,
+					Message:            "Collation not the default for this charset.",
+					ObservedGeneration: database.Generation,
+				})
+				return true
+			}
+			meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
+				Type:               mysqlv1alpha1.DatabaseValid,
+				Status:             metav1.ConditionTrue,
+				Reason:             mysqlv1alpha1.DatabaseReasonValidationSucceeded,
+				Message:            "Charset and collation combination valid for this server.",
+				ObservedGeneration: database.Generation,
+			})
+			return true
+		}
+		// Charset found, collation not offered for it.
+		meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
+			Type:               mysqlv1alpha1.DatabaseValid,
+			Status:             metav1.ConditionFalse,
+			Reason:             mysqlv1alpha1.DatabaseReasonCollationNotSupported,
+			Message:            "Charset and collation combination not valid for this server.",
+			ObservedGeneration: database.Generation,
+		})
+		return false
+	}
+
+	meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
+		Type:               mysqlv1alpha1.DatabaseValid,
+		Status:             metav1.ConditionFalse,
+		Reason:             mysqlv1alpha1.DatabaseReasonCharsetNotSupported,
+		Message:            "Charset not valid for this server.",
+		ObservedGeneration: database.Generation,
+	})
+	return false
 }
 
 func (r *DatabaseReconciler) databaseExists(loop *DatabaseLoopContext) (bool, error) {
@@ -314,8 +411,14 @@ func (r *DatabaseReconciler) findObjectsForAdminConnection(ctx context.Context, 
 	// Prepare a list of reconcile requests
 	var requests []reconcile.Request
 	for _, db := range databaseList.Items {
+		// An empty spec namespace defaults to the Database's own namespace,
+		// mirroring the resolution used during reconciliation.
+		adminNamespace := db.Namespace
+		if db.Spec.AdminConnection.Namespace != "" {
+			adminNamespace = db.Spec.AdminConnection.Namespace
+		}
 		if db.Spec.AdminConnection.Name == adminConnection.Name &&
-			db.Spec.AdminConnection.Namespace == adminConnection.Namespace {
+			adminNamespace == adminConnection.Namespace {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKeyFromObject(&db),
 			})

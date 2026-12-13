@@ -20,16 +20,18 @@ import (
 	"context"
 	"crypto/tls"
 	"github.com/cuppett/mysql-dba-operator/orm"
-	"github.com/docker/docker/api/types/container"
+	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	. "github.com/testcontainers/testcontainers-go/modules/mysql"
 	"github.com/testcontainers/testcontainers-go/wait"
+	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"os"
 	"path/filepath"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +46,6 @@ import (
 	metricsServer "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
-	webhookv1alpha1 "github.com/cuppett/mysql-dba-operator/internal/webhook/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -97,13 +98,6 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
 
-	webhookInstallOptions := webhook.Options{
-		Host:    testEnv.WebhookInstallOptions.LocalServingHost,
-		Port:    testEnv.WebhookInstallOptions.LocalServingPort,
-		CertDir: testEnv.WebhookInstallOptions.LocalServingCertDir,
-	}
-	webhookServer := webhook.NewServer(webhookInstallOptions)
-
 	metricsOptions := metricsServer.Options{
 		BindAddress:   "0",
 		SecureServing: false,
@@ -112,16 +106,12 @@ var _ = BeforeSuite(func() {
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:         scheme.Scheme,
-		WebhookServer:  webhookServer,
 		LeaderElection: false,
 		Metrics:        metricsOptions,
 	})
 	Expect(err).ToNot(HaveOccurred())
 
 	var connectionCache = make(map[types.UID]*orm.ConnectionDefinition)
-
-	err = webhookv1alpha1.SetupDatabaseWebhookWithManager(mgr)
-	Expect(err).ToNot(HaveOccurred())
 
 	err = (&AdminConnectionReconciler{
 		Client:      mgr.GetClient(),
@@ -168,6 +158,9 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	port, err := mysqlContainer.MappedPort(ctx, "3306")
 	Expect(err).NotTo(HaveOccurred())
+	// network.Port no longer carries an Int() method; parse the numeric part.
+	portNumber, err := strconv.Atoi(strings.Split(port.Port(), "/")[0])
+	Expect(err).NotTo(HaveOccurred())
 
 	ServerAdminConnection = &mysqlv1alpha1.AdminConnection{
 		ObjectMeta: metav1.ObjectMeta{
@@ -176,11 +169,24 @@ var _ = BeforeSuite(func() {
 		},
 		Spec: mysqlv1alpha1.AdminConnectionSpec{
 			Host: hostname,
-			Port: int32(port.Int()),
+			Port: int32(portNumber),
 		},
 	}
 	err = k8sClient.Create(ctx, ServerAdminConnection)
 	Expect(err).NotTo(HaveOccurred())
+
+	// Create a secret for the secret helper tests.
+	secret := v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test",
+			Namespace: "default",
+		},
+		Data: map[string][]byte{
+			"key": []byte("value"),
+		},
+	}
+	err = k8sClient.Create(ctx, &secret)
+	Expect(err).ToNot(HaveOccurred())
 })
 
 var _ = AfterSuite(func() {

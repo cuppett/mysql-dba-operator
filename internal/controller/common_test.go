@@ -1,4 +1,4 @@
-package webhookv1alpha1
+package controller
 
 import (
 	. "github.com/onsi/ginkgo/v2"
