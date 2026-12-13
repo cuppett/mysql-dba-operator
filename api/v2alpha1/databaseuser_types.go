@@ -66,8 +66,9 @@ type DatabaseUserAuthentication struct {
 
 	// plugin is the authentication plugin to use (e.g. mysql_native_password
 	// or caching_sha2_password). When empty, the server default plugin is
-	// used. The value is validated against the plugins the server supports
-	// when the user is reconciled.
+	// used. The value is shape-validated at admission; a plugin the server
+	// does not support fails when the change is applied and is retried
+	// by the reconciler.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
