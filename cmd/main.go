@@ -23,8 +23,6 @@ import (
 	"go.uber.org/zap/zapcore"
 	"k8s.io/apimachinery/pkg/types"
 	"os"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
-
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -35,11 +33,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsServer "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
 	controller "github.com/cuppett/mysql-dba-operator/internal/controller"
-	webhookv1alpha1 "github.com/cuppett/mysql-dba-operator/internal/webhook/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -55,13 +53,16 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
+// +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
+// +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
+
 func main() {
 	var metricsAddr string
 	var enableLeaderElection bool
 	var probeAddr string
 	var connectionCache = make(map[types.UID]*orm.ConnectionDefinition)
 	var enableHTTP2 bool
-	var secureMetrics bool
+	var secureMetrics = true
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", secureMetrics, "If the metrics endpoint should be served securely.")
@@ -86,15 +87,15 @@ func main() {
 		c.NextProtos = []string{"http/1.1"}
 	}
 
-	webhookServerOptions := webhook.Options{
-		TLSOpts: []func(config *tls.Config){disableHTTP2},
-	}
-	webhookServer := webhook.NewServer(webhookServerOptions)
-
 	metricsOptions := metricsServer.Options{
 		BindAddress:   metricsAddr,
 		SecureServing: secureMetrics,
 		TLSOpts:       []func(*tls.Config){disableHTTP2},
+	}
+	// Protect the metrics endpoint with built-in authentication and
+	// authorization (replaces the discontinued kube-rbac-proxy sidecar).
+	if secureMetrics {
+		metricsOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
@@ -103,7 +104,6 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "c5e62347.cuppett.dev",
-		WebhookServer:          webhookServer,
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
@@ -120,10 +120,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = webhookv1alpha1.SetupDatabaseWebhookWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create webhook", "webhook", "Database")
-		os.Exit(1)
-	}
 	if err = (&controller.DatabaseUserReconciler{
 		Client:      mgr.GetClient(),
 		Log:         ctrl.Log.WithName("controller").WithName("DatabaseUser"),

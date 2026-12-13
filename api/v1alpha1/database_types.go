@@ -28,8 +28,10 @@ import (
 // DatabaseSpec defines the desired state of Database
 type DatabaseSpec struct {
 	AdminConnection AdminConnectionRef `json:"adminConnection"`
-	// +kubebuilder:validation:MaxLength:=64
 	// +kubebuilder:validation:MinLength:=1
+	// +kubebuilder:validation:MaxLength:=64
+	// +kubebuilder:validation:Pattern=`^[^\\/?%*:|"<>.]{1,64}$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="name is immutable"
 	Name string `json:"name"`
 	// +kubebuilder:validation:MaxLength:=64
 	// +kubebuilder:validation:Optional
@@ -68,7 +70,38 @@ type DatabaseStatus struct {
 	// +kubebuilder:validation:Maximum=65535
 	// +kubebuilder:validation:Optional
 	Port int32 `json:"port"`
+	// Conditions represent the latest available observations of the Database's state.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +kubebuilder:validation:MaxItems=8
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
+
+// Condition types for Database.
+const (
+	// DatabaseValid indicates whether the spec validates against the
+	// capabilities reported for the server in its admin connection status.
+	DatabaseValid = "Valid"
+)
+
+// Condition reasons for Database.
+const (
+	// DatabaseReasonValidationSucceeded the spec validates for this server.
+	DatabaseReasonValidationSucceeded = "ValidationSucceeded"
+	// DatabaseReasonCharsetNotSupported the requested character set is not
+	// available on the server.
+	DatabaseReasonCharsetNotSupported = "CharsetNotSupported"
+	// DatabaseReasonCollationNotSupported the requested collation is not
+	// available for the requested character set on this server.
+	DatabaseReasonCollationNotSupported = "CollationNotSupported"
+	// DatabaseReasonCollationNotDefault the requested collation is valid but
+	// not the default for the requested character set.
+	DatabaseReasonCollationNotDefault = "CollationNotDefault"
+	// DatabaseReasonAdminConnectionNotReady the admin connection has not yet
+	// reported the server's character set capabilities.
+	DatabaseReasonAdminConnectionNotReady = "AdminConnectionNotReady"
+)
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
