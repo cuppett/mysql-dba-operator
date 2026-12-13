@@ -14,36 +14,36 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha1
+package webhookv1alpha1
 
 import (
 	"context"
+	"regexp"
+
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"regexp"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
 )
 
 var (
 	nameRegEx = regexp.MustCompile(`^[^\\/?%*:|"<>.]{1,64}$`)
 )
 
-// log is for logging in this package.
-var databaseLog = logf.Log.WithName("database-resource")
-var k8sClient client.Client
+// databaseLog is for logging in this package.
+var databaseLog = logf.Log.WithName("database-webhook")
 
-func (r *Database) SetupWebhookWithManager(mgr ctrl.Manager) error {
-	k8sClient = mgr.GetClient()
+// SetupDatabaseWebhookWithManager registers the validation webhook for the Database API.
+func SetupDatabaseWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr).
-		For(r).
+		For(&mysqlv1alpha1.Database{}).
+		WithValidator(&DatabaseValidator{Client: mgr.GetClient()}).
 		Complete()
 }
-
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 
 type validationError struct {
 	s string
@@ -53,45 +53,60 @@ func (e *validationError) Error() string {
 	return e.s
 }
 
-// +kubebuilder:webhook:path=/validate-mysql-apps-cuppett-dev-v1alpha1-database,mutating=false,failurePolicy=fail,sideEffects=None,groups=mysql.apps.cuppett.dev,resources=databases,verbs=create;update;delete,versions=v1alpha1,name=vdatabase.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-mysql-apps-cuppett-dev-v1alpha1-database,mutating=false,failurePolicy=fail,sideEffects=None,groups=mysql.apps.cuppett.dev,resources=databases,verbs=create;update;delete,versions=v1alpha1,name=vdatabase.mysql.apps.cuppett.dev,admissionReviewVersions=v1
 
-var _ webhook.Validator = &Database{}
+// DatabaseValidator validates Database resources.
+type DatabaseValidator struct {
+	Client client.Client
+}
 
-// ValidateCreate implements webhook.Validator so a webhook will be registered for the type
-func (r *Database) ValidateCreate() (admission.Warnings, error) {
-	databaseLog.Info("validate create", "namespace", r.Namespace, "name", r.Name)
+var _ admission.CustomValidator = &DatabaseValidator{}
+
+// ValidateCreate implements admission.CustomValidator so a webhook will be registered for the type.
+func (v *DatabaseValidator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
+	database, ok := obj.(*mysqlv1alpha1.Database)
+	if !ok {
+		return nil, &validationError{"expected a Database resource"}
+	}
+
+	databaseLog.Info("validate create", "namespace", database.Namespace, "name", database.Name)
 
 	// See also: https://stackoverflow.com/questions/9537771/mysql-database-name-restrictions
-	if !nameRegEx.MatchString(r.Spec.Name) {
+	if !nameRegEx.MatchString(database.Spec.Name) {
 		return nil, &validationError{"Invalid database name."}
 	}
 
-	return r.ValidateCharsetCollationCombo()
+	return v.validateCharsetCollationCombo(ctx, database)
 }
 
-// ValidateUpdate implements webhook.Validator so a webhook will be registered for the type
-func (r *Database) ValidateUpdate(old runtime.Object) (admission.Warnings, error) {
-	databaseLog.Info("validate update", "namespace", r.Namespace, "name", r.Name)
+// ValidateUpdate implements admission.CustomValidator so a webhook will be registered for the type
+func (v *DatabaseValidator) ValidateUpdate(ctx context.Context, oldObj runtime.Object, newObj runtime.Object) (admission.Warnings, error) {
+	database, ok := newObj.(*mysqlv1alpha1.Database)
+	if !ok {
+		return nil, &validationError{"expected a Database resource"}
+	}
+	oldDatabase, ok := oldObj.(*mysqlv1alpha1.Database)
+	if !ok {
+		return nil, &validationError{"expected a Database resource"}
+	}
 
-	// Converting to Database type
-	oldDatabase := old.(*Database)
+	databaseLog.Info("validate update", "namespace", database.Namespace, "name", database.Name)
 
-	if r.Spec.Name != oldDatabase.Spec.Name {
+	if database.Spec.Name != oldDatabase.Spec.Name {
 		return nil, &validationError{"Name not allowed to be changed"}
 	}
 
-	return r.ValidateCharsetCollationCombo()
+	return v.validateCharsetCollationCombo(ctx, database)
 }
 
-// ValidateDelete implements webhook.Validator so a webhook will be registered for the type
-func (r *Database) ValidateDelete() (admission.Warnings, error) {
-	databaseLog.Info("validate delete", "namespace", r.Namespace, "name", r.Name)
+// ValidateDelete implements admission.CustomValidator so a webhook will be registered for the type
+func (v *DatabaseValidator) ValidateDelete(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
+	databaseLog.Info("validate delete")
 	// Not implemented
 	return nil, nil
 }
 
-func (r *Database) ValidateCharsetCollationCombo() (admission.Warnings, error) {
-
+func (v *DatabaseValidator) validateCharsetCollationCombo(ctx context.Context, r *mysqlv1alpha1.Database) (admission.Warnings, error) {
 	// If there is no admin connection, we can skip this validation for now.
 	if r.Spec.AdminConnection.Name == "" {
 		return nil, nil
@@ -109,8 +124,8 @@ func (r *Database) ValidateCharsetCollationCombo() (admission.Warnings, error) {
 		Name:      r.Spec.AdminConnection.Name,
 	}
 
-	adminConnection := &AdminConnection{}
-	err := k8sClient.Get(context.TODO(), adminConnectionNamespacedName, adminConnection)
+	adminConnection := &mysqlv1alpha1.AdminConnection{}
+	err := v.Client.Get(ctx, adminConnectionNamespacedName, adminConnection)
 	if err != nil {
 		return nil, err
 	}

@@ -1,4 +1,4 @@
-package v1alpha1
+package webhookv1alpha1
 
 import (
 	"github.com/cuppett/mysql-dba-operator/orm"
@@ -8,6 +8,8 @@ import (
 	"gorm.io/gorm"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+
+	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
 )
 
 var _ = Describe("AdminConnection_Types", func() {
@@ -40,7 +42,7 @@ var _ = Describe("AdminConnection_Types", func() {
 		var gormDB *gorm.DB
 		var err error
 		var managedDatabase *orm.ManagedDatabase
-		var database *Database
+		var database *mysqlv1alpha1.Database
 		cache := make(map[types.UID]*orm.ConnectionDefinition)
 		var saveGormDb, createDb bool
 
@@ -53,13 +55,13 @@ var _ = Describe("AdminConnection_Types", func() {
 			gormDB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&orm.ManagedDatabase{})
 
 			newUID := uuid.New()
-			database = &Database{
+			database = &mysqlv1alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{
 					UID:       types.UID(newUID.String()),
 					Namespace: "default",
 					Name:      "test",
 				},
-				Spec: DatabaseSpec{
+				Spec: mysqlv1alpha1.DatabaseSpec{
 					Name: "test",
 				},
 			}
@@ -168,7 +170,7 @@ var _ = Describe("AdminConnection_Types", func() {
 		var gormDB *gorm.DB
 		var err error
 		var managedUser *orm.ManagedUser
-		var user *DatabaseUser
+		var user *mysqlv1alpha1.DatabaseUser
 		cache := make(map[types.UID]*orm.ConnectionDefinition)
 		var saveGormDb, createUser bool
 
@@ -181,13 +183,13 @@ var _ = Describe("AdminConnection_Types", func() {
 			gormDB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&orm.ManagedUser{})
 
 			newUID := uuid.New()
-			user = &DatabaseUser{
+			user = &mysqlv1alpha1.DatabaseUser{
 				ObjectMeta: metav1.ObjectMeta{
 					UID:       types.UID(newUID.String()),
 					Namespace: "default",
 					Name:      "test",
 				},
-				Spec: DatabaseUserSpec{
+				Spec: mysqlv1alpha1.DatabaseUserSpec{
 					Username: "test",
 				},
 			}
@@ -209,7 +211,7 @@ var _ = Describe("AdminConnection_Types", func() {
 			}
 
 			if createUser {
-				createQuery := "CREATE USER '" + Escape(user.Spec.Username) + "'"
+				createQuery := "CREATE USER '" + mysqlv1alpha1.Escape(user.Spec.Username) + "'"
 				tx := gormDB.Exec(createQuery)
 				Expect(tx.Error).To(BeNil())
 			}
@@ -217,7 +219,7 @@ var _ = Describe("AdminConnection_Types", func() {
 
 		JustAfterEach(func() {
 			if createUser {
-				dropQuery := "DROP USER IF EXISTS '" + Escape(user.Spec.Username) + "'"
+				dropQuery := "DROP USER IF EXISTS '" + mysqlv1alpha1.Escape(user.Spec.Username) + "'"
 				tx := gormDB.Exec(dropQuery)
 				Expect(tx.Error).To(BeNil())
 			}

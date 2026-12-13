@@ -38,7 +38,8 @@ import (
 	metricsServer "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
-	"github.com/cuppett/mysql-dba-operator/controllers"
+	controller "github.com/cuppett/mysql-dba-operator/internal/controller"
+	webhookv1alpha1 "github.com/cuppett/mysql-dba-operator/internal/webhook/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -109,9 +110,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controllers.DatabaseReconciler{
+	if err = (&controller.DatabaseReconciler{
 		Client:      mgr.GetClient(),
-		Log:         ctrl.Log.WithName("controllers").WithName("Database"),
+		Log:         ctrl.Log.WithName("controller").WithName("Database"),
 		Scheme:      mgr.GetScheme(),
 		Connections: connectionCache,
 	}).SetupWithManager(mgr); err != nil {
@@ -119,22 +120,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&mysqlv1alpha1.Database{}).SetupWebhookWithManager(mgr); err != nil {
+	if err = webhookv1alpha1.SetupDatabaseWebhookWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "Database")
 		os.Exit(1)
 	}
-	if err = (&controllers.DatabaseUserReconciler{
+	if err = (&controller.DatabaseUserReconciler{
 		Client:      mgr.GetClient(),
-		Log:         ctrl.Log.WithName("controllers").WithName("DatabaseUser"),
+		Log:         ctrl.Log.WithName("controller").WithName("DatabaseUser"),
 		Scheme:      mgr.GetScheme(),
 		Connections: connectionCache,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "DatabaseUser")
 		os.Exit(1)
 	}
-	if err = (&controllers.AdminConnectionReconciler{
+	if err = (&controller.AdminConnectionReconciler{
 		Client:      mgr.GetClient(),
-		Log:         ctrl.Log.WithName("controllers").WithName("AdminConnection"),
+		Log:         ctrl.Log.WithName("controller").WithName("AdminConnection"),
 		Scheme:      mgr.GetScheme(),
 		Connections: connectionCache,
 	}).SetupWithManager(mgr); err != nil {
