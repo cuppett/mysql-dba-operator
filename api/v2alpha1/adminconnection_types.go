@@ -1,0 +1,477 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v2alpha1
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"errors"
+
+	"github.com/cuppett/mysql-dba-operator/orm"
+	"github.com/go-sql-driver/mysql"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	gormmysql "gorm.io/driver/mysql"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+// AdminConnectionSpec defines the desired state of AdminConnection.
+type AdminConnectionSpec struct {
+	// host is the hostname or address of the database server.
+	// +required
+	// +kubebuilder:validation:Format=hostname
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Host string `json:"host,omitempty"`
+
+	// port is the TCP port of the database server. Defaults to 3306.
+	// +optional
+	// +default=3306
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port,omitempty"`
+
+	// adminUser is a reference to the secret key holding the admin username.
+	// When unset, root is used.
+	// +optional
+	AdminUser SecretKeySource `json:"adminUser,omitzero"`
+
+	// adminPassword is a reference to the secret key holding the admin
+	// password. When unset, an empty password is used.
+	// +optional
+	AdminPassword SecretKeySource `json:"adminPassword,omitzero"`
+
+	// allowedNamespaces lists namespaces that may reference this
+	// AdminConnection from Database or DatabaseUser resources. The namespace
+	// of the AdminConnection itself is always allowed. Each entry is either
+	// an exact namespace name or a prefix pattern ending in `*`.
+	// +optional
+	// +kubebuilder:validation:MaxItems=63
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=64
+	// +kubebuilder:validation:items:XValidation:rule="self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?\\\\*?$')",message="must be a namespace name or a prefix pattern ending in *"
+	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
+}
+
+// Charset is a character set offered by the database server.
+type Charset struct {
+	// name of the character set.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Name string `json:"name,omitempty"`
+
+	// defaultCollation is the collation the server uses by default for this
+	// character set.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	DefaultCollation string `json:"defaultCollation,omitempty"`
+
+	// collations available for this character set on the server.
+	// +required
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=256
+	// +listType=atomic
+	Collations []Collation `json:"collations,omitempty"`
+}
+
+// Collation is a collation offered for a character set.
+type Collation struct {
+	// name of the collation.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Name string `json:"name,omitempty"`
+}
+
+// AdminConnectionStatus defines the observed state of AdminConnection.
+type AdminConnectionStatus struct {
+	// conditions represent the latest available observations of the
+	// AdminConnection's state.
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=8
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// syncTime identifies when the server was last contacted successfully.
+	// +optional
+	SyncTime *metav1.Time `json:"syncTime,omitempty"`
+
+	// message conveys the current state, phase or issue.
+	// Deprecated: prefer reading conditions.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	Message string `json:"message,omitempty"`
+
+	// controlDatabase identifies the control database set and ready for
+	// operator bookkeeping.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	ControlDatabase string `json:"controlDatabase,omitempty"`
+
+	// characterSet is the server default used for new databases where a
+	// character set is not specified.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	CharacterSet string `json:"characterSet,omitempty"`
+
+	// collation is the server default used for new databases where a
+	// collation is not specified.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	Collation string `json:"collation,omitempty"`
+
+	// availableCharsets is the list of character sets and collations
+	// available on the server.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=256
+	AvailableCharsets []Charset `json:"availableCharsets,omitempty"`
+
+	// serverFlavor reports the detected server flavor (e.g. MySQL, MariaDB).
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=32
+	ServerFlavor string `json:"serverFlavor,omitempty"`
+
+	// serverVersion reports the detected server version string.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	ServerVersion string `json:"serverVersion,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+
+// AdminConnection is the Schema for the adminconnections API.
+type AdminConnection struct {
+	metav1.TypeMeta `json:",inline"`
+	// metadata is the standard object metadata.
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	// spec of the AdminConnection.
+	// +required
+	Spec AdminConnectionSpec `json:"spec,omitzero"`
+	// status of the AdminConnection.
+	// +optional
+	Status AdminConnectionStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+// AdminConnectionList contains a list of AdminConnection.
+type AdminConnectionList struct {
+	metav1.TypeMeta `json:",inline"`
+	// metadata is the standard list metadata.
+	// +optional
+	metav1.ListMeta `json:"metadata,omitempty"`
+	// items is the list of AdminConnections.
+	Items []AdminConnection `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(&AdminConnection{}, &AdminConnectionList{})
+}
+
+// errNamespaceNotPermitted is the sentinel wrapped by errors returned when
+// a namespace is not permitted to use an AdminConnection.
+var errNamespaceNotPermitted = errors.New("namespace not permitted by AdminConnection")
+
+// IsNamespaceNotPermitted reports whether the error indicates the referring
+// namespace is not permitted to use the AdminConnection.
+func IsNamespaceNotPermitted(err error) bool {
+	return errors.Is(err, errNamespaceNotPermitted)
+}
+
+// GetAdminConnection fetches the AdminConnection referenced from the given
+// namespace, returning nil (and no error) when it does not exist, and an
+// error when the referring namespace is not permitted to use it.
+func GetAdminConnection(ctx context.Context, client client.Client, namespace string, adminConnectionRef AdminConnectionRef) (*AdminConnection, error) {
+	adminConnection := &AdminConnection{}
+
+	// Determining namespace (defaulting to the referring object's namespace)
+	adminNamespace := namespace
+	if adminConnectionRef.Namespace != "" {
+		adminNamespace = adminConnectionRef.Namespace
+	}
+	adminConnectionNamespacedName := types.NamespacedName{
+		Namespace: adminNamespace,
+		Name:      adminConnectionRef.Name,
+	}
+
+	// Fetching the admin connection
+	err := client.Get(ctx, adminConnectionNamespacedName, adminConnection)
+	if err != nil {
+		adminConnection = nil
+		if apierrors.IsNotFound(err) {
+			// Could have been deleted, or it just never was there.
+			err = nil
+		}
+		return adminConnection, err
+	}
+
+	// Check this is an allowed admin connection. If not, clean that up.
+	if !adminConnection.AllowedNamespace(namespace) {
+		return nil, fmt.Errorf("%w: %s", errNamespaceNotPermitted, namespace)
+	}
+
+	return adminConnection, nil
+}
+
+func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client) (mysql.Config, error) {
+	var err error
+	var dbConfig mysql.Config
+
+	// Reading the admin connection details
+	dbConfig.Net = "tcp"
+	dbConfig.DBName = "mysql"
+	dbConfig.ParseTime = true
+	dbConfig.AllowNativePasswords = true
+	dbConfig.TLSConfig = "preferred"
+	dbConfig.Addr = in.Spec.Host + ":" + strconv.Itoa(int(in.Spec.Port))
+	// Default the admin user to root if it was not specified by the definition
+	dbConfig.User = "root"
+	if in.Spec.AdminUser.SecretKeyRef != nil {
+		dbConfig.User, err = GetSecretRefValue(ctx, client, in.Namespace, in.Spec.AdminUser.SecretKeyRef)
+	}
+
+	if err == nil {
+		// Default the admin password to empty if it was not specified by the definition
+		dbConfig.Passwd = ""
+		if in.Spec.AdminPassword.SecretKeyRef != nil {
+			dbConfig.Passwd, err = GetSecretRefValue(ctx, client, in.Namespace, in.Spec.AdminPassword.SecretKeyRef)
+		}
+	}
+	return dbConfig, err
+}
+
+// GetDatabaseConnection handles setting up the database connection so the
+// caller is ready to talk to the server.
+func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client client.Client, cache map[types.UID]*orm.ConnectionDefinition) (*gorm.DB, error) {
+
+	// Generate the current config we'd use for fresh connections.
+	// This includes protocols, usernames, passwords, etc.
+	dbConfig, err := in.getDbConfig(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+
+	conn, ok := cache[in.UID]
+
+	var rawDatabase *sql.DB
+	newConnection := true
+
+	// Need to DeepEquals the dbConfig against the existing connection.
+	// Do a ping/close depending on if there's a match or a difference and an existing entry
+	if ok && reflect.DeepEqual(conn.Config, dbConfig) {
+		// Do a ping if there is a match
+		rawDatabase, err = conn.DB.DB()
+		if err == nil {
+			err = rawDatabase.Ping()
+			if err == nil {
+				newConnection = false
+			}
+		}
+	} else if ok {
+		// Exists, but the configuration is no longer equal.
+		// Do a close to get out of that pool.
+		rawDatabase, err = conn.DB.DB()
+		if err == nil {
+			err = rawDatabase.Close()
+		}
+	}
+
+	if newConnection {
+		delete(cache, in.UID)
+		gormDB, err := in.createFreshConnection(ctx, dbConfig)
+		if err != nil {
+			return nil, err
+		}
+		newEntry := &orm.ConnectionDefinition{
+			DB:     gormDB,
+			Config: dbConfig,
+		}
+		cache[in.UID] = newEntry
+
+		return gormDB, nil
+	} else {
+		return conn.DB, nil
+	}
+}
+
+func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig mysql.Config) (*gorm.DB, error) {
+
+	db, err := sql.Open("mysql", dbConfig.FormatDSN())
+	if err != nil {
+		return nil, err
+	}
+
+	// Open doesn't open a connection. Validate DSN data and our connection
+	err = db.Ping()
+	if err != nil {
+		return nil, err
+	}
+
+	newLogger := logger.New(
+		log.New(os.Stdout, "\r\n", log.LstdFlags), // io writer
+		logger.Config{
+			SlowThreshold:             time.Second,  // Slow SQL threshold
+			LogLevel:                  logger.Error, // Log level
+			IgnoreRecordNotFoundError: false,        // Ignore ErrRecordNotFound error logger
+			Colorful:                  false,        // Disable color
+		},
+	)
+	gormDB, err := gorm.Open(gormmysql.New(gormmysql.Config{Conn: db}), &gorm.Config{
+		Logger: newLogger,
+	})
+	if err != nil {
+		defer func(db *sql.DB) {
+			err := db.Close()
+			if err != nil {
+				// TODO: Increment a fail counter here
+			}
+		}(db)
+		return nil, err
+	}
+
+	// Creating and switching to the control database.
+	in.switchDatabase(gormDB)
+	err = gormDB.AutoMigrate(&orm.ManagedDatabase{}, &orm.ManagedUser{})
+	if err != nil {
+		newLogger.Error(ctx, "Failed to migrate content for AdminConnection")
+		defer func(db *sql.DB) {
+			err := db.Close()
+			if err != nil {
+				// TODO: Increment a fail counter here
+			}
+		}(db)
+		return nil, err
+	}
+
+	return gormDB, nil
+}
+
+// switchDatabase ensures the control database exists and that the connection
+// is using it going forward.
+func (in *AdminConnection) switchDatabase(gormDB *gorm.DB) {
+
+	// No specific rules about the collation or character sets here yet, just
+	// taking the server defaults.
+	// TODO: Could allow setting these (and the name) in a generic Config class.
+	createQuery := "CREATE DATABASE IF NOT EXISTS " + orm.DatabaseName
+	gormDB.Exec(createQuery)
+
+	createQuery = "USE " + orm.DatabaseName
+	gormDB.Exec(createQuery)
+}
+
+// AllowedNamespace reports whether resources in the given namespace may use
+// this AdminConnection. The AdminConnection's own namespace is always
+// allowed; other namespaces must match an allowedNamespaces entry, either
+// exactly or by prefix pattern ending in `*`.
+func (in *AdminConnection) AllowedNamespace(namespace string) bool {
+	if namespace == in.Namespace {
+		return true
+	}
+
+	for _, allowedNamespace := range in.Spec.AllowedNamespaces {
+		if allowedNamespace == namespace {
+			return true
+		}
+		if strings.HasSuffix(allowedNamespace, "*") {
+			if strings.HasPrefix(namespace, strings.TrimSuffix(allowedNamespace, "*")) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+// DatabaseMine reports whether the database referenced by the Database
+// resource is unowned or owned by this resource.
+func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, database *Database) bool {
+
+	var managedDatabase orm.ManagedDatabase
+
+	// If it doesn't exist, go ahead and take it!
+	if orm.DatabaseExists(gormDB, database.Spec.Name) == nil {
+		return true
+	}
+
+	// If it does exist, let's check the triple after fetching by UID
+	gormDB.Limit(1).Find(&managedDatabase, "uuid = ?", string(database.UID))
+	if managedDatabase.DatabaseName == database.Spec.Name &&
+		managedDatabase.Name == database.Name &&
+		managedDatabase.Namespace == database.Namespace {
+		return true
+	}
+	return false
+}
+
+// UserMine reports whether the user referenced by the DatabaseUser resource
+// is unowned or owned by this resource.
+func (in *AdminConnection) UserMine(gormDB *gorm.DB, user *DatabaseUser) bool {
+
+	var managedUser orm.ManagedUser
+	names := make([]string, 0, 2)
+	names = append(names, user.Spec.Username)
+	if user.Spec.Username != user.Status.Username && user.Status.Username != "" {
+		names = append(names, user.Status.Username)
+	}
+
+	for _, name := range names {
+		// If it doesn't exist, go ahead and take it!
+		if orm.UserExists(gormDB, name) == nil {
+			continue
+		}
+
+		// If it does exist, let's check the triple after fetching by UID
+		gormDB.Limit(1).Find(&managedUser, "uuid = ?", string(user.UID))
+		if managedUser.Username != name ||
+			managedUser.Name != user.Name ||
+			managedUser.Namespace != user.Namespace {
+			return false
+		}
+	}
+	return true
+}

@@ -97,6 +97,7 @@ type Collation struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 
 // AdminConnection is the Schema for the adminconnections API
@@ -109,6 +110,7 @@ type AdminConnection struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:storageversion
 
 // AdminConnectionList contains a list of AdminConnection
 type AdminConnectionList struct {

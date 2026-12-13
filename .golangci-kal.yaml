@@ -18,6 +18,25 @@ linters:
       - path: 'api/v1alpha1/.*'
         linters:
           - kubeapilinter
+      # Status structs are entirely operator-written and have no required
+      # fields; controller-gen cannot emit MinProperties on fields of root
+      # types that embed external types (TypeMeta/ObjectMeta), so this rule
+      # is unenforceable for status.
+      - text: 'minlength: field .*[.]Status type .*Status must have either a required field or a minimum properties'
+        linters:
+          - kubeapilinter
+      # Credential and TLS option structs are intentionally bags of optional
+      # members (any subset may be set); the same controller-gen limitation
+      # above prevents expressing MinProperties on them.
+      - text: 'minlength: field .*[.](Authentication|TlsOptions|Generate) type .* must have either a required field or a minimum properties'
+        linters:
+          - kubeapilinter
+      # Root-type status remains a value struct per upstream ecosystem
+      # convention (controller-runtime subresource handling); a pointer
+      # status would ripple through every client.
+      - text: 'optionalfields: field .*[.]Status has a valid zero value'
+        linters:
+          - kubeapilinter
   settings:
     custom:
       kubeapilinter:
@@ -41,6 +60,8 @@ linters:
             disable:
               # OpenShift: legacy and not currently recommended.
               - statusoptional
+              # OpenShift: intended for native types, not CRD types.
+              - nonpointerstructs
           lintersConfig:
             conditions:
               isFirstField: Warn

@@ -112,11 +112,13 @@ better error messages (OpenShift preferredmarkers).
 
 ## Open questions (for Steve)
 
-* Does anyone need in-place v1alpha1 -> v2alpha1 conversion, or is
-  recreate-from-manifests acceptable?
+* ~~Does anyone need in-place v1alpha1 -> v2alpha1 conversion?~~
+  Resolved (Steve): recreate-from-manifests; no conversion webhook, no
+  migration tooling. Alpha API, dormant/deprecated for two years.
 * ~~Should `AllowedNamespaces` wildcard patterns stay, or move to CEL?~~
   Resolved: split enforcement model — CEL validates entry shape on the
   AdminConnection, the reconciler enforces the match, refusals surface as
   NamespaceNotPermitted conditions. See section 3.
-* MySQL 9.x innovation track in the test matrix, or pin CI to LTS lines only
-  (8.4, 9.7, MariaDB 11.4/11.8)?
+* ~~MySQL 9.x innovation track in the test matrix?~~
+  Resolved (default): CI pins LTS lines only (8.4, 9.7, MariaDB 11.4/11.8);
+  innovation-track images can be exercised opt-in via MYSQL_IMAGE overrides.
