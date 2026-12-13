@@ -231,3 +231,459 @@ spec:
     storage: true
     subresources:
       status: {}
+  - name: v2alpha1
+    schema:
+      openAPIV3Schema:
+        description: DatabaseUser is the Schema for the databaseusers API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec of the DatabaseUser.
+            properties:
+              adminConnection:
+                description: |-
+                  adminConnection identifies the AdminConnection managing the server
+                  this user lives on.
+                properties:
+                  name:
+                    description: name of the AdminConnection.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                    x-kubernetes-validations:
+                    - message: name must be a valid DNS-1123 label
+                      rule: self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+                  namespace:
+                    description: |-
+                      namespace of the AdminConnection. When empty, the namespace of the
+                      referring object is used.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                    x-kubernetes-validations:
+                    - message: namespace must be a valid DNS-1123 label
+                      rule: self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+                required:
+                - name
+                type: object
+              authentication:
+                description: authentication configures how the user authenticates.
+                properties:
+                  generate:
+                    description: |-
+                      generate declares that the operator should generate the password and
+                      store it in a secret.
+                    properties:
+                      length:
+                        default: 20
+                        description: length of the generated password. Defaults to
+                          20.
+                        format: int32
+                        maximum: 128
+                        minimum: 8
+                        type: integer
+                      numberCount:
+                        description: |-
+                          numberCount is the number of numeric characters to include.
+                          A pointer is used so that zero (no numbers) is a distinguishable,
+                          valid choice. When unset, one is used.
+                        format: int32
+                        maximum: 32
+                        minimum: 0
+                        type: integer
+                      specialCharCount:
+                        description: |-
+                          specialCharCount is the number of special characters to include.
+                          A pointer is used so that zero (no special characters) is a
+                          distinguishable, valid choice. When unset, one is used.
+                        format: int32
+                        maximum: 32
+                        minimum: 0
+                        type: integer
+                      upperCaseCount:
+                        description: |-
+                          upperCaseCount is the number of uppercase characters to include.
+                          A pointer is used so that zero (no uppercase letters) is a
+                          distinguishable, valid choice. When unset, one is used.
+                        format: int32
+                        maximum: 32
+                        minimum: 0
+                        type: integer
+                    type: object
+                  plugin:
+                    description: |-
+                      plugin is the authentication plugin to use (e.g. mysql_native_password
+                      or caching_sha2_password). When empty, the server default plugin is
+                      used. The value is validated against the plugins the server supports
+                      when the user is reconciled.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                    x-kubernetes-validations:
+                    - message: plugin must contain only letters, numbers and underscore
+                      rule: self.matches('^[A-Za-z0-9_]+$')
+                  secretRef:
+                    description: |-
+                      secretRef references the secret key holding the password (or auth
+                      string) for the user.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+              databasePermissions:
+                description: |-
+                  databasePermissions lists the Database resources this user receives
+                  grants on. Database names are Kubernetes resource names, not server
+                  database names.
+                items:
+                  description: DatabasePermission grants a user privileges on a Database
+                    resource.
+                  properties:
+                    grants:
+                      description: grants are the MySQL privileges to grant, e.g.
+                        SELECT, INSERT, ALL.
+                      items:
+                        maxLength: 32
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - message: grants must be well-formed privilege names in upper
+                            case
+                          rule: self.matches('^(ALL([ _]PRIVILEGES)?|[A-Z][A-Z_]+)$')
+                      maxItems: 32
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
+                    name:
+                      description: name of the Database resource this permission applies
+                        to.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                      x-kubernetes-validations:
+                      - message: name must be a valid resource name
+                        rule: self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+                  required:
+                  - grants
+                  - name
+                  type: object
+                maxItems: 64
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+              tlsOptions:
+                description: tlsOptions controls the TLS requirements for this user.
+                properties:
+                  required:
+                    default: none
+                    description: |-
+                      required is the TLS requirement level for connections of this user.
+                      When omitted, TLS is not required.
+                    enum:
+                    - none
+                    - required
+                    type: string
+                type: object
+              username:
+                description: username is the user name inside the server.
+                maxLength: 32
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: username must contain only letters, numbers, underscore
+                    and dash
+                  rule: self.matches('^[A-Za-z0-9_-]+$')
+                - message: username is immutable
+                  rule: self == oldSelf
+            required:
+            - adminConnection
+            - username
+            type: object
+          status:
+            description: status of the DatabaseUser.
+            properties:
+              authentication:
+                description: authentication is the authentication configuration last
+                  applied.
+                properties:
+                  generate:
+                    description: |-
+                      generate declares that the operator should generate the password and
+                      store it in a secret.
+                    properties:
+                      length:
+                        default: 20
+                        description: length of the generated password. Defaults to
+                          20.
+                        format: int32
+                        maximum: 128
+                        minimum: 8
+                        type: integer
+                      numberCount:
+                        description: |-
+                          numberCount is the number of numeric characters to include.
+                          A pointer is used so that zero (no numbers) is a distinguishable,
+                          valid choice. When unset, one is used.
+                        format: int32
+                        maximum: 32
+                        minimum: 0
+                        type: integer
+                      specialCharCount:
+                        description: |-
+                          specialCharCount is the number of special characters to include.
+                          A pointer is used so that zero (no special characters) is a
+                          distinguishable, valid choice. When unset, one is used.
+                        format: int32
+                        maximum: 32
+                        minimum: 0
+                        type: integer
+                      upperCaseCount:
+                        description: |-
+                          upperCaseCount is the number of uppercase characters to include.
+                          A pointer is used so that zero (no uppercase letters) is a
+                          distinguishable, valid choice. When unset, one is used.
+                        format: int32
+                        maximum: 32
+                        minimum: 0
+                        type: integer
+                    type: object
+                  plugin:
+                    description: |-
+                      plugin is the authentication plugin to use (e.g. mysql_native_password
+                      or caching_sha2_password). When empty, the server default plugin is
+                      used. The value is validated against the plugins the server supports
+                      when the user is reconciled.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                    x-kubernetes-validations:
+                    - message: plugin must contain only letters, numbers and underscore
+                      rule: self.matches('^[A-Za-z0-9_]+$')
+                  secretRef:
+                    description: |-
+                      secretRef references the secret key holding the password (or auth
+                      string) for the user.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                type: object
+              authenticationResourceVersion:
+                description: |-
+                  authenticationResourceVersion is the resource version of the
+                  authentication secret last consumed, used to detect rotation.
+                maxLength: 64
+                minLength: 1
+                type: string
+              conditions:
+                description: |-
+                  conditions represent the latest available observations of the
+                  DatabaseUser's state.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                maxItems: 8
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              creationTime:
+                description: creationTime identifies when the user was successfully
+                  created.
+                format: date-time
+                type: string
+              databasePermissions:
+                description: databasePermissions is the list of database permissions
+                  last applied.
+                items:
+                  description: DatabasePermission grants a user privileges on a Database
+                    resource.
+                  properties:
+                    grants:
+                      description: grants are the MySQL privileges to grant, e.g.
+                        SELECT, INSERT, ALL.
+                      items:
+                        maxLength: 32
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - message: grants must be well-formed privilege names in upper
+                            case
+                          rule: self.matches('^(ALL([ _]PRIVILEGES)?|[A-Z][A-Z_]+)$')
+                      maxItems: 32
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
+                    name:
+                      description: name of the Database resource this permission applies
+                        to.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                      x-kubernetes-validations:
+                      - message: name must be a valid resource name
+                        rule: self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+                  required:
+                  - grants
+                  - name
+                  type: object
+                maxItems: 64
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+              grants:
+                description: |-
+                  grants identifies the current permissions of the user as reported by
+                  SHOW GRANTS.
+                items:
+                  maxLength: 256
+                  minLength: 1
+                  type: string
+                maxItems: 64
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: atomic
+              message:
+                description: |-
+                  message conveys the current state, phase or issue.
+                  Deprecated: prefer reading conditions.
+                maxLength: 256
+                minLength: 1
+                type: string
+              syncTime:
+                description: syncTime identifies when the user was last verified in
+                  sync.
+                format: date-time
+                type: string
+              tlsOptions:
+                description: tlsOptions is the TLS configuration last applied.
+                properties:
+                  required:
+                    default: none
+                    description: |-
+                      required is the TLS requirement level for connections of this user.
+                      When omitted, TLS is not required.
+                    enum:
+                    - none
+                    - required
+                    type: string
+                type: object
+              username:
+                description: username is the current user name being managed in the
+                  database.
+                maxLength: 32
+                minLength: 1
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: false
+    subresources:
+      status: {}

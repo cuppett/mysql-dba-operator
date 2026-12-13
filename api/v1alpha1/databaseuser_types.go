@@ -101,6 +101,7 @@ type DatabaseUserStatus struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:storageversion
 // +kubebuilder:subresource:status
 
 // DatabaseUser is the Schema for the databaseusers API
@@ -113,6 +114,7 @@ type DatabaseUser struct {
 }
 
 // +kubebuilder:object:root=true
+// +kubebuilder:storageversion
 
 // DatabaseUserList contains a list of DatabaseUser
 type DatabaseUserList struct {
