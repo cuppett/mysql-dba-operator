@@ -1,5 +1,5 @@
 # Build the manager binary
-FROM ghcr.io/cuppett/golang:1.23 as builder
+FROM ghcr.io/cuppett/golang:1.26 as builder
 
 WORKDIR /workspace
 # Copy the Go Modules manifests
