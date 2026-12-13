@@ -35,6 +35,18 @@ func fetchDatabase(name string) *mysqlv2alpha1.Database {
 	return database
 }
 
+// fetchAdminConnection fetches the suite's AdminConnection, waiting for the
+// reconciler to report the server's default character set and collation.
+func fetchAdminConnection() *mysqlv2alpha1.AdminConnection {
+	var adminConnection *mysqlv2alpha1.AdminConnection
+	Eventually(func() bool {
+		adminConnection = &mysqlv2alpha1.AdminConnection{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: ServerAdminConnection.Name}, adminConnection)).To(Succeed())
+		return adminConnection.Status.CharacterSet != "" && adminConnection.Status.Collation != ""
+	}, "60s", "1s").Should(BeTrue())
+	return adminConnection
+}
+
 var _ = Describe("Database validation", func() {
 
 	DescribeTable("Name rules (enforced by CEL in the CRD schema)",
@@ -146,9 +158,42 @@ var _ = Describe("Database validation", func() {
 			}, "30s", "1s").Should(Equal(string(expectStatus) + "/" + expectReason))
 		},
 		Entry("Defaults", "default-charset-collate", "", "", metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonValidationSucceeded),
-		Entry("Good combination", "good-charset-collate", "utf8mb4", "utf8mb4_general_ci", metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonValidationSucceeded),
 		Entry("Bad charset", "bad-charset", "foo", "", metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCharsetNotSupported),
 		Entry("Bad collation for charset", "bad-collate", "utf8mb4", "foo", metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCollationNotSupported),
-		Entry("Non default collation for charset", "non-default-collate", "utf8mb4", "utf8mb4_unicode_ci", metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonCollationNotDefault),
+		// utf8mb4_bin is listed under utf8mb4 on every server flavor and is
+		// never a charset default, so "valid but not the default" holds
+		// everywhere.
+		Entry("Non default collation for charset", "non-default-collate", "utf8mb4", "utf8mb4_bin", metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonCollationNotDefault),
 	)
+
+	It("Good combination (the server's own reported default pair)", func() {
+		adminConnection := fetchAdminConnection()
+
+		database := &mysqlv2alpha1.Database{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "server-default-combo",
+				Namespace: "default",
+			},
+			Spec: mysqlv2alpha1.DatabaseSpec{
+				AdminConnection: mysqlv2alpha1.AdminConnectionRef{
+					Name: ServerAdminConnection.Name,
+				},
+				Name:         "server-default-combo",
+				CharacterSet: adminConnection.Status.CharacterSet,
+				Collate:      adminConnection.Status.Collation,
+			},
+		}
+		Expect(k8sClient.Create(ctx, database)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+		})
+
+		Eventually(func() string {
+			condition := meta.FindStatusCondition(fetchDatabase("server-default-combo").Status.Conditions, mysqlv2alpha1.DatabaseValid)
+			if condition == nil {
+				return ""
+			}
+			return string(condition.Status) + "/" + condition.Reason
+		}, "30s", "1s").Should(Equal(string(metav1.ConditionTrue) + "/" + mysqlv2alpha1.DatabaseReasonValidationSucceeded))
+	})
 })
