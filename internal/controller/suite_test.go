@@ -45,7 +45,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsServer "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -58,7 +58,7 @@ var testEnv *envtest.Environment
 var ctx context.Context
 var cancel context.CancelFunc
 
-var ServerAdminConnection *mysqlv1alpha1.AdminConnection
+var ServerAdminConnection *mysqlv2alpha1.AdminConnection
 var mysqlContainer *MySQLContainer
 
 func TestAPIs(t *testing.T) {
@@ -83,13 +83,7 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(cfg).NotTo(BeNil())
 
-	err = mysqlv1alpha1.AddToScheme(scheme.Scheme)
-	Expect(err).NotTo(HaveOccurred())
-
-	err = mysqlv1alpha1.AddToScheme(scheme.Scheme)
-	Expect(err).NotTo(HaveOccurred())
-
-	err = mysqlv1alpha1.AddToScheme(scheme.Scheme)
+	err = mysqlv2alpha1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:scheme
@@ -162,12 +156,12 @@ var _ = BeforeSuite(func() {
 	portNumber, err := strconv.Atoi(strings.Split(port.Port(), "/")[0])
 	Expect(err).NotTo(HaveOccurred())
 
-	ServerAdminConnection = &mysqlv1alpha1.AdminConnection{
+	ServerAdminConnection = &mysqlv2alpha1.AdminConnection{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test",
 			Namespace: "default",
 		},
-		Spec: mysqlv1alpha1.AdminConnectionSpec{
+		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			Host: hostname,
 			Port: int32(portNumber),
 		},

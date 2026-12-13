@@ -19,7 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
-	mysqlv1alpha1 "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"github.com/go-logr/logr"
 	_ "github.com/go-sql-driver/mysql"
@@ -34,7 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"time"
 )
 
 const (
@@ -51,8 +50,8 @@ type DatabaseReconciler struct {
 
 // DatabaseLoopContext Custom variables used for the reconciliation loops
 type DatabaseLoopContext struct {
-	instance        *mysqlv1alpha1.Database
-	adminConnection *mysqlv1alpha1.AdminConnection
+	instance        *mysqlv2alpha1.Database
+	adminConnection *mysqlv2alpha1.AdminConnection
 	db              *gorm.DB
 }
 
@@ -72,7 +71,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	loop := DatabaseLoopContext{}
 
 	// Fetch the Database instance
-	loop.instance = &mysqlv1alpha1.Database{}
+	loop.instance = &mysqlv2alpha1.Database{}
 	err := r.Client.Get(ctx, req.NamespacedName, loop.instance)
 	if err != nil {
 		if errors.IsNotFound(err) {
@@ -89,7 +88,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	// Getting admin connection
 	var adminErr error
-	loop.adminConnection, adminErr = mysqlv1alpha1.GetAdminConnection(ctx, r.Client, loop.instance.Namespace, loop.instance.Spec.AdminConnection)
+	loop.adminConnection, adminErr = mysqlv2alpha1.GetAdminConnection(ctx, r.Client, loop.instance.Namespace, loop.instance.Spec.AdminConnection)
 	if adminErr == nil && loop.adminConnection != nil {
 		// Grabbing actual database connection here.
 		loop.db, adminErr = loop.adminConnection.GetDatabaseConnection(ctx, r.Client, r.Connections)
@@ -130,6 +129,19 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	if loop.adminConnection == nil {
+		if mysqlv2alpha1.IsNamespaceNotPermitted(adminErr) {
+			// A stable refusal state: the AdminConnection does not permit
+			// this namespace. Reported as a condition; no error requeue.
+			meta.SetStatusCondition(&loop.instance.Status.Conditions, metav1.Condition{
+				Type:               mysqlv2alpha1.DatabaseValid,
+				Status:             metav1.ConditionFalse,
+				Reason:             mysqlv2alpha1.DatabaseReasonNamespaceNotPermitted,
+				Message:            "Namespace not permitted to use the referenced AdminConnection.",
+				ObservedGeneration: loop.instance.Generation,
+			})
+			loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
+			return ctrl.Result{}, r.Status().Update(ctx, loop.instance)
+		}
 		r.Log.Error(adminErr, "Failed to obtain AdminConnection or connection to database")
 		loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
 		err = r.Status().Update(ctx, loop.instance)
@@ -145,11 +157,6 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// (Previously enforced by an admission webhook; reported as a status
 	// condition so no webhook server is required.)
 	if !r.validateCharsetCollation(&loop) {
-		// Record the server location alongside the validation result. The
-		// Status.Port field is required (minimum 1024, no omitempty) in the
-		// published schema, so it must be populated before any status write.
-		loop.instance.Status.Host = loop.adminConnection.Spec.Host
-		loop.instance.Status.Port = loop.adminConnection.Spec.Port
 		err := r.Status().Update(ctx, loop.instance)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -170,15 +177,15 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			return ctrl.Result{}, err
 		}
 
-		loop.instance.Status.Host = loop.adminConnection.Spec.Host
-		loop.instance.Status.Port = loop.adminConnection.Spec.Port
 		loop.instance.Status.Name = loop.instance.Spec.Name
-		loop.instance.Status.SyncTime = metav1.NewTime(time.Now())
+		synced := metav1.Now()
+		loop.instance.Status.SyncTime = &synced
 
 		if !exists {
 			created, err := r.databaseCreate(&loop)
 			if err == nil && created {
-				loop.instance.Status.CreationTime = metav1.NewTime(time.Now())
+				createdAt := metav1.Now()
+				loop.instance.Status.CreationTime = &createdAt
 				loop.instance.Status.Message = "Created database"
 			}
 		} else if loop.adminConnection.DatabaseMine(loop.db, loop.instance) {
@@ -230,9 +237,9 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 	if len(adminConnection.Status.AvailableCharsets) == 0 {
 		// The admin connection has not (yet) reported server capabilities.
 		meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-			Type:               mysqlv1alpha1.DatabaseValid,
+			Type:               mysqlv2alpha1.DatabaseValid,
 			Status:             metav1.ConditionFalse,
-			Reason:             mysqlv1alpha1.DatabaseReasonAdminConnectionNotReady,
+			Reason:             mysqlv2alpha1.DatabaseReasonAdminConnectionNotReady,
 			Message:            "Waiting for the AdminConnection to report server character set capabilities.",
 			ObservedGeneration: database.Generation,
 		})
@@ -247,20 +254,20 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 			if collationEntry.Name != collation {
 				continue
 			}
-			if !collationEntry.Default {
+			if charsetCollationCombo.DefaultCollation != collation {
 				meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-					Type:               mysqlv1alpha1.DatabaseValid,
+					Type:               mysqlv2alpha1.DatabaseValid,
 					Status:             metav1.ConditionTrue,
-					Reason:             mysqlv1alpha1.DatabaseReasonCollationNotDefault,
+					Reason:             mysqlv2alpha1.DatabaseReasonCollationNotDefault,
 					Message:            "Collation not the default for this charset.",
 					ObservedGeneration: database.Generation,
 				})
 				return true
 			}
 			meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-				Type:               mysqlv1alpha1.DatabaseValid,
+				Type:               mysqlv2alpha1.DatabaseValid,
 				Status:             metav1.ConditionTrue,
-				Reason:             mysqlv1alpha1.DatabaseReasonValidationSucceeded,
+				Reason:             mysqlv2alpha1.DatabaseReasonValidationSucceeded,
 				Message:            "Charset and collation combination valid for this server.",
 				ObservedGeneration: database.Generation,
 			})
@@ -268,9 +275,9 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 		}
 		// Charset found, collation not offered for it.
 		meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-			Type:               mysqlv1alpha1.DatabaseValid,
+			Type:               mysqlv2alpha1.DatabaseValid,
 			Status:             metav1.ConditionFalse,
-			Reason:             mysqlv1alpha1.DatabaseReasonCollationNotSupported,
+			Reason:             mysqlv2alpha1.DatabaseReasonCollationNotSupported,
 			Message:            "Charset and collation combination not valid for this server.",
 			ObservedGeneration: database.Generation,
 		})
@@ -278,9 +285,9 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 	}
 
 	meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-		Type:               mysqlv1alpha1.DatabaseValid,
+		Type:               mysqlv2alpha1.DatabaseValid,
 		Status:             metav1.ConditionFalse,
-		Reason:             mysqlv1alpha1.DatabaseReasonCharsetNotSupported,
+		Reason:             mysqlv2alpha1.DatabaseReasonCharsetNotSupported,
 		Message:            "Charset not valid for this server.",
 		ObservedGeneration: database.Generation,
 	})
@@ -394,19 +401,19 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 // SetupWithManager sets up the controller with the Manager.
 func (r *DatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&mysqlv1alpha1.Database{}).
-		Watches(&mysqlv1alpha1.AdminConnection{}, handler.EnqueueRequestsFromMapFunc(
+		For(&mysqlv2alpha1.Database{}).
+		Watches(&mysqlv2alpha1.AdminConnection{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, a client.Object) []reconcile.Request {
-				return r.findObjectsForAdminConnection(ctx, a.(*mysqlv1alpha1.AdminConnection))
+				return r.findObjectsForAdminConnection(ctx, a.(*mysqlv2alpha1.AdminConnection))
 			},
 		)).
 		Complete(r)
 }
 
-func (r *DatabaseReconciler) findObjectsForAdminConnection(ctx context.Context, adminConnection *mysqlv1alpha1.AdminConnection) []reconcile.Request {
+func (r *DatabaseReconciler) findObjectsForAdminConnection(ctx context.Context, adminConnection *mysqlv2alpha1.AdminConnection) []reconcile.Request {
 
 	// List all DatabaseUser objects in the same namespace
-	databaseList := &mysqlv1alpha1.DatabaseList{}
+	databaseList := &mysqlv2alpha1.DatabaseList{}
 	err := r.Client.List(ctx, databaseList, &client.ListOptions{})
 	if err != nil {
 		// handle error, perhaps log it

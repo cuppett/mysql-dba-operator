@@ -30,11 +30,11 @@ type DatabaseUserSpec struct {
 	// +required
 	AdminConnection AdminConnectionRef `json:"adminConnection,omitzero"`
 
-	// username is the user name inside the server.
+	// username is the user name inside the server. Changes are applied by
+	// renaming the user on the server.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="self.matches('^[A-Za-z0-9_-]+$')",message="username must contain only letters, numbers, underscore and dash"
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="username is immutable"
 	// +required
 	Username string `json:"username,omitempty"`
 
@@ -219,6 +219,7 @@ type DatabaseUserStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:storageversion
 
 // DatabaseUser is the Schema for the databaseusers API.
 type DatabaseUser struct {

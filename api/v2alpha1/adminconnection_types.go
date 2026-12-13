@@ -180,6 +180,7 @@ type AdminConnectionStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:storageversion
 
 // AdminConnection is the Schema for the adminconnections API.
 type AdminConnection struct {

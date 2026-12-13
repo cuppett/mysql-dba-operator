@@ -1,0 +1,9 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: Database
+metadata:
+  name: database-sample
+spec:
+  adminConnection:
+    name: admin-connection-sample
+  name: sample
+  characterSet: utf8mb4

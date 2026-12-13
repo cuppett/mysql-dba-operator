@@ -1,0 +1,15 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: AdminConnection
+metadata:
+  name: admin-connection-sample
+spec:
+  host: mysql.default.svc.cluster.local
+  # port defaults to 3306 when omitted
+  adminUser:
+    secretKeyRef:
+      name: admin-credentials
+      key: username
+  adminPassword:
+    secretKeyRef:
+      name: admin-credentials
+      key: password

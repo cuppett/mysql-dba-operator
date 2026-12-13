@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"time"
 
-	. "github.com/cuppett/mysql-dba-operator/api/v1alpha1"
+	. "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
 
 var _ = Describe("Database", func() {

@@ -126,6 +126,7 @@ const (
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:storageversion
 
 // Database is the Schema for the databases API.
 type Database struct {

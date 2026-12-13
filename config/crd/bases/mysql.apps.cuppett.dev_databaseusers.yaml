@@ -14,223 +14,6 @@ spec:
     singular: databaseuser
   scope: Namespaced
   versions:
-  - name: v1alpha1
-    schema:
-      openAPIV3Schema:
-        description: DatabaseUser is the Schema for the databaseusers API
-        properties:
-          apiVersion:
-            description: |-
-              APIVersion defines the versioned schema of this representation of an object.
-              Servers should convert recognized schemas to the latest internal value, and
-              may reject unrecognized values.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
-            type: string
-          kind:
-            description: |-
-              Kind is a string value representing the REST resource this object represents.
-              Servers may infer this from the endpoint the client submits requests to.
-              Cannot be updated.
-              In CamelCase.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
-            type: string
-          metadata:
-            type: object
-          spec:
-            description: DatabaseUserSpec defines the desired state of DatabaseUser
-            properties:
-              adminConnection:
-                properties:
-                  name:
-                    type: string
-                  namespace:
-                    nullable: true
-                    type: string
-                required:
-                - name
-                type: object
-              databasePermissions:
-                description: GRANT PRIVILEGES to the databases listed here
-                items:
-                  properties:
-                    databaseName:
-                      type: string
-                    grants:
-                      description: Allows specifying a specific permission list here
-                        (empty string indicates ALL)
-                      items:
-                        type: string
-                      type: array
-                  required:
-                  - databaseName
-                  type: object
-                nullable: true
-                type: array
-              identification:
-                nullable: true
-                properties:
-                  authPlugin:
-                    description: 'Relates to auth_plugin, See: MySQL CREATE USER'
-                    type: string
-                  authString:
-                    description: 'Relates to auth_string, See: MySQL CREATE USER'
-                    nullable: true
-                    properties:
-                      secretKeyRef:
-                        description: SecretKeySelector selects a key of a Secret.
-                        properties:
-                          key:
-                            description: The key of the secret to select from.  Must
-                              be a valid secret key.
-                            type: string
-                          name:
-                            default: ""
-                            description: |-
-                              Name of the referent.
-                              This field is effectively required, but due to backwards compatibility is
-                              allowed to be empty. Instances of this type with an empty value here are
-                              almost certainly wrong.
-                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                            type: string
-                          optional:
-                            description: Specify whether the Secret or its key must
-                              be defined
-                            type: boolean
-                        required:
-                        - key
-                        type: object
-                        x-kubernetes-map-type: atomic
-                    required:
-                    - secretKeyRef
-                    type: object
-                  clearText:
-                    default: true
-                    description: Indicates stored authString is not already hashed
-                      by the auth_plugin
-                    type: boolean
-                type: object
-              tlsOptions:
-                nullable: true
-                properties:
-                  required:
-                    default: false
-                    description: Whether REQUIRE SSL or NONE
-                    type: boolean
-                type: object
-              username:
-                maxLength: 32
-                minLength: 1
-                type: string
-            required:
-            - adminConnection
-            - username
-            type: object
-          status:
-            description: DatabaseUserStatus defines the observed state of DatabaseUser
-            properties:
-              creationTime:
-                description: Timestamp identifying when the database was successfully
-                  created
-                format: date-time
-                nullable: true
-                type: string
-              databasePermissions:
-                items:
-                  properties:
-                    databaseName:
-                      type: string
-                    grants:
-                      description: Allows specifying a specific permission list here
-                        (empty string indicates ALL)
-                      items:
-                        type: string
-                      type: array
-                  required:
-                  - databaseName
-                  type: object
-                nullable: true
-                type: array
-              grants:
-                description: Identifies the current permissions of the user as indicated
-                  by SHOW GRANTS
-                items:
-                  type: string
-                nullable: true
-                type: array
-              identification:
-                nullable: true
-                properties:
-                  authPlugin:
-                    description: 'Relates to auth_plugin, See: MySQL CREATE USER'
-                    type: string
-                  authString:
-                    description: 'Relates to auth_string, See: MySQL CREATE USER'
-                    nullable: true
-                    properties:
-                      secretKeyRef:
-                        description: SecretKeySelector selects a key of a Secret.
-                        properties:
-                          key:
-                            description: The key of the secret to select from.  Must
-                              be a valid secret key.
-                            type: string
-                          name:
-                            default: ""
-                            description: |-
-                              Name of the referent.
-                              This field is effectively required, but due to backwards compatibility is
-                              allowed to be empty. Instances of this type with an empty value here are
-                              almost certainly wrong.
-                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                            type: string
-                          optional:
-                            description: Specify whether the Secret or its key must
-                              be defined
-                            type: boolean
-                        required:
-                        - key
-                        type: object
-                        x-kubernetes-map-type: atomic
-                    required:
-                    - secretKeyRef
-                    type: object
-                  clearText:
-                    default: true
-                    description: Indicates stored authString is not already hashed
-                      by the auth_plugin
-                    type: boolean
-                type: object
-              identificationResourceVersion:
-                nullable: true
-                type: string
-              message:
-                description: Indicates current state, phase or issue
-                type: string
-              syncTime:
-                format: date-time
-                nullable: true
-                type: string
-              tlsOptions:
-                nullable: true
-                properties:
-                  required:
-                    default: false
-                    description: Whether REQUIRE SSL or NONE
-                    type: boolean
-                type: object
-              username:
-                description: Indicates the current username we're working with in
-                  the database.
-                maxLength: 32
-                type: string
-            required:
-            - username
-            type: object
-        type: object
-    served: true
-    storage: true
-    subresources:
-      status: {}
   - name: v2alpha1
     schema:
       openAPIV3Schema:
@@ -420,7 +203,9 @@ spec:
                     type: string
                 type: object
               username:
-                description: username is the user name inside the server.
+                description: |-
+                  username is the user name inside the server. Changes are applied by
+                  renaming the user on the server.
                 maxLength: 32
                 minLength: 1
                 type: string
@@ -428,8 +213,6 @@ spec:
                 - message: username must contain only letters, numbers, underscore
                     and dash
                   rule: self.matches('^[A-Za-z0-9_-]+$')
-                - message: username is immutable
-                  rule: self == oldSelf
             required:
             - adminConnection
             - username
@@ -684,6 +467,6 @@ spec:
         - spec
         type: object
     served: true
-    storage: false
+    storage: true
     subresources:
       status: {}
