@@ -104,6 +104,19 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
+KAL_VERSION ?= v0.0.0-20261030144752-d90122c89087
+KAL ?= $(LOCALBIN)/kube-api-linter
+
+.PHONY: lint-api
+lint-api: kube-api-linter ## Lint API types against the OpenShift API policy (kube-api-linter).
+	$(KAL) run --config .golangci-kal.yaml ./api/...
+
+.PHONY: kube-api-linter
+kube-api-linter: $(KAL) ## Download kube-api-linter locally if necessary.
+$(KAL): $(LOCALBIN)
+	test -s $(KAL) || { GOBIN=$(LOCALBIN) go install sigs.k8s.io/kube-api-linter/cmd/golangci-lint-kube-api-linter@$(KAL_VERSION); \
+		ln -sf $(LOCALBIN)/golangci-lint-kube-api-linter $(LOCALBIN)/kube-api-linter; }
+
 .PHONY: test
 test: manifests generate fmt vet envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -coverprofile cover.out

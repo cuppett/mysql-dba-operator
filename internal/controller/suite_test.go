@@ -190,14 +190,18 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = AfterSuite(func() {
-	err := mysqlContainer.Terminate(ctx)
-	Expect(err).NotTo(HaveOccurred())
-	err = k8sClient.Delete(ctx, ServerAdminConnection)
-	Expect(err).NotTo(HaveOccurred())
-	ServerAdminConnection = nil
+	if mysqlContainer != nil {
+		err := mysqlContainer.Terminate(ctx)
+		Expect(err).NotTo(HaveOccurred())
+	}
+	if ServerAdminConnection != nil {
+		err := k8sClient.Delete(ctx, ServerAdminConnection)
+		Expect(err).NotTo(HaveOccurred())
+		ServerAdminConnection = nil
+	}
 
 	cancel()
 	By("tearing down the test environment")
-	err = testEnv.Stop()
+	err := testEnv.Stop()
 	Expect(err).NotTo(HaveOccurred())
 })

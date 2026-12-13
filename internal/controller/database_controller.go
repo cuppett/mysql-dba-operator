@@ -145,6 +145,11 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// (Previously enforced by an admission webhook; reported as a status
 	// condition so no webhook server is required.)
 	if !r.validateCharsetCollation(&loop) {
+		// Record the server location alongside the validation result. The
+		// Status.Port field is required (minimum 1024, no omitempty) in the
+		// published schema, so it must be populated before any status write.
+		loop.instance.Status.Host = loop.adminConnection.Spec.Host
+		loop.instance.Status.Port = loop.adminConnection.Spec.Port
 		err := r.Status().Update(ctx, loop.instance)
 		if err != nil {
 			return ctrl.Result{}, err
