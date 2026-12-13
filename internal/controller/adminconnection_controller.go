@@ -146,13 +146,12 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Ch
 		return toReturn, tx.Error
 	}
 
-	var collation, charset, defaultCollation string
+	var collation, charset string
 	var sortedResults map[string][]mysqlv2alpha1.Collation
 	sortedResults = make(map[string][]mysqlv2alpha1.Collation)
-	defaults := make(map[string]string)
 	for _, row := range results {
-		collation = row["Collation"].(string)
-		charset = row["Charset"].(string)
+		collation, _ = row["Collation"].(string)
+		charset, _ = row["Charset"].(string)
 
 		if _, ok := sortedResults[charset]; !ok {
 			sortedResults[charset] = make([]mysqlv2alpha1.Collation, 0)
@@ -160,23 +159,14 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Ch
 		sortedResults[charset] = append(sortedResults[charset], mysqlv2alpha1.Collation{
 			Name: collation,
 		})
-		// SHOW COLLATION marks the default collation for each charset.
-		if row["Default"].(string) == "Yes" {
-			defaults[charset] = collation
-		}
 	}
 
+	defaults := r.charsetDefaultCollations(db, results)
+
 	for charset, collations := range sortedResults {
-		defaultCollation = defaults[charset]
-		if defaultCollation == "" {
-			// MySQL 8.4/9.x no longer reports a Default column for
-			// SHOW COLLATION; fall back to the server's default for
-			// the charset as reported by SHOW CHARACTER SET.
-			defaultCollation = r.charsetDefaultCollation(db, charset)
-		}
 		toReturn = append(toReturn, mysqlv2alpha1.Charset{
 			Name:             charset,
-			DefaultCollation: defaultCollation,
+			DefaultCollation: defaults[charset],
 			Collations:       collations,
 		})
 	}
@@ -184,22 +174,47 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Ch
 	return toReturn, nil
 }
 
-// charsetDefaultCollation falls back to SHOW CHARACTER SET for the default
-// collation of a charset. Newer MySQL versions do not populate the Default
-// column of SHOW COLLATION.
-func (r *AdminConnectionReconciler) charsetDefaultCollation(db *gorm.DB, charset string) string {
+// charsetDefaultCollations determines the default collation for every
+// charset. MariaDB and MySQL <= 8.0 mark it in the Default column of
+// SHOW COLLATION; MySQL 8.0.3+ dropped that column entirely, so fall
+// back to the "Default collation" column of a single SHOW CHARACTER SET
+// scan. The row-map access must stay optional throughout: gorm surfaces
+// absent columns as nil and a bare type assertion panics the reconcile.
+func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB, results []map[string]interface{}) map[string]string {
 
-	query := "SHOW CHARACTER SET LIKE '" + mysqlv2alpha1.Escape(charset) + "'"
-	var results []map[string]interface{}
-	tx := db.Raw(query).Scan(&results)
-	if tx.Error != nil || len(results) != 1 {
-		return ""
+	defaults := make(map[string]string)
+	hasDefaultColumn := false
+
+	for _, row := range results {
+		if isDefault, ok := row["Default"].(string); ok {
+			hasDefaultColumn = true
+			if isDefault == "Yes" {
+				if charset, ok := row["Charset"].(string); ok {
+					if collation, ok := row["Collation"].(string); ok {
+						defaults[charset] = collation
+					}
+				}
+			}
+		}
 	}
 
-	if value, ok := results[0]["Default collation"].(string); ok {
-		return value
+	if !hasDefaultColumn {
+		var rows []map[string]interface{}
+		tx := db.Raw("SHOW CHARACTER SET").Scan(&rows)
+		if tx.Error != nil {
+			r.Log.Error(tx.Error, "Failed to query default collations via SHOW CHARACTER SET")
+			return defaults
+		}
+		for _, row := range rows {
+			charset, charsetOk := row["Charset"].(string)
+			collation, collationOk := row["Default collation"].(string)
+			if charsetOk && collationOk {
+				defaults[charset] = collation
+			}
+		}
 	}
-	return ""
+
+	return defaults
 }
 
 // SetupWithManager sets up the controller with the Manager.
