@@ -11,23 +11,59 @@ on:
     - release-*
 
 jobs:
+  lint:
+    if: "!contains(github.event.head_commit.message, 'skip ci')"
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    name: API lint (kube-api-linter)
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.26'
+
+    - name: Lint API types
+      run: make lint-api
+
   build:
     if: "!contains(github.event.head_commit.message, 'skip ci')"
 
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+
+    name: make build
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-go@v5
+      with:
+        go-version: '1.26'
+
+    - name: Build
+      run: make build
+
+  test:
+    if: "!contains(github.event.head_commit.message, 'skip ci')"
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     strategy:
       fail-fast: false
       matrix:
         images:
-        - 'mariadb:10.11'
-        - 'mariadb:10.6'
-        - 'mysql:8'
+        - 'mariadb:11.4'
+        - 'mariadb:11.8'
+        - 'mysql:8.4'
+        - 'mysql:9.7'
         kubernetes:
-        - '1.29'
-        - '1.30'
-        - '1.31'
+        - '1.36'
+        - '1.37'
 
     name: make test ${{ matrix.images }} - K8s v${{ matrix.kubernetes }}
 
@@ -36,7 +72,7 @@ jobs:
 
     - uses: actions/setup-go@v5
       with:
-        go-version: '1.23'
+        go-version: '1.26'
 
     - name: Run tests
       env:

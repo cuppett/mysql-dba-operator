@@ -1,0 +1,320 @@
+api/v1alpha1/adminconnection_types.go:42:2: commentstart: godoc for field AdminConnectionSpec.Host should start with 'host ...' (kubeapilinter)
+	// +kubebuilder:validation:Format:=hostname
+	^
+api/v1alpha1/adminconnection_types.go:43:2: maxlength: field AdminConnectionSpec.Host must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Host string `json:"host"`
+	^
+api/v1alpha1/adminconnection_types.go:44:2: commentstart: godoc for field AdminConnectionSpec.Port should start with 'port ...' (kubeapilinter)
+	// +kubebuilder:default:=3306
+	^
+api/v1alpha1/adminconnection_types.go:48:2: defaults: field AdminConnectionSpec.Port should use +default marker instead of +kubebuilder:default (kubeapilinter)
+	Port int32 `json:"port"`
+	^
+api/v1alpha1/adminconnection_types.go:49:2: commentstart: godoc for field AdminConnectionSpec.AdminUser should start with 'adminUser ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/adminconnection_types.go:51:2: minlength: field AdminConnectionSpec.AdminUser type SecretKeySource must have either a required field or a minimum properties, add kubebuilder:validation:MinProperties marker (kubeapilinter)
+	AdminUser *SecretKeySource `json:"adminUser,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:52:2: commentstart: godoc for field AdminConnectionSpec.AdminPassword should start with 'adminPassword ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/adminconnection_types.go:54:2: minlength: field AdminConnectionSpec.AdminPassword type SecretKeySource must have either a required field or a minimum properties, add kubebuilder:validation:MinProperties marker (kubeapilinter)
+	AdminPassword *SecretKeySource `json:"adminPassword,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:55:2: commentstart: godoc for field AdminConnectionSpec.AllowedNamespaces should start with 'allowedNamespaces ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/adminconnection_types.go:57:2: maxlength: field AdminConnectionSpec.AllowedNamespaces array element must have a maximum length, add kubebuilder:validation:items:MaxLength marker (kubeapilinter)
+	AllowedNamespaces []string `json:"allowedNamespaces,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:62:2: commentstart: godoc for field AdminConnectionStatus.SyncTime should start with 'syncTime ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/adminconnection_types.go:64:2: nonullable: field AdminConnectionStatus.SyncTime has forbidden marker "nullable" (kubeapilinter)
+	SyncTime metav1.Time `json:"syncTime,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:65:2: commentstart: godoc for field AdminConnectionStatus.Message should start with 'message ...' (kubeapilinter)
+	// Indicates current state, phase or issue
+	^
+api/v1alpha1/adminconnection_types.go:67:2: maxlength: field AdminConnectionStatus.Message must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Message string `json:"message,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:68:2: commentstart: godoc for field AdminConnectionStatus.ControlDatabase should start with 'controlDatabase ...' (kubeapilinter)
+	// Indicates current database is set and ready
+	^
+api/v1alpha1/adminconnection_types.go:70:2: maxlength: field AdminConnectionStatus.ControlDatabase must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	ControlDatabase string `json:"controlDatabase,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:71:2: commentstart: godoc for field AdminConnectionStatus.CharacterSet should start with 'characterSet ...' (kubeapilinter)
+	// The default character set to be used for new databases where character set is not specified
+	^
+api/v1alpha1/adminconnection_types.go:74:2: maxlength: field AdminConnectionStatus.CharacterSet must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	CharacterSet string `json:"characterSet,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:75:2: commentstart: godoc for field AdminConnectionStatus.Collation should start with 'collation ...' (kubeapilinter)
+	// The default collation to be used for new databases where collation is not specified
+	^
+api/v1alpha1/adminconnection_types.go:78:2: maxlength: field AdminConnectionStatus.Collation must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Collation string `json:"collation,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:79:2: commentstart: godoc for field AdminConnectionStatus.AvailableCharsets should start with 'availableCharsets ...' (kubeapilinter)
+	// The list of character sets and collations available in the server
+	^
+api/v1alpha1/adminconnection_types.go:82:2: arrayofstruct: AdminConnectionStatus.AvailableCharsets is an array of structs, but the struct has no required fields. At least one field should be marked as required to prevent ambiguous YAML configurations (kubeapilinter)
+	AvailableCharsets []Charset `json:"availableCharsets,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:86:2: commentstart: godoc for field Charset.Name should start with 'name ...' (kubeapilinter)
+	// The name of the character set
+	^
+api/v1alpha1/adminconnection_types.go:87:2: maxlength: field Charset.Name must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Name string `json:"name,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:88:2: commentstart: godoc for field Charset.Collations should start with 'collations ...' (kubeapilinter)
+	// The list of collations available for the character set
+	^
+api/v1alpha1/adminconnection_types.go:89:2: arrayofstruct: Charset.Collations is an array of structs, but the struct has no required fields. At least one field should be marked as required to prevent ambiguous YAML configurations (kubeapilinter)
+	Collations []Collation `json:"collations,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:93:2: commentstart: godoc for field Collation.Name should start with 'name ...' (kubeapilinter)
+	// The name of the collation
+	^
+api/v1alpha1/adminconnection_types.go:94:2: maxlength: field Collation.Name must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Name string `json:"name,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:95:2: commentstart: godoc for field Collation.Default should start with 'default ...' (kubeapilinter)
+	// Whether it is the default collation for the character set
+	^
+api/v1alpha1/adminconnection_types.go:96:2: nobools: field Collation.Default should not use a bool. Use a string type with meaningful constant values as an enum. (kubeapilinter)
+	Default bool `json:"default,omitEmpty"`
+	^
+api/v1alpha1/adminconnection_types.go:105:2: commentstart: field AdminConnection.metav1.ObjectMeta is missing godoc comment (kubeapilinter)
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	^
+api/v1alpha1/adminconnection_types.go:107:2: commentstart: field AdminConnection.Spec is missing godoc comment (kubeapilinter)
+	Spec   AdminConnectionSpec   `json:"spec,omitempty"`
+	^
+api/v1alpha1/adminconnection_types.go:108:2: commentstart: field AdminConnection.Status is missing godoc comment (kubeapilinter)
+	Status AdminConnectionStatus `json:"status,omitempty"`
+	^
+api/v1alpha1/common.go:39:2: commentstart: godoc for field AdminConnectionRef.Namespace should start with 'namespace ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/common.go:41:2: maxlength: field AdminConnectionRef.Namespace must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Namespace string `json:"namespace,omitEmpty"`
+	^
+api/v1alpha1/common.go:42:2: commentstart: field AdminConnectionRef.Name is missing godoc comment (kubeapilinter)
+	Name      string `json:"name"`
+	^
+api/v1alpha1/common.go:46:2: commentstart: field SecretKeySource.SecretKeyRef is missing godoc comment (kubeapilinter)
+	SecretKeyRef v1.SecretKeySelector `json:"secretKeyRef"`
+	^
+api/v1alpha1/database_types.go:30:2: commentstart: field DatabaseSpec.AdminConnection is missing godoc comment (kubeapilinter)
+	AdminConnection AdminConnectionRef `json:"adminConnection"`
+	^
+api/v1alpha1/database_types.go:31:2: commentstart: godoc for field DatabaseSpec.Name should start with 'name ...' (kubeapilinter)
+	// +kubebuilder:validation:MinLength:=1
+	^
+api/v1alpha1/database_types.go:35:2: optionalorrequired: field DatabaseSpec.Name must be marked as optional or required (kubeapilinter)
+	Name string `json:"name"`
+	^
+api/v1alpha1/database_types.go:36:2: commentstart: godoc for field DatabaseSpec.CharacterSet should start with 'characterSet ...' (kubeapilinter)
+	// +kubebuilder:validation:MaxLength:=64
+	^
+api/v1alpha1/database_types.go:39:2: minlength: field DatabaseSpec.CharacterSet must have a minimum length, add kubebuilder:validation:MinLength marker (kubeapilinter)
+	CharacterSet string `json:"characterSet,omitEmpty"`
+	^
+api/v1alpha1/database_types.go:40:2: commentstart: godoc for field DatabaseSpec.Collate should start with 'collate ...' (kubeapilinter)
+	// +kubebuilder:validation:MaxLength:=64
+	^
+api/v1alpha1/database_types.go:43:2: minlength: field DatabaseSpec.Collate must have a minimum length, add kubebuilder:validation:MinLength marker (kubeapilinter)
+	Collate string `json:"collate,omitEmpty"`
+	^
+api/v1alpha1/database_types.go:48:2: commentstart: godoc for field DatabaseStatus.CreationTime should start with 'creationTime ...' (kubeapilinter)
+	// Timestamp identifying when the database was successfully created
+	^
+api/v1alpha1/database_types.go:51:2: nonullable: field DatabaseStatus.CreationTime has forbidden marker "nullable" (kubeapilinter)
+	CreationTime metav1.Time `json:"creationTime,omitEmpty"`
+	^
+api/v1alpha1/database_types.go:52:2: commentstart: godoc for field DatabaseStatus.SyncTime should start with 'syncTime ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/database_types.go:54:2: nonullable: field DatabaseStatus.SyncTime has forbidden marker "nullable" (kubeapilinter)
+	SyncTime metav1.Time `json:"syncTime,omitEmpty"`
+	^
+api/v1alpha1/database_types.go:55:2: commentstart: godoc for field DatabaseStatus.CharacterSet should start with 'defaultCharacterSet ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/database_types.go:56:2: maxlength: field DatabaseStatus.CharacterSet must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	CharacterSet string `json:"defaultCharacterSet,omitEmpty"`
+	^
+api/v1alpha1/database_types.go:57:2: commentstart: godoc for field DatabaseStatus.Collate should start with 'defaultCollation ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/database_types.go:58:2: maxlength: field DatabaseStatus.Collate must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Collate string `json:"defaultCollation,omitEmpty"`
+	^
+api/v1alpha1/database_types.go:59:2: commentstart: godoc for field DatabaseStatus.Message should start with 'message ...' (kubeapilinter)
+	// Indicates current state, phase or issue
+	^
+api/v1alpha1/database_types.go:61:2: maxlength: field DatabaseStatus.Message must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Message string `json:"message,omitEmpty"`
+	^
+api/v1alpha1/database_types.go:62:2: commentstart: godoc for field DatabaseStatus.Name should start with 'name ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/database_types.go:64:2: maxlength: field DatabaseStatus.Name must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Name string `json:"name,omitempty"`
+	^
+api/v1alpha1/database_types.go:65:2: commentstart: godoc for field DatabaseStatus.Host should start with 'host ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/database_types.go:67:2: maxlength: field DatabaseStatus.Host must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Host string `json:"host,omitempty"`
+	^
+api/v1alpha1/database_types.go:68:2: commentstart: godoc for field DatabaseStatus.Port should start with 'port ...' (kubeapilinter)
+	// +kubebuilder:default:=3306
+	^
+api/v1alpha1/database_types.go:72:2: defaults: field DatabaseStatus.Port should use +default marker instead of +kubebuilder:default (kubeapilinter)
+	Port int32 `json:"port"`
+	^
+api/v1alpha1/database_types.go:73:2: commentstart: godoc for field DatabaseStatus.Conditions should start with 'conditions ...' (kubeapilinter)
+	// Conditions represent the latest available observations of the Database's state.
+	^
+api/v1alpha1/database_types.go:78:2: conditions: Conditions field in DatabaseStatus must be the first field in the struct (kubeapilinter)
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	^
+api/v1alpha1/database_types.go:112:2: commentstart: field Database.metav1.ObjectMeta is missing godoc comment (kubeapilinter)
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	^
+api/v1alpha1/database_types.go:114:2: commentstart: field Database.Spec is missing godoc comment (kubeapilinter)
+	Spec   DatabaseSpec   `json:"spec,omitempty"`
+	^
+api/v1alpha1/database_types.go:115:2: commentstart: field Database.Status is missing godoc comment (kubeapilinter)
+	Status DatabaseStatus `json:"status,omitempty"`
+	^
+api/v1alpha1/databaseuser_types.go:26:2: commentstart: field DatabaseUserSpec.AdminConnection is missing godoc comment (kubeapilinter)
+	AdminConnection AdminConnectionRef `json:"adminConnection"`
+	^
+api/v1alpha1/databaseuser_types.go:27:2: commentstart: godoc for field DatabaseUserSpec.Username should start with 'username ...' (kubeapilinter)
+	// +kubebuilder:validation:MaxLength:=32
+	^
+api/v1alpha1/databaseuser_types.go:29:2: optionalorrequired: field DatabaseUserSpec.Username must be marked as optional or required (kubeapilinter)
+	Username string `json:"username"`
+	^
+api/v1alpha1/databaseuser_types.go:30:2: commentstart: godoc for field DatabaseUserSpec.Identification should start with 'identification ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/databaseuser_types.go:32:2: minlength: field DatabaseUserSpec.Identification type Identification must have either a required field or a minimum properties, add kubebuilder:validation:MinProperties marker (kubeapilinter)
+	Identification *Identification `json:"identification,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:33:2: commentstart: godoc for field DatabaseUserSpec.DatabaseList should start with 'databasePermissions ...' (kubeapilinter)
+	// GRANT PRIVILEGES to the databases listed here
+	^
+api/v1alpha1/databaseuser_types.go:36:2: arrayofstruct: DatabaseUserSpec.DatabaseList is an array of structs, but the struct has no required fields. At least one field should be marked as required to prevent ambiguous YAML configurations (kubeapilinter)
+	DatabaseList []DatabasePermission `json:"databasePermissions,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:37:2: commentstart: godoc for field DatabaseUserSpec.TlsOptions should start with 'tlsOptions ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/databaseuser_types.go:39:2: minlength: field DatabaseUserSpec.TlsOptions type TlsOptions must have either a required field or a minimum properties, add kubebuilder:validation:MinProperties marker (kubeapilinter)
+	TlsOptions TlsOptions `json:"tlsOptions,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:43:2: commentstart: field DatabasePermission.Name is missing godoc comment (kubeapilinter)
+	Name string `json:"databaseName"`
+	^
+api/v1alpha1/databaseuser_types.go:44:2: commentstart: godoc for field DatabasePermission.Grants should start with 'grants ...' (kubeapilinter)
+	// Allows specifying a specific permission list here (empty string indicates ALL)
+	^
+api/v1alpha1/databaseuser_types.go:46:2: maxlength: field DatabasePermission.Grants array element must have a maximum length, add kubebuilder:validation:items:MaxLength marker (kubeapilinter)
+	Grants []string `json:"grants"`
+	^
+api/v1alpha1/databaseuser_types.go:50:2: commentstart: godoc for field Identification.AuthPlugin should start with 'authPlugin ...' (kubeapilinter)
+	// Relates to auth_plugin, See: MySQL CREATE USER
+	^
+api/v1alpha1/databaseuser_types.go:52:2: maxlength: field Identification.AuthPlugin must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	AuthPlugin string `json:"authPlugin"`
+	^
+api/v1alpha1/databaseuser_types.go:53:2: commentstart: godoc for field Identification.AuthString should start with 'authString ...' (kubeapilinter)
+	// Relates to auth_string, See: MySQL CREATE USER
+	^
+api/v1alpha1/databaseuser_types.go:56:2: minlength: field Identification.AuthString type SecretKeySource must have either a required field or a minimum properties, add kubebuilder:validation:MinProperties marker (kubeapilinter)
+	AuthString *SecretKeySource `json:"authString,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:57:2: commentstart: godoc for field Identification.ClearText should start with 'clearText ...' (kubeapilinter)
+	// Indicates stored authString is not already hashed by the auth_plugin
+	^
+api/v1alpha1/databaseuser_types.go:60:2: defaults: field Identification.ClearText should use +default marker instead of +kubebuilder:default (kubeapilinter)
+	ClearText bool `json:"clearText"`
+	^
+api/v1alpha1/databaseuser_types.go:64:2: commentstart: godoc for field TlsOptions.Required should start with 'required ...' (kubeapilinter)
+	// Whether REQUIRE SSL or NONE
+	^
+api/v1alpha1/databaseuser_types.go:67:2: defaults: field TlsOptions.Required should use +default marker instead of +kubebuilder:default (kubeapilinter)
+	Required bool `json:"required"`
+	^
+api/v1alpha1/databaseuser_types.go:72:2: commentstart: godoc for field DatabaseUserStatus.CreationTime should start with 'creationTime ...' (kubeapilinter)
+	// Timestamp identifying when the database was successfully created
+	^
+api/v1alpha1/databaseuser_types.go:75:2: nonullable: field DatabaseUserStatus.CreationTime has forbidden marker "nullable" (kubeapilinter)
+	CreationTime metav1.Time `json:"creationTime,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:76:2: commentstart: godoc for field DatabaseUserStatus.SyncTime should start with 'syncTime ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/databaseuser_types.go:78:2: nonullable: field DatabaseUserStatus.SyncTime has forbidden marker "nullable" (kubeapilinter)
+	SyncTime metav1.Time `json:"syncTime,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:79:2: commentstart: godoc for field DatabaseUserStatus.Message should start with 'message ...' (kubeapilinter)
+	// Indicates current state, phase or issue
+	^
+api/v1alpha1/databaseuser_types.go:81:2: maxlength: field DatabaseUserStatus.Message must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	Message string `json:"message,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:82:2: commentstart: godoc for field DatabaseUserStatus.Username should start with 'username ...' (kubeapilinter)
+	// Indicates the current username we're working with in the database.
+	^
+api/v1alpha1/databaseuser_types.go:84:2: minlength: field DatabaseUserStatus.Username must have a minimum length, add kubebuilder:validation:MinLength marker (kubeapilinter)
+	Username string `json:"username,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:85:2: commentstart: godoc for field DatabaseUserStatus.DatabaseList should start with 'databasePermissions ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/databaseuser_types.go:87:2: arrayofstruct: DatabaseUserStatus.DatabaseList is an array of structs, but the struct has no required fields. At least one field should be marked as required to prevent ambiguous YAML configurations (kubeapilinter)
+	DatabaseList []DatabasePermission `json:"databasePermissions,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:88:2: commentstart: godoc for field DatabaseUserStatus.Grants should start with 'grants ...' (kubeapilinter)
+	// Identifies the current permissions of the user as indicated by SHOW GRANTS
+	^
+api/v1alpha1/databaseuser_types.go:91:2: maxlength: field DatabaseUserStatus.Grants array element must have a maximum length, add kubebuilder:validation:items:MaxLength marker (kubeapilinter)
+	Grants []string `json:"grants,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:92:2: commentstart: godoc for field DatabaseUserStatus.Identification should start with 'identification ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/databaseuser_types.go:94:2: minlength: field DatabaseUserStatus.Identification type Identification must have either a required field or a minimum properties, add kubebuilder:validation:MinProperties marker (kubeapilinter)
+	Identification *Identification `json:"identification,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:95:2: commentstart: godoc for field DatabaseUserStatus.IdentificationResourceVersion should start with 'identificationResourceVersion ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/databaseuser_types.go:97:2: maxlength: field DatabaseUserStatus.IdentificationResourceVersion must have a maximum length, add kubebuilder:validation:MaxLength marker (kubeapilinter)
+	IdentificationResourceVersion string `json:"identificationResourceVersion,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:98:2: commentstart: godoc for field DatabaseUserStatus.TlsOptions should start with 'tlsOptions ...' (kubeapilinter)
+	// +kubebuilder:validation:Optional
+	^
+api/v1alpha1/databaseuser_types.go:100:2: minlength: field DatabaseUserStatus.TlsOptions type TlsOptions must have either a required field or a minimum properties, add kubebuilder:validation:MinProperties marker (kubeapilinter)
+	TlsOptions TlsOptions `json:"tlsOptions,omitEmpty"`
+	^
+api/v1alpha1/databaseuser_types.go:109:2: commentstart: field DatabaseUser.metav1.ObjectMeta is missing godoc comment (kubeapilinter)
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	^
+api/v1alpha1/databaseuser_types.go:111:2: commentstart: field DatabaseUser.Spec is missing godoc comment (kubeapilinter)
+	Spec   DatabaseUserSpec   `json:"spec,omitempty"`
+	^
+api/v1alpha1/databaseuser_types.go:112:2: commentstart: field DatabaseUser.Status is missing godoc comment (kubeapilinter)
+	Status DatabaseUserStatus `json:"status,omitempty"`
+	^
+106 issues:
+* kubeapilinter: 106
