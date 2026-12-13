@@ -80,6 +80,24 @@ better error messages (OpenShift preferredmarkers).
    * Keep name(+optional namespace) reference, but make defaulting explicit
      with CEL (`namespace == ""` means same namespace) and document it in the
      godoc; align with the reconciler/watch semantics fixed in this branch.
+   * `allowedNamespaces` stays policy data on the AdminConnection, but with a
+     split enforcement model:
+     - CEL on the AdminConnection CRD validates the *shape* of each entry
+       (namespace names or trailing-`*` prefix patterns only - replacing the
+       arbitrary Go path.Match wildcard classes).
+     - The *match* is enforced in-process at reconcile time
+       (`GetAdminConnection`), because it requires cross-resource reads that
+       structural-schema CEL and ValidatingAdmissionPolicy params cannot
+       express (params bind per-policy, not by `spec.adminConnection`; and
+       admission was one-shot while this authorization is continuous - the
+       list is mutable).
+     - A refusal is reported as a status condition (Valid=False, reason
+       NamespaceNotPermitted, message naming the AdminConnection) instead of
+       today's anonymous error bubbling into status.message.
+     - Rejected alternative: SubjectAccessReview/RBAC-based checks
+       (cert-manager approver / external-secrets ClusterStore pattern) - it
+       would split the domain model across RBAC plumbing and does not
+       cleanly express "which namespaces may reference this object".
 
 4. **Permissions**
    * `DatabasePermission` entries get required `name` + `grants` with
@@ -96,7 +114,9 @@ better error messages (OpenShift preferredmarkers).
 
 * Does anyone need in-place v1alpha1 -> v2alpha1 conversion, or is
   recreate-from-manifests acceptable?
-* Should `AllowedNamespaces` wildcard patterns stay, or move to CEL
-  expressions for consistency?
+* ~~Should `AllowedNamespaces` wildcard patterns stay, or move to CEL?~~
+  Resolved: split enforcement model — CEL validates entry shape on the
+  AdminConnection, the reconciler enforces the match, refusals surface as
+  NamespaceNotPermitted conditions. See section 3.
 * MySQL 9.x innovation track in the test matrix, or pin CI to LTS lines only
   (8.4, 9.7, MariaDB 11.4/11.8)?
