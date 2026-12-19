@@ -1,5 +1,8 @@
 # Build the manager binary
-FROM ghcr.io/cuppett/golang:1.26 as builder
+# Red Hat Hardened Images (Project Hummingbird) via the anonymous access
+# endpoint - registry.redhat.com itself requires a Red Hat login, which CI and
+# CodeBuild do not carry.
+FROM registry.access.redhat.com/hi/go:1.27 as builder
 
 WORKDIR /workspace
 # Copy the Go Modules manifests
@@ -18,9 +21,12 @@ COPY orm/ orm/
 # Build
 RUN CGO_ENABLED=0 GOOS=linux go build -a -o manager ./cmd
 
-# Use distroless as minimal base image to package the manager binary
-# Refer to https://github.com/GoogleContainerTools/distroless for more details
-FROM ghcr.io/cuppett/fedora-minimal:latest
+# Use the Red Hat Hardened Images static base to package the manager binary.
+# It carries no shell and no glibc - only CA certs and tzdata - which is all a
+# static CGO_ENABLED=0 binary needs. See https://images.redhat.com/ for the
+# Hardened Images catalog. Pulled anonymously from registry.access.redhat.com;
+# no mirror row or registry credentials involved.
+FROM registry.access.redhat.com/hi/static:latest
 
 LABEL maintainer="Stephen Cuppett <steve@cuppett.com>" \
       org.opencontainers.image.title="mysql-dba-operator" \
