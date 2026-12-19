@@ -25,6 +25,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"errors"
@@ -285,9 +286,20 @@ func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client
 	return dbConfig, err
 }
 
+// connectionCacheMu serializes GetDatabaseConnection. The cache map is
+// caller-owned but shared: cmd/main.go passes a single map to all three
+// reconcilers, each running in its own controller goroutine. Unsynchronized
+// map access fatals the process ("concurrent map writes"), and concurrent
+// createFreshConnection calls race inside gorm AutoMigrate (MySQL Error
+// 1050: table already exists). Holding the lock for the whole call
+// serializes cache mutation and connection creation. See #228.
+var connectionCacheMu sync.Mutex
+
 // GetDatabaseConnection handles setting up the database connection so the
 // caller is ready to talk to the server.
 func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client client.Client, cache map[types.UID]*orm.ConnectionDefinition) (*gorm.DB, error) {
+	connectionCacheMu.Lock()
+	defer connectionCacheMu.Unlock()
 
 	// Generate the current config we'd use for fresh connections.
 	// This includes protocols, usernames, passwords, etc.
