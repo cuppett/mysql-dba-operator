@@ -255,7 +255,7 @@ make lint-api
 Operator originally built using [Operator SDK 1.3.0](https://v1-3-x.sdk.operatorframework.io/) and
 maintained on Operator SDK scaffolding through 1.32.0.<br />
 Operator currently built using [Kubebuilder v4](https://book.kubebuilder.io/)
-with Go 1.26, Kubernetes 1.37 and controller-runtime v0.25 —
+with Go 1.27, Kubernetes 1.37 and controller-runtime v0.25 —
 see [docs/api-review/v2alpha1-proposal.md](docs/api-review/v2alpha1-proposal.md)
 for the API modernization plan and
 [docs/api-review/v1alpha1-findings.txt](docs/api-review/v1alpha1-findings.txt)
