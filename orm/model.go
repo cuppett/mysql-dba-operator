@@ -17,6 +17,7 @@ limitations under the License.
 package orm
 
 import (
+	"fmt"
 	"gorm.io/gorm"
 	"time"
 )
@@ -79,22 +80,32 @@ func (MySqlDb) TableName() string {
 	return "mysql.db"
 }
 
-func DatabaseExists(gormDB *gorm.DB, name string) *DatabaseSchema {
+// DatabaseExists looks up a database on the server. It returns the schema when
+// found, (nil, nil) when the server confirms it is absent, and an error when
+// the server could not be asked.
+func DatabaseExists(gormDB *gorm.DB, name string) (*DatabaseSchema, error) {
 	var schema DatabaseSchema
-	gormDB.First(&schema, "SCHEMA_NAME = ?", name)
-
-	if schema.SchemaName != "" {
-		return &schema
+	if err := gormDB.Limit(1).Find(&schema, "SCHEMA_NAME = ?", name).Error; err != nil {
+		return nil, fmt.Errorf("looking up database %q: %w", name, err)
 	}
-	return nil
+
+	if schema.SchemaName == "" {
+		return nil, nil
+	}
+	return &schema, nil
 }
 
-func UserExists(gormDB *gorm.DB, name string) *MySqlUser {
+// UserExists looks up a user on the server. It returns the user when found,
+// (nil, nil) when the server confirms it is absent, and an error when the
+// server could not be asked.
+func UserExists(gormDB *gorm.DB, name string) (*MySqlUser, error) {
 	var user MySqlUser
-	gormDB.First(&MySqlUser{}, "user = ?", name).Scan(&user)
-
-	if user.User != "" {
-		return &user
+	if err := gormDB.Limit(1).Find(&user, "user = ?", name).Error; err != nil {
+		return nil, fmt.Errorf("looking up user %q: %w", name, err)
 	}
-	return nil
+
+	if user.User == "" {
+		return nil, nil
+	}
+	return &user, nil
 }
