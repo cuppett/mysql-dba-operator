@@ -36,9 +36,10 @@ existing resources must be recreated from manifests.
 ### AdminConnection
 
 Database servers can be provisioned separately and then made available
-for use with this operator by defining an <code>AdminConnection</code>.
-<code>AdminConnection</code> resources can be created in any namespace
-separate from user applications.
+for use with this operator by defining an <code>AdminConnection</code>. To
+share one between namespaces, create it, with the Secrets it names, in the
+operator's <a href="#namespaces">admin namespace</a>. An
+<code>AdminConnection</code> anywhere else serves its own namespace only.
 
 Sample:
 
@@ -47,7 +48,7 @@ apiVersion: mysql.apps.cuppett.dev/v2alpha1
 kind: AdminConnection
 metadata:
   name: db1
-  namespace: cuppett
+  namespace: mysql-dba-operator-system   # the admin namespace
 spec:
   host: 172.25.234.155.nip.io
   port: 3306            # optional, defaults to 3306
@@ -68,7 +69,15 @@ spec:
 server's default <code>characterSet</code>/<code>collation</code>, the full set of
 offered charsets/collations, the detected <code>serverFlavor</code>
 (MySQL or MariaDB) and <code>serverVersion</code>, and a
-<code>controlDatabase</code> used for bookkeeping.
+<code>controlDatabase</code> used for bookkeeping. The status is written only
+when something in it changes, so <code>syncTime</code> shows when it last
+changed, not when the server was last contacted. The server is contacted when
+something about a resource that uses it changes, when a failed pass is
+retried, and at the periodic resync (about every ten hours).
+
+The Secrets named by <code>adminUser</code> and <code>adminPassword</code> are
+in the <code>AdminConnection</code>'s namespace. A change to them is picked up
+at once, and the next connection uses the new credentials.
 
 The operator's own sessions use <code>utf8mb4</code> and keep the server's
 <code>sql_mode</code> except <code>NO_BACKSLASH_ESCAPES</code>, which they turn off,
@@ -78,9 +87,11 @@ connection is refused: nothing is run on it, and
 <code>status.message</code> says why.
 
 <code>allowedNamespaces</code> enables usage of the admin connection for
-provisioning only where desired. By default, only the namespace
-containing the <code>AdminConnection</code> is permitted (and does not need to
-be specified). Entries are either exact namespace names or a prefix
+provisioning only where desired. The namespace containing the
+<code>AdminConnection</code> is always permitted (and does not need to
+be specified). The list counts only on an <code>AdminConnection</code> in the
+admin namespace; on any other it grants nothing. Entries are either exact
+namespace names or a prefix
 pattern with a single trailing <code>*</code> — enforced by CEL at admission.
 A bare <code>*</code> (allow all namespaces) is deliberately not expressible;
 grant namespace-wide access by listing each namespace or by pinning
@@ -146,7 +157,7 @@ metadata:
   namespace: customer-ns
 spec:
   adminConnection:
-    namespace: cuppett   /* Optional, defaults to the object namespace */
+    namespace: mysql-dba-operator-system /* Optional: the object's namespace (default) or the admin namespace */
     name: db1
   name: mydb
   characterSet: utf8mb4       /* Optional, server default applied when empty */
@@ -189,7 +200,7 @@ metadata:
   namespace: customer-ns
 spec:
   adminConnection:
-    namespace: cuppett   /* Optional, defaults to the object namespace */
+    namespace: mysql-dba-operator-system /* Optional: the object's namespace (default) or the admin namespace */
     name: db1
   username: cuppett
   authentication:
@@ -223,7 +234,10 @@ entry is granted only when its <code>Database</code> uses the same
 <code>AdminConnection</code> as the user, its database exists on the server,
 and the database belongs to that <code>Database</code> object. Otherwise the
 <code>PermissionsGranted</code> condition is <code>False</code> with the
-reason, and the grant is made once it can be.
+reason, and the grant is made once it can be. A change made on the server
+itself is put right when the user is next reconciled: after a change to it,
+its Secret, one of its Databases or its AdminConnection, after a restart of
+the operator, or at the periodic resync.
 
 Database-level <code>GRANT</code> treats <code>_</code> and <code>%</code> as
 wildcards, so the operator escapes them (and <code>\</code>), except on MySQL
@@ -259,17 +273,31 @@ for it alone on a server without <code>partial_revokes</code>, and reports
   and optional counts for special, numeric and uppercase characters
   (omit a count to default to one; zero is a valid, explicit choice).
 
-> NOTE: When the referenced secret does not exist, the operator creates
-> it with a generated password per the <code>generate</code> policy (or the
-> historical default of 24 characters). Once consumed, the secret's
-> <code>ownerReferences</code> are updated to belong to the operator. This
-> facilitates one-use passwords and automatic cleanup when the user is
-> removed/dropped.
+#### Password Secrets
+
+The Secret is in the <code>DatabaseUser</code>'s namespace.
+
+* **A Secret you supply is only read.** The operator never changes its data,
+  labels or owner references. A change to it is applied to the account, for
+  every <code>DatabaseUser</code> that names it, as is a change of
+  <code>secretRef</code> to another Secret or key.
+* **A Secret that does not exist yet is generated**, per the
+  <code>generate</code> policy (or 24 characters when it is unset). The
+  <code>DatabaseUser</code> owns it from its creation, so it is removed with
+  the user.
+* **A Secret that goes missing after its password was applied** is replaced
+  only if <code>generate</code> is set. Otherwise the account and its password
+  are left as they are, the user reports <code>Valid=False</code> with reason
+  <code>SecretNotFound</code>, and the Secret is applied when it returns.
+* **A missing key or an empty value** is not applied: the user reports
+  <code>Valid=False</code> with reason <code>PasswordMissing</code>, and no
+  account is created without a password.
 
 Administrators can also spot refusals without reading operator logs: a
 DatabaseUser (or Database) in a namespace not permitted by its
 AdminConnection reports <code>Valid=False</code> with reason
-<code>NamespaceNotPermitted</code>.
+<code>NamespaceNotPermitted</code>. The condition is removed once the
+namespace is permitted.
 
 The operator does not log the statements it runs. A failure is logged with
 the operation (<code>create user</code>, <code>rename user</code> and so on), the
@@ -295,6 +323,65 @@ resources that refer to it.
 Dropping a database also removes every database-level grant on it, including
 grants made outside the operator, so that a later database of the same name
 starts with none.
+
+## Namespaces
+
+A <code>Database</code> or <code>DatabaseUser</code> uses an
+<code>AdminConnection</code> in its own namespace, or one in the **admin
+namespace** that lists it in <code>allowedNamespaces</code>. A reference to any
+other namespace is refused.
+
+| Flag | Meaning |
+|------|---------|
+| <code>--admin-namespace</code> | The admin namespace. Defaults to the operator's own, from the <code>NAMESPACE</code> variable the deployment sets through the Downward API, else from the service account. |
+| <code>--watch-namespaces</code> | Comma separated namespaces to serve. Empty (the default) means all. The admin namespace is always included. |
+
+## Secrets and permissions
+
+### How Secrets are read
+
+* A Secret is **read from the API server by name** when it is needed, and not
+  kept. No Secret is ever listed to find one.
+* To notice changes, the operator **watches the metadata** of Secrets
+  (<code>PartialObjectMetadata</code>), in every namespace, or only in the
+  watched and admin namespaces when <code>--watch-namespaces</code> is set.
+* **What is cached**, for every Secret in those namespaces, is its metadata
+  without annotations, labels or managedFields: chiefly its name, namespace,
+  UID and resourceVersion. Those three are removed as they can repeat a
+  Secret's contents (client-side apply records them in an annotation). The API
+  server still sends them with the metadata, so they pass through the
+  operator's memory.
+
+Kubernetes RBAC cannot limit <code>get</code>, <code>list</code> or
+<code>watch</code> to the Secrets an application names, so the operator can
+read every Secret in the namespaces its role is bound in. To narrow that, set
+<code>--watch-namespaces</code> and bind the role in those namespaces and the
+admin namespace only.
+
+### What the operator does with Secrets
+
+| Secret | Named by | Operations |
+|--------|----------|------------|
+| Administrator credentials (input) | <code>AdminConnection</code> <code>adminUser</code>, <code>adminPassword</code> | get, list, watch |
+| Supplied password (input) | <code>DatabaseUser</code> <code>authentication.secretRef</code> | get, list, watch |
+| Generated password (output) | the same, when it does not exist | create, then as a supplied one |
+
+It never updates, patches or deletes a Secret. A generated one is removed by
+Kubernetes garbage collection with its <code>DatabaseUser</code>.
+
+### Roles
+
+| ClusterRole | Contents |
+|-------------|----------|
+| <code>manager-role</code> | Secrets: get, list, watch, create. <code>adminconnections</code>: get, list, watch. <code>databases</code>, <code>databaseusers</code>: get, list, watch, update. Their status subresources and <code>databaseusers/finalizers</code>: update. |
+| <code>metrics-auth-role</code> | <code>tokenreviews</code>, <code>subjectaccessreviews</code>: create, for the metrics endpoint. |
+
+<code>manager-role</code> holds namespaced permissions only, so it can be bound
+by <code>RoleBinding</code> in the admin namespace and each watched namespace
+in place of the <code>ClusterRoleBinding</code>. Create a namespace's binding
+before adding it to <code>--watch-namespaces</code>: the operator does not
+start without access to every namespace it watches.
+<code>metrics-auth-role</code> stays bound cluster-wide.
 
 ## Development & Testing
 
