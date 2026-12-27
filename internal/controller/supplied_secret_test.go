@@ -246,6 +246,26 @@ var _ = Describe("A supplied password Secret", func() {
 		expectAsLeft(second)
 	})
 
+	It("is followed to another of its keys", func() {
+		const namespace = "supplied-rekeyed"
+		ref := suppliedSetup(namespace, "rekeyed-user")
+		secret := suppliedSecret(namespace, "password",
+			map[string]string{"old": firstValue, "new": secondValue})
+		user := userFrom(namespace, "rekeyed-user", secret.Name, "old", ref)
+		expectPassword("rekeyed-user", firstValue)
+
+		update(user, func(user *mysqlv2alpha1.DatabaseUser) {
+			user.Spec.Authentication.SecretRef.Key = "new"
+		})
+
+		expectPassword("rekeyed-user", secondValue, firstValue)
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(user), user)).To(Succeed())
+			g.Expect(user.Status.Authentication.SecretRef.Key).To(Equal("new"))
+		}, waitFor, pollEvery).Should(Succeed())
+		expectAsLeft(secret)
+	})
+
 	It("concerns only the users of its own namespace", func() {
 		const namespace = "supplied-own"
 		const elsewhere = "supplied-elsewhere"
