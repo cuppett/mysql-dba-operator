@@ -24,6 +24,7 @@ import (
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"gorm.io/gorm"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,6 +60,9 @@ type UserLoopContext struct {
 	adminConnection *mysqlv2alpha1.AdminConnection
 	secret          *v1.Secret
 	db              *gorm.DB
+	// The outcome of keepGrants in this pass.
+	grantsChanged bool
+	grantsErr     error
 }
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers,verbs=get;list;watch;create;update;patch;delete
@@ -125,8 +129,13 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 					finalizeErr = r.finalizeUser(&loop)
 				}
 				if finalizeErr != nil {
+					// The account is still there, so keep its grants right.
+					var grantsErr error
+					if adminErr == nil {
+						_, grantsErr = r.keepGrants(ctx, &loop)
+					}
 					loop.instance.Status.Message = messageFinalizeFailed
-					return ctrl.Result{}, goerrors.Join(finalizeErr, r.Status().Update(ctx, loop.instance))
+					return ctrl.Result{}, goerrors.Join(finalizeErr, grantsErr, r.Status().Update(ctx, loop.instance))
 				}
 			}
 
@@ -166,20 +175,63 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
+	// Grants come first. What follows depends on things the resource's
+	// namespace controls, such as the Secret and the requested user name, and a
+	// failure there must not leave the grants wrong.
+	loop.grantsChanged, loop.grantsErr = r.keepGrants(ctx, &loop)
+
+	err = r.reconcileAccount(ctx, &loop)
+	return ctrl.Result{}, goerrors.Join(loop.grantsErr, err)
+}
+
+// keepGrants makes the grants of the account the resource is using match the
+// spec, saves the outcome, and reports whether any grant changed. It does
+// nothing unless status.username exists and is recorded as this resource's own.
+func (r *DatabaseUserReconciler) keepGrants(ctx context.Context, loop *UserLoopContext) (bool, error) {
+
+	username := loop.instance.Status.Username
+	if username == "" {
+		return false, nil
+	}
+	// Not userExists, which also writes to the status.
+	user, err := orm.UserExists(loop.db, username)
+	if err != nil || user == nil {
+		return false, err
+	}
+	recorded, err := loop.adminConnection.UserRecorded(loop.db, loop.instance, username)
+	if err != nil || !recorded {
+		return false, err
+	}
+
+	before := loop.instance.Status.DeepCopy()
+	changed, err := r.syncGrants(ctx, loop)
+	// Saved now, because a later step may fail or replace the object.
+	if !equality.Semantic.DeepEqual(before, &loop.instance.Status) {
+		err = goerrors.Join(err, r.Status().Update(ctx, loop.instance))
+	}
+	return changed, err
+}
+
+// reconcileAccount brings the authentication Secret, the finalizer and the
+// account on the server up to date.
+func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *UserLoopContext) error {
+
+	var err error
+
 	// Getting the secret
 	if loop.instance.Spec.Authentication != nil && loop.instance.Spec.Authentication.SecretRef != nil {
 		loop.secret, err = mysqlv2alpha1.GetSecret(ctx, r.Client, loop.instance.Namespace,
 			loop.instance.Spec.Authentication.SecretRef)
 		if err != nil {
 			if errors.IsNotFound(err) {
-				loop.secret, err = r.createSecret(ctx, &loop)
+				loop.secret, err = r.createSecret(ctx, loop)
 			}
 		} else if loop.secret == nil {
 			err = fmt.Errorf("invalid secret given, not found or available even though specified")
 		}
 	}
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 
 	// Only asked when the answer is needed. A failed lookup stops here so
@@ -188,7 +240,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if loop.instance.Status.Username == "" {
 		claimable, err = loop.adminConnection.UserMine(loop.db, loop.instance)
 		if err != nil {
-			return ctrl.Result{}, err
+			return err
 		}
 	}
 
@@ -196,7 +248,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		// Ensuring old/new username is always set.
 		loop.instance.Status.Username = loop.instance.Spec.Username
 		err = r.Status().Update(ctx, loop.instance)
-	} else if !r.secretOwnershipOk(&loop) {
+	} else if !r.secretOwnershipOk(loop) {
 		err = controllerutil.SetControllerReference(loop.instance, loop.secret, r.Scheme)
 		if err == nil {
 			err = r.Update(ctx, loop.secret)
@@ -217,12 +269,12 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				loop.instance.Name, "Namespace", loop.instance.Namespace)
 		}
 	} else if loop.instance.Status.Username != "" {
-		err = r.reconcileUser(ctx, &loop)
+		err = r.reconcileUser(ctx, loop)
 	} else if loop.instance.Status.Username == "" {
 		loop.instance.Status.Message = "Invalid username specified."
 		err = r.Status().Update(ctx, loop.instance)
 	}
-	return ctrl.Result{}, err
+	return err
 }
 
 // reconcileUser creates or updates the user on the server and records the
@@ -253,22 +305,12 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 	} else if mine {
 		var updated bool
 		updated, err = r.userUpdate(ctx, loop)
-		if updated && err == nil {
+		if updated && err == nil && loop.grantsErr == nil {
 			synced := metav1.Now()
 			loop.instance.Status.SyncTime = &synced
 		}
 	} else {
 		loop.instance.Status.Message = "Ownership failed. Unable to update user."
-
-		// A refused rename leaves the current account in place, and keeping its
-		// grants right is still this resource's job.
-		owned, ownedErr := loop.adminConnection.UserRecorded(loop.db, loop.instance, loop.instance.Status.Username)
-		if ownedErr != nil {
-			return ownedErr
-		}
-		if owned {
-			_, err = r.syncGrants(ctx, loop)
-		}
 	}
 
 	if err != nil {
@@ -429,10 +471,9 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 		return true, nil
 	}
 
-	// Authentication first. Grants are kept right whether or not it succeeds.
-	altered, alterErr := r.userAlter(ctx, loop)
-	granted, grantErr := r.syncGrants(ctx, loop)
-	return altered || granted, goerrors.Join(alterErr, grantErr)
+	// Grants were already synced, by keepGrants.
+	altered, err := r.userAlter(ctx, loop)
+	return altered || loop.grantsChanged, err
 }
 
 // userAlter applies authentication and TLS changes, and reports whether there
