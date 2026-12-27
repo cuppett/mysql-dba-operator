@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	goerrors "errors"
-	"fmt"
 
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"gorm.io/gorm"
@@ -67,8 +66,12 @@ type DatabaseUserReconciler struct {
 type UserLoopContext struct {
 	instance        *mysqlv2alpha1.DatabaseUser
 	adminConnection *mysqlv2alpha1.AdminConnection
-	secret          *v1.Secret
-	db              *gorm.DB
+	// secret is the password Secret as this pass read it, once. Both the
+	// password and the version recorded for it come from that read.
+	secret *v1.Secret
+	// noPassword, when set, says why there is no password to apply.
+	noPassword *missingPassword
+	db         *gorm.DB
 	// recorded is the account the ledger shows to be the resource's own.
 	recorded string
 	// plugin is the one the server reports for the account, when it exists.
@@ -81,7 +84,7 @@ type UserLoopContext struct {
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers/finalizers,verbs=update
-// +kubebuilder:rbac:groups=*,resources=secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=*,resources=secrets,verbs=get;list;watch;create
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -252,20 +255,7 @@ func (r *DatabaseUserReconciler) keepGrants(ctx context.Context, loop *UserLoopC
 // account on the server up to date.
 func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *UserLoopContext) error {
 
-	var err error
-
-	// Getting the secret
-	if loop.instance.Spec.Authentication != nil && loop.instance.Spec.Authentication.SecretRef != nil {
-		loop.secret, err = mysqlv2alpha1.GetSecret(ctx, r.Client, loop.instance.Namespace,
-			loop.instance.Spec.Authentication.SecretRef)
-		if err != nil {
-			if errors.IsNotFound(err) {
-				loop.secret, err = r.createSecret(ctx, loop)
-			}
-		} else if loop.secret == nil {
-			err = fmt.Errorf("invalid secret given, not found or available even though specified")
-		}
-	}
+	err := r.readPassword(ctx, loop)
 	if err != nil {
 		return err
 	}
@@ -284,18 +274,6 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 		// Ensuring old/new username is always set.
 		loop.instance.Status.Username = loop.instance.Spec.Username
 		err = r.Status().Update(ctx, loop.instance)
-	} else if !r.secretOwnershipOk(loop) {
-		err = controllerutil.SetControllerReference(loop.instance, loop.secret, r.Scheme)
-		if err == nil {
-			err = r.Update(ctx, loop.secret)
-		}
-		if err != nil {
-			r.Log.Error(err, "Failure taking ownership of the authentication secret.", "Name",
-				loop.secret.Name, "Namespace", loop.secret.Namespace)
-		} else {
-			r.Log.Info("Taking ownership of the authentication secret.", "Name",
-				loop.secret.Name, "Namespace", loop.secret.Namespace)
-		}
 	} else if !controllerutil.ContainsFinalizer(loop.instance, userFinalizer) {
 		// Add finalizer for this CR
 		controllerutil.AddFinalizer(loop.instance, userFinalizer)
@@ -330,14 +308,17 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 	}
 
 	if !exists {
-		var created bool
-		created, err = r.userCreate(ctx, loop)
-		if !created {
-			return err
+		// An account is not made without the password it is to have.
+		if loop.noPassword == nil {
+			var created bool
+			created, err = r.userCreate(ctx, loop)
+			if !created {
+				return err
+			}
+			now := metav1.Now()
+			loop.instance.Status.CreationTime = &now
+			loop.instance.Status.Message = "Created user"
 		}
-		now := metav1.Now()
-		loop.instance.Status.CreationTime = &now
-		loop.instance.Status.Message = "Created user"
 	} else if mine {
 		var updated bool
 		updated, err = r.userUpdate(ctx, loop)
@@ -353,6 +334,7 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 		r.Log.Error(err, "Failure to reconcile user.", "Host", loop.adminConnection.Spec.Host,
 			"DatabaseUser", client.ObjectKeyFromObject(loop.instance))
 	}
+	reportPassword(loop)
 	// Recorded after a failure too, so the reason is visible.
 	return goerrors.Join(err, r.Status().Update(ctx, loop.instance))
 }
@@ -362,6 +344,9 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 // The generation policy comes from spec.authentication.generate; when it is
 // unset, a 24 character password with one special, numeric and uppercase
 // character each is generated, matching the operator's historical default.
+//
+// The DatabaseUser owns what it generates, from the moment it exists. This is
+// the only place the operator writes to a Secret.
 func (r *DatabaseUserReconciler) createSecret(ctx context.Context, loop *UserLoopContext) (*v1.Secret, error) {
 
 	secretRef := loop.instance.Spec.Authentication.SecretRef
@@ -391,16 +376,19 @@ func (r *DatabaseUserReconciler) createSecret(ctx context.Context, loop *UserLoo
 	}
 	secret.Data = make(map[string][]byte)
 	secret.Data[secretRef.Key] = []byte(mysqlv2alpha1.GeneratePassword(length, specials, numbers, uppers))
+	if err := controllerutil.SetControllerReference(loop.instance, secret, r.Scheme); err != nil {
+		return nil, err
+	}
+
 	err := r.Client.Create(ctx, secret)
-
-	return secret, err
-}
-
-func (r *DatabaseUserReconciler) secretOwnershipOk(loop *UserLoopContext) bool {
-
-	// Otherwise there's no secret. A reference to this resource that does not
-	// make it the controller is not enough; SetControllerReference replaces it.
-	return loop.secret == nil || metav1.IsControlledBy(loop.secret, loop.instance)
+	if errors.IsAlreadyExists(err) {
+		// Someone else made it first, so it is theirs, and only read.
+		return mysqlv2alpha1.GetSecret(ctx, r.Client, loop.instance.Namespace, secretRef)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return secret, nil
 }
 
 func (r *DatabaseUserReconciler) userExists(loop *UserLoopContext) (bool, error) {
@@ -432,7 +420,7 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 	createQuery := "CREATE USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'"
 	params := make([]interface{}, 0)
 
-	userDetails, err := r.userDetailString(ctx, loop, true)
+	userDetails, err := r.userDetailString(loop, true)
 	if err != nil {
 		return false, err
 	}
@@ -526,7 +514,7 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 // were any.
 func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopContext) (bool, error) {
 
-	userDetails, err := r.userDetailString(ctx, loop, false)
+	userDetails, err := r.userDetailString(loop, false)
 	if err != nil {
 		return false, err
 	}
@@ -568,42 +556,38 @@ func recordAuthentication(loop *UserLoopContext, plugin string) {
 	if loop.instance.Spec.Authentication == nil {
 		return
 	}
-	if loop.secret != nil {
+	applied := loop.instance.Spec.Authentication.DeepCopy()
+	if loop.noPassword != nil {
+		// The account's password is still the one applied before, if any.
+		applied.SecretRef = nil
+		if last := loop.instance.Status.Authentication; last != nil {
+			applied.SecretRef = last.SecretRef
+		}
+	} else if loop.secret != nil {
 		loop.instance.Status.AuthenticationResourceVersion = loop.secret.ResourceVersion
 	}
-	loop.instance.Status.Authentication = loop.instance.Spec.Authentication.DeepCopy()
+	loop.instance.Status.Authentication = applied
 	if plugin != "" {
 		loop.instance.Status.Authentication.Plugin = plugin
 	}
 	loop.instance.Status.TlsOptions = loop.instance.Spec.TlsOptions.DeepCopy()
 }
 
-func (r *DatabaseUserReconciler) userDetailString(ctx context.Context, loop *UserLoopContext, createUser bool) (string, error) {
+func (r *DatabaseUserReconciler) userDetailString(loop *UserLoopContext, createUser bool) (string, error) {
 
-	var err error
 	queryFragment := ""
 	authString := ""
 	authPlugin := ""
 	pluginsDiff := false
 	passwordUpdated := false
 
-	if loop.instance.Spec.Authentication != nil {
+	// Without the password it is to have, how the account identifies is left
+	// as it is: naming a plugin alone would clear its password.
+	if loop.instance.Spec.Authentication != nil && loop.noPassword == nil {
 
-		if loop.instance.Spec.Authentication.SecretRef != nil && loop.secret != nil &&
-			loop.instance.Status.AuthenticationResourceVersion != loop.secret.ResourceVersion {
-			passwordUpdated = true
-		}
-
-		if loop.instance.Spec.Authentication.SecretRef != nil {
-			authString, err = mysqlv2alpha1.GetSecretRefValue(ctx, r.Client, loop.instance.Namespace,
-				loop.instance.Spec.Authentication.SecretRef)
-			if err != nil {
-				r.Log.Error(err, "Failed to read user auth string", "Host",
-					loop.adminConnection.Spec.Host, "Name", loop.instance.Status.Username, "Secret",
-					loop.instance.Spec.Authentication.SecretRef.Name)
-				return queryFragment, err
-			}
-			authString = mysqlv2alpha1.Escape(authString)
+		if loop.instance.Spec.Authentication.SecretRef != nil && loop.secret != nil {
+			passwordUpdated = loop.instance.Status.AuthenticationResourceVersion != loop.secret.ResourceVersion
+			authString = mysqlv2alpha1.Escape(string(loop.secret.Data[loop.instance.Spec.Authentication.SecretRef.Key]))
 		}
 
 		authPlugin = loop.instance.Spec.Authentication.Plugin
@@ -637,13 +621,15 @@ func (r *DatabaseUserReconciler) userDetailString(ctx context.Context, loop *Use
 			}
 		}
 
-		if !reflect.DeepEqual(loop.instance.Spec.TlsOptions, loop.instance.Status.TlsOptions) &&
-			loop.instance.Spec.TlsOptions != nil {
-			if loop.instance.Spec.TlsOptions.Required == mysqlv2alpha1.TlsRequired {
-				queryFragment += " REQUIRE SSL"
-			} else {
-				queryFragment += " REQUIRE NONE"
-			}
+	}
+
+	if loop.instance.Spec.Authentication != nil &&
+		!reflect.DeepEqual(loop.instance.Spec.TlsOptions, loop.instance.Status.TlsOptions) &&
+		loop.instance.Spec.TlsOptions != nil {
+		if loop.instance.Spec.TlsOptions.Required == mysqlv2alpha1.TlsRequired {
+			queryFragment += " REQUIRE SSL"
+		} else {
+			queryFragment += " REQUIRE NONE"
 		}
 	}
 
@@ -706,7 +692,9 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.DatabaseUser{}).
-		Owns(&v1.Secret{}, builder.OnlyMetadata).
+		// By the name in the spec, not by owner: a supplied Secret has none,
+		// and several users may share one.
+		Watches(&v1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.findObjectsForSecret), builder.OnlyMetadata).
 		Watches(&mysqlv2alpha1.Database{}, handler.EnqueueRequestsFromMapFunc(
 			func(ctx context.Context, a client.Object) []reconcile.Request {
 				return r.findObjectsForDatabase(ctx, a.(*mysqlv2alpha1.Database))
@@ -719,6 +707,27 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		)).
 		WithOptions(controller.Options{RateLimiter: r.RateLimiter}).
 		Complete(r)
+}
+
+// findObjectsForSecret returns the DatabaseUsers that take their password from
+// the Secret.
+func (r *DatabaseUserReconciler) findObjectsForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
+
+	databaseUsers := &mysqlv2alpha1.DatabaseUserList{}
+	if err := r.Client.List(ctx, databaseUsers, client.InNamespace(secret.GetNamespace())); err != nil {
+		r.Log.Error(err, "Failed to list DatabaseUsers for a Secret.", "Secret", client.ObjectKeyFromObject(secret))
+		return nil
+	}
+
+	var requests []reconcile.Request
+	for _, databaseUser := range databaseUsers.Items {
+		if ref := passwordRef(&databaseUser); ref != nil && ref.Name == secret.GetName() {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKeyFromObject(&databaseUser),
+			})
+		}
+	}
+	return requests
 }
 
 func (r *DatabaseUserReconciler) findObjectsForDatabase(ctx context.Context, database *mysqlv2alpha1.Database) []reconcile.Request {

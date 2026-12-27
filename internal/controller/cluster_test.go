@@ -128,6 +128,9 @@ type managerSetup struct {
 	client func(client.Client) client.Client
 	// rateLimiter, when set, replaces the controllers' retry backoff.
 	rateLimiter workqueue.TypedRateLimiter[reconcile.Request]
+	// leftRunning means the spec stops the manager itself. Otherwise it is
+	// stopped as the spec is cleaned up.
+	leftRunning bool
 }
 
 // noRetrySoon puts a failed reconcile off for longer than any spec runs, so
@@ -231,7 +234,9 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 			}
 		})
 	}
-	DeferCleanup(stop)
+	if !setup.leftRunning {
+		DeferCleanup(stop)
+	}
 	Expect(mgr.GetCache().WaitForCacheSync(running)).To(BeTrue())
 	return &runningManager{Manager: mgr, requests: requests, stop: stop}
 }
