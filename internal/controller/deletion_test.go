@@ -255,6 +255,13 @@ var _ = Describe("Deleting resources", func() {
 		expectCanRead(loginAs("gone-neighbor"), "goneXdb")
 	})
 
+	// Both controllers may revoke the same grant.
+	It("treats revoking a grant that is already gone as done", func() {
+		server := serverDB()
+		grant := orm.DatabaseGrant{Db: "no_such_grant"}
+		Expect(revokeDatabaseGrant(server, "'no-such-account'@'%'", grant)).To(Succeed())
+	})
+
 	It("removes the grants on a database that was already dropped", func() {
 		server := serverDB()
 		database := isolatedDatabase("absent-db", "absentdb")
