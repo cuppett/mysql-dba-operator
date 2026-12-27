@@ -289,10 +289,19 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 	// Only asked when the answer is needed. A failed lookup stops here so
 	// nothing changes until the server can be asked.
 	claimable := false
+	invalid := messageInvalidUsername
 	if loop.instance.Status.Username == "" {
 		claimable, err = loop.adminConnection.UserMine(loop.db, loop.instance)
 		if err != nil {
 			return err
+		}
+		if claimable {
+			err = r.nameFree(ctx, loop, loop.instance.Spec.Username)
+			if refusal := r.refusedName(loop, loop.instance.Spec.Username, err, messageInvalidUsername); refusal != "" {
+				claimable, invalid, err = false, refusal, nil
+			} else if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -311,7 +320,7 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 	} else if loop.instance.Status.Username != "" {
 		err = r.reconcileUser(ctx, loop)
 	} else if loop.instance.Status.Username == "" {
-		loop.instance.Status.Message = "Invalid username specified."
+		loop.instance.Status.Message = invalid
 		err = r.saveStatus(ctx, loop)
 	}
 	return err
@@ -338,22 +347,28 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 		if loop.noPassword == nil {
 			var created bool
 			created, err = r.userCreate(ctx, loop)
-			if !created {
+			if refusal := r.refusedName(loop, loop.instance.Status.Username, err, messageNoOwnership); refusal != "" {
+				loop.instance.Status.Message, err = refusal, nil
+			} else if !created {
 				return err
+			} else {
+				now := metav1.Now()
+				loop.instance.Status.CreationTime = &now
+				loop.instance.Status.Message = "Created user"
 			}
-			now := metav1.Now()
-			loop.instance.Status.CreationTime = &now
-			loop.instance.Status.Message = "Created user"
 		}
 	} else if mine {
 		var updated bool
 		updated, err = r.userUpdate(ctx, loop)
+		if refusal := r.refusedName(loop, loop.instance.Spec.Username, err, messageNoOwnership); refusal != "" {
+			loop.instance.Status.Message, err = refusal, nil
+		}
 		if updated && err == nil && loop.grantsErr == nil {
 			synced := metav1.Now()
 			loop.instance.Status.SyncTime = &synced
 		}
 	} else {
-		loop.instance.Status.Message = "Ownership failed. Unable to update user."
+		loop.instance.Status.Message = messageNoOwnership
 	}
 
 	if err != nil {
@@ -454,6 +469,11 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 		createQuery += userDetails
 	}
 
+	// Asked here, as creating writes over every other row for the name.
+	if err := r.nameFree(ctx, loop, loop.instance.Status.Username); err != nil {
+		return false, err
+	}
+
 	// A first creation is noted beforehand. When the account is made again
 	// after being dropped outside the operator, its record is already there.
 	note := orm.CreateKey(string(loop.instance.UID))
@@ -497,6 +517,10 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 	if loop.instance.Spec.Username != loop.instance.Status.Username {
 		renameQuery := "RENAME USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "' TO '" +
 			mysqlv2alpha1.Escape(loop.instance.Spec.Username) + "'"
+		// No account having the name does not make it free to take.
+		if err := r.nameFree(ctx, loop, loop.instance.Spec.Username); err != nil {
+			return false, err
+		}
 		// Renaming and recording it are two steps, so the new name is noted
 		// first. Reconcile has found no account of that name.
 		note := orm.RenameKey(string(loop.instance.UID))
@@ -534,6 +558,26 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 	// Grants were already synced, by keepGrants.
 	altered, err := r.userAlter(ctx, loop)
 	return altered || loop.grantsChanged, err
+}
+
+// refusedName returns the status message when err says the user name is not
+// this resource's to take, and logs why. kept is the message for a name another
+// resource keeps.
+func (r *DatabaseUserReconciler) refusedName(loop *UserLoopContext, username string, err error,
+	kept string) string {
+
+	message := ""
+	switch {
+	case goerrors.Is(err, errNameKept):
+		message = kept
+	case goerrors.Is(err, errNameUnknown):
+		message = messageUsernameUnknown
+	default:
+		return ""
+	}
+	r.Log.Info("User name not taken.", "DatabaseUser", client.ObjectKeyFromObject(loop.instance),
+		"Name", username, "reason", err.Error())
+	return message
 }
 
 // userAlter applies authentication and TLS changes, and reports whether there

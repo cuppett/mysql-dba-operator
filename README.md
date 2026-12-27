@@ -139,6 +139,27 @@ about to exist, so that an interrupted step is finished on a later pass. An
 account is taken over this way only while it has no privileges, and a
 database only while it is empty.
 
+A name stays with the resource it is recorded for while that resource exists,
+even if the database or account is dropped on the server by hand: only its
+owner makes it again, and another resource cannot create or rename to it. It is
+reported as any database or account of another owner is, and gets the name
+once the owner is gone.
+
+If the operator cannot tell whether the owner still exists, as when its
+namespace is not watched, the name is not taken and
+<code>status.message</code> says so. An administrator frees it in one of two
+ways: add the owner's namespace to <code>--watch-namespaces</code>, so that the
+operator can look; or, knowing the owner is gone, remove the rows for the name
+from the server:
+
+<pre>
+SELECT * FROM zz_dba_operator.managed_databases WHERE database_name = 'mydb';
+DELETE FROM zz_dba_operator.managed_databases WHERE database_name = 'mydb';
+
+SELECT * FROM zz_dba_operator.managed_users WHERE username = 'myuser';
+DELETE FROM zz_dba_operator.managed_users WHERE username = 'myuser';
+</pre>
+
 ### Database
 
 Once you have an <code>AdminConnection</code> resource, you can create a
