@@ -585,9 +585,11 @@ func (r *DatabaseUserReconciler) userDetailString(loop *UserLoopContext, createU
 	// as it is: naming a plugin alone would clear its password.
 	if loop.instance.Spec.Authentication != nil && loop.noPassword == nil {
 
-		if loop.instance.Spec.Authentication.SecretRef != nil && loop.secret != nil {
-			passwordUpdated = loop.instance.Status.AuthenticationResourceVersion != loop.secret.ResourceVersion
-			authString = mysqlv2alpha1.Escape(string(loop.secret.Data[loop.instance.Spec.Authentication.SecretRef.Key]))
+		if ref := loop.instance.Spec.Authentication.SecretRef; ref != nil && loop.secret != nil {
+			// Another key of the same Secret has the same resourceVersion.
+			passwordUpdated = !appliedFrom(loop.instance, ref) ||
+				loop.instance.Status.AuthenticationResourceVersion != loop.secret.ResourceVersion
+			authString = mysqlv2alpha1.Escape(string(loop.secret.Data[ref.Key]))
 		}
 
 		authPlugin = loop.instance.Spec.Authentication.Plugin

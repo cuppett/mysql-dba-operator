@@ -50,6 +50,15 @@ func passwordRef(instance *mysqlv2alpha1.DatabaseUser) *v1.SecretKeySelector {
 	return instance.Spec.Authentication.SecretRef
 }
 
+// appliedFrom reports whether the password last applied to the account came
+// from this Secret key. Only the reference is compared: status.authentication
+// can hold a plugin without any password having been applied.
+func appliedFrom(instance *mysqlv2alpha1.DatabaseUser, ref *v1.SecretKeySelector) bool {
+	last := instance.Status.Authentication
+	return last != nil && last.SecretRef != nil &&
+		last.SecretRef.Name == ref.Name && last.SecretRef.Key == ref.Key
+}
+
 // readPassword reads the password Secret, generating it first when there is
 // none. It leaves loop.noPassword set when there is no password to apply.
 func (r *DatabaseUserReconciler) readPassword(ctx context.Context, loop *UserLoopContext) error {
