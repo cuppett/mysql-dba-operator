@@ -155,7 +155,10 @@ var _ = Describe("Server connections", func() {
 		front.stop()
 		_, err = adminConnection.GetDatabaseConnection(ctx, k8sClient, cache)
 		Expect(err).To(HaveOccurred())
-		Expect(cache).To(BeEmpty())
+		// What is kept is the failure, and no connection.
+		Expect(cache).To(HaveLen(1))
+		Expect(cache[adminConnection.UID].DB).To(BeNil())
+		Expect(cache[adminConnection.UID].Failure).To(MatchError(err))
 		Expect(pool.Ping()).To(MatchError(ContainSubstring("database is closed")))
 	})
 })

@@ -64,6 +64,9 @@ type DatabaseUserReconciler struct {
 	// RecheckInterval is about how often each resource is checked again; zero
 	// means recheckInterval.
 	RecheckInterval time.Duration
+	// FailureHold is how long a failed connection is remembered; zero means
+	// ConnectionFailureHold.
+	FailureHold time.Duration
 }
 
 // UserLoopContext Custom variables used for the reconciliation loops
@@ -155,7 +158,8 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	abandon := abandonable(loop.adminConnection, adminErr)
 	if adminErr == nil && loop.adminConnection != nil {
 		// Grabbing actual database connection here.
-		loop.db, adminErr = loop.adminConnection.GetDatabaseConnection(ctx, r.Client, r.Connections)
+		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionHolding(ctx, r.Client, r.Connections,
+			r.FailureHold)
 		if adminErr != nil {
 			// This could be temporary, we have no way to really know.
 			loop.adminConnection = nil

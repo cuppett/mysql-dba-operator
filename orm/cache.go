@@ -17,11 +17,21 @@ limitations under the License.
 package orm
 
 import (
+	"time"
+
 	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 )
 
+// ConnectionDefinition is what is kept for one AdminConnection: an open
+// connection, or why one could not be made.
 type ConnectionDefinition struct {
 	mysql.Config
 	*gorm.DB
+	// AdminConnection names it, as namespace/name.
+	AdminConnection string
+	// Failure, when set, is why the last attempt with Config failed, at
+	// FailedAt. There is then no DB.
+	Failure  error
+	FailedAt time.Time
 }
