@@ -47,6 +47,9 @@ type DatabaseReconciler struct {
 	Log         logr.Logger
 	Scheme      *runtime.Scheme
 	Connections map[types.UID]*orm.ConnectionDefinition
+	// AdminNamespace holds the AdminConnections other namespaces may be
+	// allowed to use.
+	AdminNamespace string
 }
 
 // DatabaseLoopContext Custom variables used for the reconciliation loops
@@ -89,7 +92,8 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	// Getting admin connection
 	var adminErr error
-	loop.adminConnection, adminErr = mysqlv2alpha1.GetAdminConnection(ctx, r.Client, loop.instance.Namespace, loop.instance.Spec.AdminConnection)
+	loop.adminConnection, adminErr = mysqlv2alpha1.GetAdminConnection(ctx, r.Client, r.AdminNamespace,
+		loop.instance.Namespace, loop.instance.Spec.AdminConnection)
 	// Decided before connecting: a connection can fail for a missing Secret,
 	// which is not a missing AdminConnection.
 	abandon := abandonable(loop.adminConnection, adminErr)
@@ -145,7 +149,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				Type:               mysqlv2alpha1.DatabaseValid,
 				Status:             metav1.ConditionFalse,
 				Reason:             mysqlv2alpha1.DatabaseReasonNamespaceNotPermitted,
-				Message:            "Namespace not permitted to use the referenced AdminConnection.",
+				Message:            refusalMessage(r.AdminNamespace),
 				ObservedGeneration: loop.instance.Generation,
 			})
 			loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
@@ -509,6 +513,9 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *DatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.AdminNamespace == "" {
+		return errNoAdminNamespace
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.Database{}).
 		Watches(&mysqlv2alpha1.AdminConnection{}, handler.EnqueueRequestsFromMapFunc(

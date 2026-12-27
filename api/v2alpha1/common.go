@@ -32,7 +32,8 @@ import (
 // server with.
 type AdminConnectionRef struct {
 	// namespace of the AdminConnection. When empty, the namespace of the
-	// referring object is used.
+	// referring object is used. It may only be that namespace or the
+	// operator's admin namespace.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63

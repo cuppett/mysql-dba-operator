@@ -21,7 +21,7 @@ var _ = Describe("AdminConnection_Types", func() {
 					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unused"},
 				}
 				adminConnection.Spec.AllowedNamespaces = namespaceList
-				condition := adminConnection.AllowedNamespace(name)
+				condition := adminConnection.AllowedNamespace("default", name)
 
 				if good {
 					Expect(condition).To(BeTrue())
@@ -38,6 +38,22 @@ var _ = Describe("AdminConnection_Types", func() {
 			Entry("Allow all tests (2)", []string{"test*"}, "test-fun", true),
 			Entry("Allow self with prefix", []string{"test*"}, "default", true),
 			Entry("Disallow non-match with prefix", []string{"test*"}, "kube-system", false),
+		)
+
+		DescribeTable("count only in the admin namespace",
+			func(adminNamespace string, namespace string, good bool) {
+				adminConnection := &mysqlv2alpha1.AdminConnection{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "local", Name: "unused"},
+				}
+				adminConnection.Spec.AllowedNamespaces = []string{"listed", "pre*"}
+				Expect(adminConnection.AllowedNamespace(adminNamespace, namespace)).To(Equal(good))
+			},
+			Entry("its own namespace", "central", "local", true),
+			Entry("its own namespace with no admin namespace", "", "local", true),
+			Entry("a listed namespace", "central", "listed", false),
+			Entry("a matching namespace", "central", "prefixed", false),
+			Entry("a listed namespace with no admin namespace", "", "listed", false),
+			Entry("a listed namespace when it is central", "local", "listed", true),
 		)
 	})
 

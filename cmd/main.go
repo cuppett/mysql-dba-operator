@@ -63,7 +63,11 @@ func main() {
 	var connectionCache = make(map[types.UID]*orm.ConnectionDefinition)
 	var enableHTTP2 bool
 	var secureMetrics = true
+	var adminNamespaceFlag string
 
+	flag.StringVar(&adminNamespaceFlag, "admin-namespace", "",
+		"The namespace whose AdminConnections may be used from other namespaces, as their allowedNamespaces says. "+
+			"Defaults to the operator's own namespace.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", secureMetrics, "If the metrics endpoint should be served securely.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -79,6 +83,13 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	adminNamespace, err := resolveAdminNamespace(adminNamespaceFlag, os.Getenv, os.ReadFile)
+	if err != nil {
+		setupLog.Error(err, "unable to determine the admin namespace")
+		os.Exit(1)
+	}
+	setupLog.Info("using admin namespace", "namespace", adminNamespace)
 
 	disableHTTP2 := func(c *tls.Config) {
 		if enableHTTP2 {
@@ -111,20 +122,22 @@ func main() {
 	}
 
 	if err = (&controller.DatabaseReconciler{
-		Client:      mgr.GetClient(),
-		Log:         ctrl.Log.WithName("controller").WithName("Database"),
-		Scheme:      mgr.GetScheme(),
-		Connections: connectionCache,
+		Client:         mgr.GetClient(),
+		Log:            ctrl.Log.WithName("controller").WithName("Database"),
+		Scheme:         mgr.GetScheme(),
+		Connections:    connectionCache,
+		AdminNamespace: adminNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Database")
 		os.Exit(1)
 	}
 
 	if err = (&controller.DatabaseUserReconciler{
-		Client:      mgr.GetClient(),
-		Log:         ctrl.Log.WithName("controller").WithName("DatabaseUser"),
-		Scheme:      mgr.GetScheme(),
-		Connections: connectionCache,
+		Client:         mgr.GetClient(),
+		Log:            ctrl.Log.WithName("controller").WithName("DatabaseUser"),
+		Scheme:         mgr.GetScheme(),
+		Connections:    connectionCache,
+		AdminNamespace: adminNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "DatabaseUser")
 		os.Exit(1)

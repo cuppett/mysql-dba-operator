@@ -66,10 +66,12 @@ type AdminConnectionSpec struct {
 	// +optional
 	AdminPassword SecretKeySource `json:"adminPassword,omitzero"`
 
-	// allowedNamespaces lists namespaces that may reference this
-	// AdminConnection from Database or DatabaseUser resources. The namespace
-	// of the AdminConnection itself is always allowed. Each entry is either
-	// an exact namespace name or a prefix pattern ending in `*`.
+	// allowedNamespaces lists other namespaces that may reference this
+	// AdminConnection from Database or DatabaseUser resources. It counts only
+	// on an AdminConnection in the operator's admin namespace; on any other
+	// AdminConnection it grants nothing. The namespace of the AdminConnection
+	// itself is always allowed. Each entry is either an exact namespace name
+	// or a prefix pattern ending in `*`.
 	// +optional
 	// +kubebuilder:validation:MaxItems=63
 	// +listType=atomic
@@ -223,13 +225,24 @@ func IsNamespaceNotPermitted(err error) bool {
 
 // GetAdminConnection fetches the AdminConnection referenced from the given
 // namespace, returning nil (and no error) when it does not exist, and an
-// error when the referring namespace is not permitted to use it.
-func GetAdminConnection(ctx context.Context, client client.Client, namespace string, adminConnectionRef AdminConnectionRef) (*AdminConnection, error) {
-	adminConnection := &AdminConnection{}
+// error when the referring namespace is not permitted to use it. Only an
+// AdminConnection in the referring namespace or in adminNamespace can be used;
+// an empty adminNamespace leaves only the former.
+func GetAdminConnection(ctx context.Context, client client.Client, adminNamespace, namespace string,
+	adminConnectionRef AdminConnectionRef) (*AdminConnection, error) {
 
 	// Fetching the admin connection, by default from the referring object's
 	// namespace.
-	err := client.Get(ctx, adminConnectionRef.Resolve(namespace), adminConnection)
+	name := adminConnectionRef.Resolve(namespace)
+
+	// Refused without reading, so the answer is the same whether or not there
+	// is such an object.
+	if name.Namespace != namespace && name.Namespace != adminNamespace {
+		return nil, fmt.Errorf("%w: %s", errNamespaceNotPermitted, namespace)
+	}
+
+	adminConnection := &AdminConnection{}
+	err := client.Get(ctx, name, adminConnection)
 	if err != nil {
 		adminConnection = nil
 		if apierrors.IsNotFound(err) {
@@ -240,7 +253,7 @@ func GetAdminConnection(ctx context.Context, client client.Client, namespace str
 	}
 
 	// Check this is an allowed admin connection. If not, clean that up.
-	if !adminConnection.AllowedNamespace(namespace) {
+	if !adminConnection.AllowedNamespace(adminNamespace, namespace) {
 		return nil, fmt.Errorf("%w: %s", errNamespaceNotPermitted, namespace)
 	}
 
@@ -420,11 +433,15 @@ func (in *AdminConnection) switchDatabase(gormDB *gorm.DB) {
 
 // AllowedNamespace reports whether resources in the given namespace may use
 // this AdminConnection. The AdminConnection's own namespace is always
-// allowed; other namespaces must match an allowedNamespaces entry, either
-// exactly or by prefix pattern ending in `*`.
-func (in *AdminConnection) AllowedNamespace(namespace string) bool {
+// allowed. Other namespaces are allowed only by an AdminConnection in
+// adminNamespace, and must match an allowedNamespaces entry, either exactly or
+// by prefix pattern ending in `*`.
+func (in *AdminConnection) AllowedNamespace(adminNamespace, namespace string) bool {
 	if namespace == in.Namespace {
 		return true
+	}
+	if adminNamespace == "" || in.Namespace != adminNamespace {
+		return false
 	}
 
 	for _, allowedNamespace := range in.Spec.AllowedNamespaces {

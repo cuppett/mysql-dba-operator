@@ -115,16 +115,18 @@ var _ = BeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	err = (&DatabaseReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		Connections: connectionCache,
+		Client:         mgr.GetClient(),
+		Scheme:         mgr.GetScheme(),
+		Connections:    connectionCache,
+		AdminNamespace: "default",
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 
 	err = (&DatabaseUserReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		Connections: connectionCache,
+		Client:         mgr.GetClient(),
+		Scheme:         mgr.GetScheme(),
+		Connections:    connectionCache,
+		AdminNamespace: "default",
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 
