@@ -96,6 +96,9 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Getting admin connection
 	var adminErr error
 	loop.adminConnection, adminErr = mysqlv2alpha1.GetAdminConnection(ctx, r.Client, loop.instance.Namespace, loop.instance.Spec.AdminConnection)
+	// Decided before connecting: a connection can fail for a missing Secret,
+	// which is not a missing AdminConnection.
+	abandon := abandonable(loop.adminConnection, adminErr)
 	if adminErr == nil && loop.adminConnection != nil {
 		// Grabbing actual database connection here.
 		loop.db, adminErr = loop.adminConnection.GetDatabaseConnection(ctx, r.Client, r.Connections)
@@ -113,23 +116,18 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			// Run finalization logic for the database. If the
 			// finalization logic fails, don't remove the finalizer so
 			// that we can retry during the next reconciliation.
-			mine := false
-			if loop.adminConnection != nil && loop.db != nil {
-				mine, err = loop.adminConnection.UserMine(loop.db, loop.instance)
-				if err != nil {
-					return ctrl.Result{}, err
-				}
-			}
-			if mine {
-				if err := r.finalizeUser(&loop); err != nil {
-					return ctrl.Result{}, err
-				}
-			} else if loop.adminConnection != nil {
-				r.Log.Info("Unable or not permitted to delete user, finalizing without dropping",
-					"Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Status.Username)
-			} else {
-				r.Log.Info("Unable to obtain admin connection, finalizing without dropping user",
+			if abandon {
+				r.Log.Info("AdminConnection is missing or not permitted, finalizing without dropping user",
 					"Name", loop.instance.Status.Username)
+			} else {
+				finalizeErr := adminErr
+				if finalizeErr == nil {
+					finalizeErr = r.finalizeUser(&loop)
+				}
+				if finalizeErr != nil {
+					loop.instance.Status.Message = messageFinalizeFailed
+					return ctrl.Result{}, goerrors.Join(finalizeErr, r.Status().Update(ctx, loop.instance))
+				}
 			}
 
 			// Remove userFinalizer. Once all finalizers have been
@@ -551,19 +549,37 @@ func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, ar
 	return nil
 }
 
-// This is the finalizer which will DROP the database from the server losing all data.
+// This is the finalizer which will DROP the user from the server. Only the
+// account this resource is using, status.username, is dropped, and only when it
+// is recorded as its own. It returns nil once the finalizer may be removed.
 func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 
-	tx := loop.db.Exec("DROP USER IF EXISTS '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'")
-	if tx.Error != nil {
-		r.Log.Error(tx.Error, "Failed to delete the user")
+	username := loop.instance.Status.Username
+	if username == "" {
+		return nil
 	}
-	r.Log.Info("Successfully, deleted user", "Host", loop.adminConnection.Spec.Host,
-		"Name", loop.instance.Status.Username)
+	exists, err := orm.UserExists(loop.db, username)
+	if err != nil {
+		return err
+	}
+	recorded, err := loop.adminConnection.UserRecorded(loop.db, loop.instance, username)
+	if err != nil {
+		return err
+	}
+	if !recorded {
+		r.Log.Info("User does not belong to this resource, finalizing without dropping",
+			"Host", loop.adminConnection.Spec.Host, "Name", username)
+		return nil
+	}
 
-	loop.db.Delete(&orm.ManagedUser{}, "uuid = ?", fmt.Sprintf("%v", loop.instance.UID))
+	if exists != nil {
+		if err := r.runStmt(loop, "DROP USER IF EXISTS '"+mysqlv2alpha1.Escape(username)+"'"); err != nil {
+			return err
+		}
+		r.Log.Info("Successfully, deleted user", "Host", loop.adminConnection.Spec.Host, "Name", username)
+	}
 
-	return nil
+	return loop.db.Delete(&orm.ManagedUser{}, "uuid = ?", string(loop.instance.UID)).Error
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -614,7 +630,7 @@ func (r *DatabaseUserReconciler) findObjectsForDatabase(ctx context.Context, dat
 
 func (r *DatabaseUserReconciler) findObjectsForAdminConnection(ctx context.Context, adminConnection *mysqlv2alpha1.AdminConnection) []reconcile.Request {
 
-	// List all DatabaseUser objects in the same namespace
+	// List all DatabaseUser objects
 	databaseUserList := &mysqlv2alpha1.DatabaseUserList{}
 	err := r.Client.List(ctx, databaseUserList, &client.ListOptions{})
 	if err != nil {
@@ -625,8 +641,7 @@ func (r *DatabaseUserReconciler) findObjectsForAdminConnection(ctx context.Conte
 	// Prepare a list of reconcile requests
 	var requests []reconcile.Request
 	for _, dbUser := range databaseUserList.Items {
-		if dbUser.Spec.AdminConnection.Name == adminConnection.Name &&
-			dbUser.Spec.AdminConnection.Namespace == adminConnection.Namespace {
+		if dbUser.Spec.AdminConnection.Resolve(dbUser.Namespace) == client.ObjectKeyFromObject(adminConnection) {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKeyFromObject(&dbUser),
 			})
