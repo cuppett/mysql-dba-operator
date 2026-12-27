@@ -442,8 +442,10 @@ spec:
                 minLength: 1
                 type: string
               syncTime:
-                description: syncTime identifies when the user was last verified in
-                  sync.
+                description: |-
+                  syncTime identifies when an existing account or its grants were last
+                  changed to match the spec. A check that finds nothing to change leaves
+                  it, so it does not show when the user was last verified.
                 format: date-time
                 type: string
               tlsOptions:

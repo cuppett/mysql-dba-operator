@@ -34,11 +34,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"slices"
 	"strings"
+	"time"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
@@ -49,8 +49,12 @@ type AdminConnectionReconciler struct {
 	Log         logr.Logger
 	Scheme      *runtime.Scheme
 	Connections map[types.UID]*orm.ConnectionDefinition
-	// RateLimiter spaces out retries; nil means the controller's default.
+	// RateLimiter spaces out retries; nil means no further apart than
+	// recheckInterval.
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
+	// RecheckInterval is about how often each resource is checked again; zero
+	// means recheckInterval.
+	RecheckInterval time.Duration
 }
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections,verbs=get;list;watch
@@ -82,6 +86,9 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		r.Log.Error(err, "Failed to get AdminConnection")
 		return ctrl.Result{}, err
 	}
+
+	// Deferred first, so it sees the outcome of saving the status.
+	defer func() { result = recheck(result, err, instance, r.RecheckInterval) }()
 
 	// Whatever happens, save what was found, if it is news. A write is an event
 	// which reconciles this object again, and every Database and DatabaseUser
@@ -256,7 +263,7 @@ func (r *AdminConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&mysqlv2alpha1.AdminConnection{}).
 		// New credentials are used as soon as they are in the Secret.
 		Watches(&v1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.findObjectsForSecret), builder.OnlyMetadata).
-		WithOptions(controller.Options{RateLimiter: r.RateLimiter}).
+		WithOptions(controllerOptions(r.RateLimiter)).
 		Complete(r)
 }
 

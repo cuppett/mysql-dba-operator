@@ -119,7 +119,7 @@ var _ = Describe("Administrator credentials", func() {
 		serverAdministrator(server, username, testPassword)
 		DeferCleanup(forgetOnServer, server, []string{"admin_wrong"}, []string{"waiting-user"})
 		// Retries are put off, so only events can bring anything back.
-		cluster.start(managerSetup{adminNamespace: namespace, rateLimiter: noRetrySoon()})
+		cluster.start(managerSetup{adminNamespace: namespace, rateLimiter: noRetrySoon})
 
 		adminConnection, secret := credentialsFrom(namespace, username, "not-the-password")
 		waitForMessage(adminConnection, "Failed to connect or ping database")

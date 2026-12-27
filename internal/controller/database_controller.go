@@ -34,10 +34,10 @@ import (
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"time"
 )
 
 const (
@@ -53,8 +53,12 @@ type DatabaseReconciler struct {
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
-	// RateLimiter spaces out retries; nil means the controller's default.
+	// RateLimiter spaces out retries; nil means no further apart than
+	// recheckInterval.
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
+	// RecheckInterval is about how often each resource is checked again; zero
+	// means recheckInterval.
+	RecheckInterval time.Duration
 }
 
 // DatabaseLoopContext Custom variables used for the reconciliation loops
@@ -62,6 +66,20 @@ type DatabaseLoopContext struct {
 	instance        *mysqlv2alpha1.Database
 	adminConnection *mysqlv2alpha1.AdminConnection
 	db              *gorm.DB
+	// stored is the status as the API server has it.
+	stored *mysqlv2alpha1.DatabaseStatus
+}
+
+// saveStatus writes the status, unless it is what is stored already.
+func (r *DatabaseReconciler) saveStatus(ctx context.Context, loop *DatabaseLoopContext) error {
+	if equality.Semantic.DeepEqual(loop.stored, &loop.instance.Status) {
+		return nil
+	}
+	if err := r.Status().Update(ctx, loop.instance); err != nil {
+		return err
+	}
+	loop.stored = loop.instance.Status.DeepCopy()
+	return nil
 }
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databases,verbs=get;list;watch;update
@@ -73,14 +91,14 @@ type DatabaseLoopContext struct {
 //
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.7.0/pkg/reconcile
-func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	_ = r.Log.WithValues("Database", req.NamespacedName)
 
 	loop := DatabaseLoopContext{}
 
 	// Fetch the Database instance
 	loop.instance = &mysqlv2alpha1.Database{}
-	err := r.Client.Get(ctx, req.NamespacedName, loop.instance)
+	err = r.Client.Get(ctx, req.NamespacedName, loop.instance)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// Request object not found, could have been deleted after reconcile request.
@@ -93,6 +111,9 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		r.Log.Error(err, "Failed to get Database")
 		return ctrl.Result{}, err
 	}
+	loop.stored = loop.instance.Status.DeepCopy()
+	// However the pass ends from here on.
+	defer func() { result = recheck(result, err, loop.instance, r.RecheckInterval) }()
 
 	// Getting admin connection
 	var adminErr error
@@ -101,7 +122,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	// Saved at once, as not every pass writes the status again.
 	if clearRefusal(&loop.instance.Status.Conditions, adminErr) {
 		loop.instance.Status.Message = ""
-		if err := r.Status().Update(ctx, loop.instance); err != nil {
+		if err := r.saveStatus(ctx, &loop); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -135,7 +156,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				}
 				if finalizeErr != nil {
 					loop.instance.Status.Message = messageFinalizeFailed
-					return ctrl.Result{}, goerrors.Join(finalizeErr, r.Status().Update(ctx, loop.instance))
+					return ctrl.Result{}, goerrors.Join(finalizeErr, r.saveStatus(ctx, &loop))
 				}
 			}
 
@@ -164,11 +185,11 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				ObservedGeneration: loop.instance.Generation,
 			})
 			loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
-			return ctrl.Result{}, r.Status().Update(ctx, loop.instance)
+			return ctrl.Result{}, r.saveStatus(ctx, &loop)
 		}
 		r.Log.Error(adminErr, "Failed to obtain AdminConnection or connection to database")
 		loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
-		err = r.Status().Update(ctx, loop.instance)
+		err = r.saveStatus(ctx, &loop)
 		if err != nil {
 			return ctrl.Result{}, err
 		} else {
@@ -176,15 +197,12 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
-	// The status as it is stored, to tell whether this pass has news for it.
-	stored := loop.instance.Status.DeepCopy()
-
 	// Validate the requested character set/collation combination against the
 	// capabilities reported for the server in the AdminConnection status.
 	// (Previously enforced by an admission webhook; reported as a status
 	// condition so no webhook server is required.)
 	if !r.validateCharsetCollation(&loop) {
-		err := r.Status().Update(ctx, loop.instance)
+		err := r.saveStatus(ctx, &loop)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -244,10 +262,10 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// again, so a timestamp alone would keep it going for as long as each
 		// pass takes over a second.
 		var statusErr error
-		if !equality.Semantic.DeepEqual(stored, &loop.instance.Status) {
+		if !equality.Semantic.DeepEqual(loop.stored, &loop.instance.Status) {
 			synced := metav1.Now()
 			loop.instance.Status.SyncTime = &synced
-			if statusErr = r.Status().Update(ctx, loop.instance); statusErr != nil {
+			if statusErr = r.saveStatus(ctx, &loop); statusErr != nil {
 				r.Log.Error(statusErr, "Failure recording status.")
 			}
 		}
@@ -542,7 +560,7 @@ func (r *DatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				return r.findObjectsForAdminConnection(ctx, a.(*mysqlv2alpha1.AdminConnection))
 			},
 		)).
-		WithOptions(controller.Options{RateLimiter: r.RateLimiter}).
+		WithOptions(controllerOptions(r.RateLimiter)).
 		Complete(r)
 }
 

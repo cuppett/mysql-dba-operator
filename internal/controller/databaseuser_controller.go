@@ -31,11 +31,11 @@ import (
 	"k8s.io/client-go/util/workqueue"
 	"reflect"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -58,8 +58,12 @@ type DatabaseUserReconciler struct {
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
-	// RateLimiter spaces out retries; nil means the controller's default.
+	// RateLimiter spaces out retries; nil means no further apart than
+	// recheckInterval.
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
+	// RecheckInterval is about how often each resource is checked again; zero
+	// means recheckInterval.
+	RecheckInterval time.Duration
 }
 
 // UserLoopContext Custom variables used for the reconciliation loops
@@ -79,6 +83,20 @@ type UserLoopContext struct {
 	// The outcome of keepGrants in this pass.
 	grantsChanged bool
 	grantsErr     error
+	// stored is the status as the API server has it.
+	stored *mysqlv2alpha1.DatabaseUserStatus
+}
+
+// saveStatus writes the status, unless it is what is stored already.
+func (r *DatabaseUserReconciler) saveStatus(ctx context.Context, loop *UserLoopContext) error {
+	if equality.Semantic.DeepEqual(loop.stored, &loop.instance.Status) {
+		return nil
+	}
+	if err := r.Status().Update(ctx, loop.instance); err != nil {
+		return err
+	}
+	loop.stored = loop.instance.Status.DeepCopy()
+	return nil
 }
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers,verbs=get;list;watch;update
@@ -95,14 +113,16 @@ type UserLoopContext struct {
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.7.0/pkg/reconcile
 
-func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result,
+	err error) {
+
 	_ = r.Log.WithValues("databaseuser", req.NamespacedName)
 
 	loop := UserLoopContext{secret: nil}
 
 	// Fetch the Database instance
 	loop.instance = &mysqlv2alpha1.DatabaseUser{}
-	err := r.Client.Get(ctx, req.NamespacedName, loop.instance)
+	err = r.Client.Get(ctx, req.NamespacedName, loop.instance)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// Request object not found, could have been deleted after reconcile request.
@@ -115,6 +135,9 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		r.Log.Error(err, "Failed to get Database")
 		return ctrl.Result{}, err
 	}
+	loop.stored = loop.instance.Status.DeepCopy()
+	// However the pass ends from here on.
+	defer func() { result = recheck(result, err, loop.instance, r.RecheckInterval) }()
 
 	// Getting admin connection
 	var adminErr error
@@ -123,7 +146,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Saved at once, as not every pass writes the status again.
 	if clearRefusal(&loop.instance.Status.Conditions, adminErr) {
 		loop.instance.Status.Message = ""
-		if err := r.Status().Update(ctx, loop.instance); err != nil {
+		if err := r.saveStatus(ctx, &loop); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -173,7 +196,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 					if goerrors.As(ownErr, &unclear) {
 						loop.instance.Status.Message = unclear.message
 					}
-					return ctrl.Result{}, goerrors.Join(finalizeErr, grantsErr, r.Status().Update(ctx, loop.instance))
+					return ctrl.Result{}, goerrors.Join(finalizeErr, grantsErr, r.saveStatus(ctx, &loop))
 				}
 			}
 
@@ -201,11 +224,11 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				ObservedGeneration: loop.instance.Generation,
 			})
 			loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
-			return ctrl.Result{}, r.Status().Update(ctx, loop.instance)
+			return ctrl.Result{}, r.saveStatus(ctx, &loop)
 		}
 		r.Log.Error(adminErr, "Failed to obtain AdminConnection or connection to database")
 		loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
-		err = r.Status().Update(ctx, loop.instance)
+		err = r.saveStatus(ctx, &loop)
 		if err != nil {
 			return ctrl.Result{}, err
 		} else {
@@ -245,13 +268,9 @@ func (r *DatabaseUserReconciler) keepGrants(ctx context.Context, loop *UserLoopC
 		return false, err
 	}
 
-	before := loop.instance.Status.DeepCopy()
 	changed, err := r.syncGrants(ctx, loop)
 	// Saved now, because a later step may fail or replace the object.
-	if !equality.Semantic.DeepEqual(before, &loop.instance.Status) {
-		err = goerrors.Join(err, r.Status().Update(ctx, loop.instance))
-	}
-	return changed, err
+	return changed, goerrors.Join(err, r.saveStatus(ctx, loop))
 }
 
 // reconcileAccount brings the authentication Secret, the finalizer and the
@@ -276,7 +295,7 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 	if claimable {
 		// Ensuring old/new username is always set.
 		loop.instance.Status.Username = loop.instance.Spec.Username
-		err = r.Status().Update(ctx, loop.instance)
+		err = r.saveStatus(ctx, loop)
 	} else if !controllerutil.ContainsFinalizer(loop.instance, userFinalizer) {
 		// Add finalizer for this CR
 		controllerutil.AddFinalizer(loop.instance, userFinalizer)
@@ -289,7 +308,7 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 		err = r.reconcileUser(ctx, loop)
 	} else if loop.instance.Status.Username == "" {
 		loop.instance.Status.Message = "Invalid username specified."
-		err = r.Status().Update(ctx, loop.instance)
+		err = r.saveStatus(ctx, loop)
 	}
 	return err
 }
@@ -339,7 +358,7 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 	}
 	reportPassword(loop)
 	// Recorded after a failure too, so the reason is visible.
-	return goerrors.Join(err, r.Status().Update(ctx, loop.instance))
+	return goerrors.Join(err, r.saveStatus(ctx, loop))
 }
 
 // createSecret creates the secret referenced by the user's authentication
@@ -628,9 +647,9 @@ func (r *DatabaseUserReconciler) userDetailString(loop *UserLoopContext, createU
 
 	}
 
-	if loop.instance.Spec.Authentication != nil &&
-		!reflect.DeepEqual(loop.instance.Spec.TlsOptions, loop.instance.Status.TlsOptions) &&
-		loop.instance.Spec.TlsOptions != nil {
+	// A new account has none of it, whatever was applied to one before.
+	if loop.instance.Spec.Authentication != nil && loop.instance.Spec.TlsOptions != nil &&
+		(createUser || !reflect.DeepEqual(loop.instance.Spec.TlsOptions, loop.instance.Status.TlsOptions)) {
 		if loop.instance.Spec.TlsOptions.Required == mysqlv2alpha1.TlsRequired {
 			queryFragment += " REQUIRE SSL"
 		} else {
@@ -710,7 +729,7 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				return r.findObjectsForAdminConnection(ctx, a.(*mysqlv2alpha1.AdminConnection))
 			},
 		)).
-		WithOptions(controller.Options{RateLimiter: r.RateLimiter}).
+		WithOptions(controllerOptions(r.RateLimiter)).
 		Complete(r)
 }
 

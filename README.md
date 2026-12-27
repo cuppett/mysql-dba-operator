@@ -71,9 +71,8 @@ offered charsets/collations, the detected <code>serverFlavor</code>
 (MySQL or MariaDB) and <code>serverVersion</code>, and a
 <code>controlDatabase</code> used for bookkeeping. The status is written only
 when something in it changes, so <code>syncTime</code> shows when it last
-changed, not when the server was last contacted. The server is contacted when
-something about a resource that uses it changes, when a failed pass is
-retried, and at the periodic resync (about every ten hours).
+changed, not when the server was last contacted. The server is contacted at
+least <a href="#changes-made-on-the-server">about every 10 minutes</a>.
 
 The Secrets named by <code>adminUser</code> and <code>adminPassword</code> are
 in the <code>AdminConnection</code>'s namespace. A change to them is picked up
@@ -235,9 +234,7 @@ entry is granted only when its <code>Database</code> uses the same
 and the database belongs to that <code>Database</code> object. Otherwise the
 <code>PermissionsGranted</code> condition is <code>False</code> with the
 reason, and the grant is made once it can be. A change made on the server
-itself is put right when the user is next reconciled: after a change to it,
-its Secret, one of its Databases or its AdminConnection, after a restart of
-the operator, or at the periodic resync.
+itself is put right at the next <a href="#changes-made-on-the-server">check</a>.
 
 Database-level <code>GRANT</code> treats <code>_</code> and <code>%</code> as
 wildcards, so the operator escapes them (and <code>\</code>), except on MySQL
@@ -323,6 +320,26 @@ resources that refer to it.
 Dropping a database also removes every database-level grant on it, including
 grants made outside the operator, so that a later database of the same name
 starts with none.
+
+## Changes made on the server
+
+About every 10 minutes the operator checks each resource against its server
+and puts right what differs. For example:
+
+* a database-level privilege added by hand is removed, and one revoked by hand
+  is granted again;
+* an account dropped by hand is made again, with the password from its Secret;
+* a database dropped by hand while its <code>Database</code> still exists is
+  created again, **empty**.
+
+It does **not** notice a password changed by hand, since only the Secret's
+version is compared, or a TLS requirement changed by hand. An authentication
+plugin changed by hand is put back only if
+<code>spec.authentication.plugin</code> names one, and the password with it.
+
+A server that stops answering is reported in the status of its
+<code>AdminConnection</code> at the next check. A pass that fails is retried
+after increasing delays, never more than 10 minutes apart.
 
 ## Namespaces
 
