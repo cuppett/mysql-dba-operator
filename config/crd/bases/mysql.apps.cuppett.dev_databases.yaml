@@ -68,15 +68,17 @@ spec:
                 type: object
               characterSet:
                 description: |-
-                  characterSet is the character set for the database. When empty, the
-                  server default is used.
+                  characterSet is the character set for the database. When empty, it is
+                  the one collate belongs to, or the server default when that is empty too.
                 maxLength: 64
                 minLength: 1
                 type: string
               collate:
                 description: |-
                   collate is the collation for the database. When empty, the default
-                  collation of the character set is used.
+                  collation of the character set is used. Removing both characterSet and
+                  collate after either was applied returns the database to the server
+                  defaults. A database for which neither was ever given is left as it is.
                 maxLength: 64
                 minLength: 1
                 type: string
@@ -102,6 +104,20 @@ spec:
           status:
             description: status of the Database.
             properties:
+              appliedCharacterSet:
+                description: |-
+                  appliedCharacterSet is spec.characterSet as last applied to the
+                  database, unset when the spec did not give one.
+                maxLength: 64
+                minLength: 1
+                type: string
+              appliedCollate:
+                description: |-
+                  appliedCollate is spec.collate as last applied to the database, unset
+                  when the spec did not give one.
+                maxLength: 64
+                minLength: 1
+                type: string
               characterSet:
                 description: characterSet is the default character set observed for
                   the database.

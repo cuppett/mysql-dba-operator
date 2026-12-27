@@ -159,12 +159,19 @@ spec:
     namespace: mysql-dba-operator-system /* Optional: the object's namespace (default) or the admin namespace */
     name: db1
   name: mydb
-  characterSet: utf8mb4       /* Optional, server default applied when empty */
-  collate: utf8mb4_general_ci /* Optional, character set default applied when empty */
+  characterSet: utf8mb4       /* Optional, see below */
+  collate: utf8mb4_general_ci /* Optional, see below */
 </pre>
 
+Either of <code>characterSet</code> and <code>collate</code> may be given
+alone: a character set takes its default collation, and a collation takes the
+character set it belongs to. With neither, the database is created with the
+server's defaults.
+
 Modifications to <code>characterSet</code> or <code>collate</code> trigger changes to the
-database defaults. Updates to <code>name</code> are rejected at admission by a CEL
+database defaults. Removing both from a <code>Database</code> that had one
+applied puts the server's defaults back; one that never had either is left as
+it is. Updates to <code>name</code> are rejected at admission by a CEL
 immutability rule in the CustomResourceDefinition schema; the name is
 also pattern-constrained (no <code>? % * : | < > . \</code>, no backtick).
 
@@ -335,7 +342,9 @@ and puts right what differs. For example:
   is granted again;
 * an account dropped by hand is made again, with the password from its Secret;
 * a database dropped by hand while its <code>Database</code> still exists is
-  created again, **empty**.
+  created again, **empty**;
+* a database's character set or collation changed by hand is put back, where
+  its <code>Database</code> gives either.
 
 It does **not** notice a password changed by hand, since only the Secret's
 version is compared, or a TLS requirement changed by hand. An authentication
