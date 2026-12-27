@@ -6,21 +6,25 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsServer "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/cuppett/mysql-dba-operator/orm"
 )
@@ -122,6 +126,44 @@ type managerSetup struct {
 	adminNamespace string
 	// client, when set, wraps the client the reconcilers are given.
 	client func(client.Client) client.Client
+	// rateLimiter, when set, replaces the controllers' retry backoff.
+	rateLimiter workqueue.TypedRateLimiter[reconcile.Request]
+}
+
+// noRetrySoon puts a failed reconcile off for longer than any spec runs, so
+// that only an event brings it back.
+func noRetrySoon() workqueue.TypedRateLimiter[reconcile.Request] {
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Hour, time.Hour)
+}
+
+// countedGets counts what the reconcilers ask for by name, which each begins
+// by doing with the object it is reconciling.
+type countedGets struct {
+	client.Client
+	mu   sync.Mutex
+	gets map[string]int
+}
+
+func (c *countedGets) wrap(inner client.Client) client.Client {
+	c.Client = inner
+	return c
+}
+
+func (c *countedGets) Get(ctx context.Context, key client.ObjectKey, object client.Object,
+	options ...client.GetOption) error {
+	c.mu.Lock()
+	if c.gets == nil {
+		c.gets = map[string]int{}
+	}
+	c.gets[fmt.Sprintf("%T %s", object, key)]++
+	c.mu.Unlock()
+	return c.Client.Get(ctx, key, object, options...)
+}
+
+func (c *countedGets) of(object client.Object) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gets[fmt.Sprintf("%T %s", object, client.ObjectKeyFromObject(object))]
 }
 
 type runningManager struct {
@@ -159,14 +201,15 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 	connections := map[types.UID]*orm.ConnectionDefinition{}
 	Expect((&AdminConnectionReconciler{
 		Client: given, Scheme: mgr.GetScheme(), Connections: connections,
+		RateLimiter: setup.rateLimiter,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseReconciler{
 		Client: given, Scheme: mgr.GetScheme(), Connections: connections,
-		AdminNamespace: setup.adminNamespace,
+		AdminNamespace: setup.adminNamespace, RateLimiter: setup.rateLimiter,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseUserReconciler{
 		Client: given, Scheme: mgr.GetScheme(), Connections: connections,
-		AdminNamespace: setup.adminNamespace,
+		AdminNamespace: setup.adminNamespace, RateLimiter: setup.rateLimiter,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	running, cancelManager := context.WithCancel(ctx)

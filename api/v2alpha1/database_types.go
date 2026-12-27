@@ -67,7 +67,9 @@ type DatabaseStatus struct {
 	// +optional
 	CreationTime *metav1.Time `json:"creationTime,omitempty"`
 
-	// syncTime identifies when the database was last verified in sync.
+	// syncTime identifies when this status was last written after checking the
+	// database. It is written only when something else in it changes, so it
+	// does not show when the database was last verified.
 	// +optional
 	SyncTime *metav1.Time `json:"syncTime,omitempty"`
 

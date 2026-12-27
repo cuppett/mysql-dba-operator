@@ -23,12 +23,21 @@ import (
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"github.com/go-logr/logr"
 	"gorm.io/gorm"
+	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
+	"maps"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"slices"
 	"strings"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -40,6 +49,8 @@ type AdminConnectionReconciler struct {
 	Log         logr.Logger
 	Scheme      *runtime.Scheme
 	Connections map[types.UID]*orm.ConnectionDefinition
+	// RateLimiter spaces out retries; nil means the controller's default.
+	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
 }
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections,verbs=get;list;watch;create;update;patch;delete
@@ -52,12 +63,14 @@ type AdminConnectionReconciler struct {
 //
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.7.0/pkg/reconcile
-func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result,
+	err error) {
+
 	_ = r.Log.WithValues("AdminConnection", req.NamespacedName)
 
 	// Fetch the AdminConnection instance
 	instance := &mysqlv2alpha1.AdminConnection{}
-	err := r.Client.Get(ctx, req.NamespacedName, instance)
+	err = r.Client.Get(ctx, req.NamespacedName, instance)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// Request object not found, could have been deleted after reconcile request.
@@ -71,10 +84,18 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 
-	// No matter what, we're saving out the timestamp and the loop.
-	now := metav1.Now()
-	instance.Status.SyncTime = &now
-	defer r.Status().Update(ctx, instance)
+	// Whatever happens, save what was found, if it is news. A write is an event
+	// which reconciles this object again, and every Database and DatabaseUser
+	// that uses it, so writing without news would never stop.
+	before := instance.Status.DeepCopy()
+	defer func() {
+		if equality.Semantic.DeepEqual(before, &instance.Status) {
+			return
+		}
+		now := metav1.Now()
+		instance.Status.SyncTime = &now
+		err = goerrors.Join(err, r.Status().Update(ctx, instance))
+	}()
 
 	// Establish the database connection
 	db, err := instance.GetDatabaseConnection(ctx, r.Client, r.Connections)
@@ -168,7 +189,13 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Ch
 
 	defaults := r.charsetDefaultCollations(db, results)
 
-	for charset, collations := range sortedResults {
+	// In a fixed order, so that the same answer from the server is the same
+	// status.
+	for _, charset := range slices.Sorted(maps.Keys(sortedResults)) {
+		collations := sortedResults[charset]
+		slices.SortFunc(collations, func(a, b mysqlv2alpha1.Collation) int {
+			return strings.Compare(a.Name, b.Name)
+		})
 		toReturn = append(toReturn, mysqlv2alpha1.Charset{
 			Name:             charset,
 			DefaultCollation: defaults[charset],
@@ -228,5 +255,32 @@ func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB, result
 func (r *AdminConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.AdminConnection{}).
+		// New credentials are used as soon as they are in the Secret.
+		Watches(&v1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.findObjectsForSecret), builder.OnlyMetadata).
+		WithOptions(controller.Options{RateLimiter: r.RateLimiter}).
 		Complete(r)
+}
+
+// findObjectsForSecret returns the AdminConnections that read credentials from
+// the Secret.
+func (r *AdminConnectionReconciler) findObjectsForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
+
+	adminConnections := &mysqlv2alpha1.AdminConnectionList{}
+	if err := r.Client.List(ctx, adminConnections, client.InNamespace(secret.GetNamespace())); err != nil {
+		r.Log.Error(err, "Failed to list AdminConnections for a Secret.", "Secret", client.ObjectKeyFromObject(secret))
+		return nil
+	}
+
+	names := func(source mysqlv2alpha1.SecretKeySource) bool {
+		return source.SecretKeyRef != nil && source.SecretKeyRef.Name == secret.GetName()
+	}
+	var requests []reconcile.Request
+	for _, adminConnection := range adminConnections.Items {
+		if names(adminConnection.Spec.AdminUser) || names(adminConnection.Spec.AdminPassword) {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKeyFromObject(&adminConnection),
+			})
+		}
+	}
+	return requests
 }

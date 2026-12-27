@@ -29,8 +29,10 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	"reflect"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -57,6 +59,8 @@ type DatabaseUserReconciler struct {
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
+	// RateLimiter spaces out retries; nil means the controller's default.
+	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
 }
 
 // UserLoopContext Custom variables used for the reconciliation loops
@@ -713,6 +717,7 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				return r.findObjectsForAdminConnection(ctx, a.(*mysqlv2alpha1.AdminConnection))
 			},
 		)).
+		WithOptions(controller.Options{RateLimiter: r.RateLimiter}).
 		Complete(r)
 }
 
