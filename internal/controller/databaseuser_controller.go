@@ -331,7 +331,8 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 	}
 
 	if err != nil {
-		r.Log.Error(err, "Failure to reconcile user.")
+		r.Log.Error(err, "Failure to reconcile user.", "Host", loop.adminConnection.Spec.Host,
+			"DatabaseUser", client.ObjectKeyFromObject(loop.instance))
 	}
 	// Recorded after a failure too, so the reason is visible.
 	return goerrors.Join(err, r.Status().Update(ctx, loop.instance))
@@ -608,8 +609,10 @@ func (r *DatabaseUserReconciler) userDetailString(ctx context.Context, loop *Use
 func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, args ...interface{}) error {
 	tx := loop.db.Exec(query, args...)
 	if tx.Error != nil {
-		r.Log.Error(tx.Error, "Failed to execute query.", "Host", loop.adminConnection.Spec.Host,
-			"Name", loop.instance.Status.Username, "Query", query)
+		// The statement is never logged, as it may hold credentials.
+		r.Log.Error(tx.Error, "Failed to execute statement.", "Operation", orm.Operation(query),
+			"Host", loop.adminConnection.Spec.Host, "DatabaseUser", client.ObjectKeyFromObject(loop.instance),
+			"Name", loop.instance.Status.Username)
 		return tx.Error
 	}
 	return nil

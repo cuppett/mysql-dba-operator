@@ -20,8 +20,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"log"
-	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -40,7 +38,6 @@ import (
 
 	gormmysql "gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // AdminConnectionSpec defines the desired state of AdminConnection.
@@ -374,18 +371,12 @@ func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig m
 		return nil, err
 	}
 
-	newLogger := logger.New(
-		log.New(os.Stdout, "\r\n", log.LstdFlags), // io writer
-		logger.Config{
-			SlowThreshold:             time.Second,  // Slow SQL threshold
-			LogLevel:                  logger.Error, // Log level
-			IgnoreRecordNotFoundError: false,        // Ignore ErrRecordNotFound error logger
-			Colorful:                  false,        // Disable color
-		},
-	)
 	gormDB, err := gorm.Open(gormmysql.New(gormmysql.Config{Conn: db}), &gorm.Config{
-		Logger: newLogger,
+		Logger: orm.Logger,
 	})
+	if err == nil {
+		err = orm.WithholdQuotedMessages(gormDB)
+	}
 	if err != nil {
 		defer func(db *sql.DB) {
 			err := db.Close()
@@ -400,7 +391,7 @@ func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig m
 	in.switchDatabase(gormDB)
 	err = gormDB.AutoMigrate(&orm.ManagedDatabase{}, &orm.ManagedUser{})
 	if err != nil {
-		newLogger.Error(ctx, "Failed to migrate content for AdminConnection")
+		err = fmt.Errorf("migrating the control database: %w", err)
 		defer func(db *sql.DB) {
 			err := db.Close()
 			if err != nil {

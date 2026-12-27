@@ -374,11 +374,11 @@ func (r *DatabaseReconciler) databaseUpdate(loop *DatabaseLoopContext) (bool, er
 
 	if requireAlter {
 		r.Log.Info("Required to alter database", "Host", loop.adminConnection.Spec.Host, "Name",
-			loop.instance.Spec.Name, "Query", alterQuery)
+			loop.instance.Spec.Name)
 		tx := loop.db.Exec(alterQuery)
 		if tx.Error != nil {
 			r.Log.Error(tx.Error, "Failed to alter database.", "Host", loop.adminConnection.Spec.Host,
-				"Name", loop.instance.Spec.Name)
+				"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.instance.Spec.Name)
 			return false, tx.Error
 		}
 		r.Log.Info("Successfully altered database", "Host", loop.adminConnection.Spec.Host,
@@ -417,8 +417,8 @@ func (r *DatabaseReconciler) databaseCreate(loop *DatabaseLoopContext) (bool, er
 
 	tx := loop.db.Exec(createQuery)
 	if tx.Error != nil {
-		r.Log.Error(tx.Error, "Failed to create database.", "Host", loop.adminConnection.Spec.Host, "Name",
-			loop.instance.Spec.Name, "Query", createQuery)
+		r.Log.Error(tx.Error, "Failed to create database.", "Host", loop.adminConnection.Spec.Host,
+			"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.instance.Spec.Name)
 		if serverRefused(tx.Error) {
 			return false, goerrors.Join(tx.Error, orm.DeleteDatabaseRows(loop.db, note))
 		}
@@ -495,7 +495,8 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 		return err
 	}
 	if err := loop.db.Exec("DROP DATABASE IF EXISTS " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error; err != nil {
-		r.Log.Error(err, "Failed to delete the database")
+		r.Log.Error(err, "Failed to drop database.", "Host", loop.adminConnection.Spec.Host,
+			"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.instance.Spec.Name)
 		return err
 	}
 	r.Log.Info("Successfully, deleted database", "Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
