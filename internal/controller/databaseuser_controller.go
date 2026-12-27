@@ -571,10 +571,13 @@ func recordNewAuthentication(loop *UserLoopContext) error {
 	return err
 }
 
-// recordAuthentication notes in the status that the authentication settings of
-// the spec are the ones on the server, naming the plugin as the server does.
-// Call it only once they are.
+// recordAuthentication notes in the status that the authentication and TLS
+// settings of the spec are the ones on the server, naming the plugin as the
+// server does. Call it only once they are.
 func recordAuthentication(loop *UserLoopContext, plugin string) {
+	// Nil once removed from the spec, when the account has the default again
+	// or was never set.
+	loop.instance.Status.TlsOptions = loop.instance.Spec.TlsOptions.DeepCopy()
 	if loop.instance.Spec.Authentication == nil {
 		return
 	}
@@ -592,7 +595,6 @@ func recordAuthentication(loop *UserLoopContext, plugin string) {
 	if plugin != "" {
 		loop.instance.Status.Authentication.Plugin = plugin
 	}
-	loop.instance.Status.TlsOptions = loop.instance.Spec.TlsOptions.DeepCopy()
 }
 
 func (r *DatabaseUserReconciler) userDetailString(loop *UserLoopContext, createUser bool) (string, error) {
@@ -647,17 +649,30 @@ func (r *DatabaseUserReconciler) userDetailString(loop *UserLoopContext, createU
 
 	}
 
-	// A new account has none of it, whatever was applied to one before.
-	if loop.instance.Spec.Authentication != nil && loop.instance.Spec.TlsOptions != nil &&
-		(createUser || !reflect.DeepEqual(loop.instance.Spec.TlsOptions, loop.instance.Status.TlsOptions)) {
-		if loop.instance.Spec.TlsOptions.Required == mysqlv2alpha1.TlsRequired {
-			queryFragment += " REQUIRE SSL"
-		} else {
-			queryFragment += " REQUIRE NONE"
-		}
-	}
+	return queryFragment + tlsClause(loop.instance, createUser), nil
+}
 
-	return queryFragment, nil
+// tlsClause is what CREATE or ALTER USER needs for the account to require what
+// spec.tlsOptions says, or nothing when it already does. With the options
+// removed, an account the operator required TLS of goes back to the default,
+// and any other is left as it is.
+func tlsClause(instance *mysqlv2alpha1.DatabaseUser, createUser bool) string {
+	wanted, applied := instance.Spec.TlsOptions, instance.Status.TlsOptions
+	switch {
+	case wanted == nil:
+		// A new account has the default already.
+		if !createUser && applied != nil && applied.Required == mysqlv2alpha1.TlsRequired {
+			return " REQUIRE NONE"
+		}
+		return ""
+	// A new account has none of it, whatever was applied to one before.
+	case !createUser && reflect.DeepEqual(wanted, applied):
+		return ""
+	case wanted.Required == mysqlv2alpha1.TlsRequired:
+		return " REQUIRE SSL"
+	default:
+		return " REQUIRE NONE"
+	}
 }
 
 func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, args ...interface{}) error {

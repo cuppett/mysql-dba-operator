@@ -251,6 +251,11 @@ for it alone on a server without <code>partial_revokes</code>, and reports
 > means a new Database), or on MySQL enable <code>partial_revokes</code>, which
 > changes how the server reads the names in every grant.
 
+<code>tlsOptions.required</code> applies with or without
+<code>authentication</code>. Removing <code>tlsOptions</code> sets an account
+that was required to use TLS through it back to <code>none</code>. An account
+whose requirement was never set through it is left as it is.
+
 <code>authentication</code> configures how the user authenticates:
 
 * <code>secretRef</code> references a <code>v1.Secret</code> key holding the **plaintext**
