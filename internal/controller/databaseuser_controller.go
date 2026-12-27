@@ -81,10 +81,13 @@ type UserLoopContext struct {
 	grantsErr     error
 }
 
-// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers/status,verbs=update
+// Where OwnerReferencesPermissionEnforcement is on, as in OpenShift, the owner
+// reference on a generated Secret needs this.
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databaseusers/finalizers,verbs=update
-// +kubebuilder:rbac:groups=*,resources=secrets,verbs=get;list;watch;create
+// Secrets: inputs are only read, and a generated one is only created.
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.

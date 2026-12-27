@@ -53,10 +53,9 @@ type AdminConnectionReconciler struct {
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
 }
 
-// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections/finalizers,verbs=update
-// +kubebuilder:rbac:groups=*,resources=secrets,verbs=list;get;watch
+// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections,verbs=get;list;watch
+// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections/status,verbs=update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.

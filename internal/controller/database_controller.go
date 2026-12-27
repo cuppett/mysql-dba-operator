@@ -64,10 +64,9 @@ type DatabaseLoopContext struct {
 	db              *gorm.DB
 }
 
-// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databases,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databases/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databases/finalizers,verbs=update
-// +kubebuilder:rbac:groups=*,resources=secrets,verbs=list;get;watch
+// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databases,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databases/status,verbs=update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
