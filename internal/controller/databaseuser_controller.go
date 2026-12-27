@@ -114,7 +114,14 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			// Run finalization logic for the database. If the
 			// finalization logic fails, don't remove the finalizer so
 			// that we can retry during the next reconciliation.
-			if loop.adminConnection != nil && loop.db != nil && loop.adminConnection.UserMine(loop.db, loop.instance) {
+			mine := false
+			if loop.adminConnection != nil && loop.db != nil {
+				mine, err = loop.adminConnection.UserMine(loop.db, loop.instance)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			if mine {
 				if err := r.finalizeUser(&loop); err != nil {
 					return ctrl.Result{}, err
 				}
@@ -178,7 +185,17 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 
-	if loop.instance.Status.Username == "" && loop.adminConnection.UserMine(loop.db, loop.instance) {
+	// Only asked when the answer is needed. A failed lookup stops here so
+	// nothing changes until the server can be asked.
+	claimable := false
+	if loop.instance.Status.Username == "" {
+		claimable, err = loop.adminConnection.UserMine(loop.db, loop.instance)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	if claimable {
 		// Ensuring old/new username is always set.
 		loop.instance.Status.Username = loop.instance.Spec.Username
 		err = r.Status().Update(ctx, loop.instance)
@@ -204,13 +221,23 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	} else if loop.instance.Status.Username != "" {
 		exists, err := r.userExists(&loop)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		mine := false
+		if exists {
+			mine, err = loop.adminConnection.UserMine(loop.db, loop.instance)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 
 		if !exists {
 			err = r.userCreate(ctx, &loop)
 			now := metav1.Now()
 			loop.instance.Status.CreationTime = &now
 			loop.instance.Status.Message = "Created user"
-		} else if loop.adminConnection.UserMine(loop.db, loop.instance) {
+		} else if mine {
 			var updated bool
 			updated, err = r.userUpdate(ctx, &loop)
 			if updated {
@@ -291,10 +318,13 @@ func (r *DatabaseUserReconciler) secretOwnershipOk(loop *UserLoopContext) bool {
 
 func (r *DatabaseUserReconciler) userExists(loop *UserLoopContext) (bool, error) {
 
-	user := orm.UserExists(loop.db, loop.instance.Status.Username)
+	user, err := orm.UserExists(loop.db, loop.instance.Status.Username)
+	if err != nil {
+		return false, err
+	}
 
 	if user == nil {
-		r.Log.Info("User does not exist or failed retrieving", "Host", loop.adminConnection.Spec.Host,
+		r.Log.Info("User does not exist", "Host", loop.adminConnection.Spec.Host,
 			"Name", loop.instance.Status.Username)
 		return false, nil
 	}
@@ -538,7 +568,11 @@ func (r *DatabaseUserReconciler) grant(ctx context.Context, loop *UserLoopContex
 		}
 
 		// Only grant permissions to databases in the same namespace and also under management of the operator.
-		if loop.adminConnection.DatabaseMine(loop.db, database) && database.Status.Name != "" {
+		mine, err := loop.adminConnection.DatabaseMine(loop.db, database)
+		if err != nil {
+			return false, err
+		}
+		if mine && database.Status.Name != "" {
 			grantQuery = "GRANT "
 			if len(permission.Grants) == 0 {
 				grantQuery += "ALL"

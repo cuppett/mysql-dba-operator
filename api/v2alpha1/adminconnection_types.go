@@ -441,31 +441,43 @@ func (in *AdminConnection) AllowedNamespace(namespace string) bool {
 }
 
 // DatabaseMine reports whether the database referenced by the Database
-// resource is unowned or owned by this resource.
-func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, database *Database) bool {
+// resource is unowned or owned by this resource. An error means the answer is
+// unknown.
+func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, database *Database) (bool, error) {
+
+	// If it doesn't exist, go ahead and take it!
+	schema, err := orm.DatabaseExists(gormDB, database.Spec.Name)
+	if err != nil {
+		return false, err
+	}
+	if schema == nil {
+		return true, nil
+	}
+
+	// If it does exist, the ownership ledger has to agree.
+	return in.DatabaseRecorded(gormDB, database)
+}
+
+// DatabaseRecorded reports whether the ownership ledger positively matches
+// this Database resource. It does not consider whether the database exists.
+func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, database *Database) (bool, error) {
 
 	var managedDatabase orm.ManagedDatabase
 
-	// If it doesn't exist, go ahead and take it!
-	if orm.DatabaseExists(gormDB, database.Spec.Name) == nil {
-		return true
+	// Check the triple after fetching by UID
+	tx := gormDB.Limit(1).Find(&managedDatabase, "uuid = ?", string(database.UID))
+	if tx.Error != nil {
+		return false, fmt.Errorf("reading the database ownership ledger: %w", tx.Error)
 	}
-
-	// If it does exist, let's check the triple after fetching by UID
-	gormDB.Limit(1).Find(&managedDatabase, "uuid = ?", string(database.UID))
-	if managedDatabase.DatabaseName == database.Spec.Name &&
+	return managedDatabase.DatabaseName == database.Spec.Name &&
 		managedDatabase.Name == database.Name &&
-		managedDatabase.Namespace == database.Namespace {
-		return true
-	}
-	return false
+		managedDatabase.Namespace == database.Namespace, nil
 }
 
 // UserMine reports whether the user referenced by the DatabaseUser resource
-// is unowned or owned by this resource.
-func (in *AdminConnection) UserMine(gormDB *gorm.DB, user *DatabaseUser) bool {
+// is unowned or owned by this resource. An error means the answer is unknown.
+func (in *AdminConnection) UserMine(gormDB *gorm.DB, user *DatabaseUser) (bool, error) {
 
-	var managedUser orm.ManagedUser
 	names := make([]string, 0, 2)
 	names = append(names, user.Spec.Username)
 	if user.Spec.Username != user.Status.Username && user.Status.Username != "" {
@@ -474,17 +486,36 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, user *DatabaseUser) bool {
 
 	for _, name := range names {
 		// If it doesn't exist, go ahead and take it!
-		if orm.UserExists(gormDB, name) == nil {
+		existing, err := orm.UserExists(gormDB, name)
+		if err != nil {
+			return false, err
+		}
+		if existing == nil {
 			continue
 		}
 
-		// If it does exist, let's check the triple after fetching by UID
-		gormDB.Limit(1).Find(&managedUser, "uuid = ?", string(user.UID))
-		if managedUser.Username != name ||
-			managedUser.Name != user.Name ||
-			managedUser.Namespace != user.Namespace {
-			return false
+		// If it does exist, the ownership ledger has to agree.
+		recorded, err := in.UserRecorded(gormDB, user, name)
+		if err != nil || !recorded {
+			return false, err
 		}
 	}
-	return true
+	return true, nil
+}
+
+// UserRecorded reports whether the ownership ledger positively matches this
+// DatabaseUser resource for the given user name. It does not consider whether
+// the user exists.
+func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, user *DatabaseUser, name string) (bool, error) {
+
+	var managedUser orm.ManagedUser
+
+	// Check the triple after fetching by UID
+	tx := gormDB.Limit(1).Find(&managedUser, "uuid = ?", string(user.UID))
+	if tx.Error != nil {
+		return false, fmt.Errorf("reading the user ownership ledger: %w", tx.Error)
+	}
+	return managedUser.Username == name &&
+		managedUser.Name == user.Name &&
+		managedUser.Namespace == user.Namespace, nil
 }

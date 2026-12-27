@@ -106,7 +106,14 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			// Run finalization logic for the database. If the
 			// finalization logic fails, don't remove the finalizer so
 			// that we can retry during the next reconciliation.
-			if loop.adminConnection != nil && loop.db != nil && loop.adminConnection.DatabaseMine(loop.db, loop.instance) {
+			mine := false
+			if loop.adminConnection != nil && loop.db != nil {
+				mine, err = loop.adminConnection.DatabaseMine(loop.db, loop.instance)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			if mine {
 				if err := r.finalizeDatabase(&loop); err != nil {
 					return ctrl.Result{}, err
 				}
@@ -177,25 +184,38 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			return ctrl.Result{}, err
 		}
 
+		mine := false
+		if exists {
+			mine, err = loop.adminConnection.DatabaseMine(loop.db, loop.instance)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+
 		loop.instance.Status.Name = loop.instance.Spec.Name
 		synced := metav1.Now()
 		loop.instance.Status.SyncTime = &synced
 
+		var serverErr error
 		if !exists {
-			created, err := r.databaseCreate(&loop)
-			if err == nil && created {
+			created, createErr := r.databaseCreate(&loop)
+			if createErr != nil {
+				serverErr = createErr
+				loop.instance.Status.Message = "Failed to create database"
+			} else if created {
 				createdAt := metav1.Now()
 				loop.instance.Status.CreationTime = &createdAt
 				loop.instance.Status.Message = "Created database"
 			}
-		} else if loop.adminConnection.DatabaseMine(loop.db, loop.instance) {
-			updated, err := r.databaseUpdate(&loop)
-			if err == nil && updated {
-				loop.instance.Status.Message = "Altered database"
-			} else if err == nil {
-				loop.instance.Status.Message = "Database in sync"
-			} else {
+		} else if mine {
+			updated, updateErr := r.databaseUpdate(&loop)
+			if updateErr != nil {
+				serverErr = updateErr
 				loop.instance.Status.Message = "Failed to update database"
+			} else if updated {
+				loop.instance.Status.Message = "Altered database"
+			} else {
+				loop.instance.Status.Message = "Database in sync"
 			}
 		} else {
 			loop.instance.Status.Message = "No permission to this database."
@@ -204,6 +224,9 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		err = r.Status().Update(ctx, loop.instance)
 		if err != nil {
 			r.Log.Error(err, "Failure recording status.")
+		}
+		if serverErr != nil {
+			return ctrl.Result{}, serverErr
 		}
 	}
 
@@ -312,7 +335,10 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 
 func (r *DatabaseReconciler) databaseExists(loop *DatabaseLoopContext) (bool, error) {
 
-	schema := orm.DatabaseExists(loop.db, loop.instance.Spec.Name)
+	schema, err := orm.DatabaseExists(loop.db, loop.instance.Spec.Name)
+	if err != nil {
+		return false, err
+	}
 	if schema == nil {
 		r.Log.Info("Database does not exist", "Host", loop.adminConnection.Spec.Host,
 			"Name", loop.instance.Spec.Name)

@@ -102,7 +102,8 @@ var _ = Describe("AdminConnection_Types", func() {
 
 		Describe("Database does exist in the table, and in the server, and it is a match.", func() {
 			It("returns true for mine.", func() {
-				isDatabaseMine := ServerAdminConnection.DatabaseMine(gormDB, database)
+				isDatabaseMine, err := ServerAdminConnection.DatabaseMine(gormDB, database)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isDatabaseMine).To(BeTrue())
 			})
 		})
@@ -113,7 +114,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				saveGormDb = false
 			})
 			It("returns true for mine.", func() {
-				isDatabaseMine := ServerAdminConnection.DatabaseMine(gormDB, database)
+				isDatabaseMine, err := ServerAdminConnection.DatabaseMine(gormDB, database)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isDatabaseMine).To(BeTrue())
 			})
 		})
@@ -123,7 +125,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				createDb = false
 			})
 			It("returns true for mine.", func() {
-				isDatabaseMine := ServerAdminConnection.DatabaseMine(gormDB, database)
+				isDatabaseMine, err := ServerAdminConnection.DatabaseMine(gormDB, database)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isDatabaseMine).To(BeTrue())
 			})
 		})
@@ -133,7 +136,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				managedDatabase.Uuid = uuid.New().String()
 			})
 			It("returns false for mine.", func() {
-				isDatabaseMine := ServerAdminConnection.DatabaseMine(gormDB, database)
+				isDatabaseMine, err := ServerAdminConnection.DatabaseMine(gormDB, database)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isDatabaseMine).To(BeFalse())
 			})
 		})
@@ -143,7 +147,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				managedDatabase.Name = "wrongk8sname"
 			})
 			It("returns false for mine.", func() {
-				isDatabaseMine := ServerAdminConnection.DatabaseMine(gormDB, database)
+				isDatabaseMine, err := ServerAdminConnection.DatabaseMine(gormDB, database)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isDatabaseMine).To(BeFalse())
 			})
 		})
@@ -153,7 +158,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				managedDatabase.Namespace = "wrongnamespace"
 			})
 			It("returns false for mine.", func() {
-				isDatabaseMine := ServerAdminConnection.DatabaseMine(gormDB, database)
+				isDatabaseMine, err := ServerAdminConnection.DatabaseMine(gormDB, database)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isDatabaseMine).To(BeFalse())
 			})
 		})
@@ -163,7 +169,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				managedDatabase.DatabaseName = "wrongdatabasename"
 			})
 			It("returns false for mine.", func() {
-				isDatabaseMine := ServerAdminConnection.DatabaseMine(gormDB, database)
+				isDatabaseMine, err := ServerAdminConnection.DatabaseMine(gormDB, database)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isDatabaseMine).To(BeFalse())
 			})
 		})
@@ -230,7 +237,8 @@ var _ = Describe("AdminConnection_Types", func() {
 
 		Describe("User does exist in the table, and in the server, and it is a match.", func() {
 			It("returns true for mine.", func() {
-				isUserMine := ServerAdminConnection.UserMine(gormDB, user)
+				isUserMine, err := ServerAdminConnection.UserMine(gormDB, user)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isUserMine).To(BeTrue())
 			})
 		})
@@ -241,7 +249,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				saveGormDb = false
 			})
 			It("returns true for mine.", func() {
-				isUserMine := ServerAdminConnection.UserMine(gormDB, user)
+				isUserMine, err := ServerAdminConnection.UserMine(gormDB, user)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isUserMine).To(BeTrue())
 			})
 		})
@@ -251,7 +260,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				createUser = false
 			})
 			It("returns true for mine.", func() {
-				isUserMine := ServerAdminConnection.UserMine(gormDB, user)
+				isUserMine, err := ServerAdminConnection.UserMine(gormDB, user)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isUserMine).To(BeTrue())
 			})
 		})
@@ -261,7 +271,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				managedUser.Uuid = uuid.New().String()
 			})
 			It("returns false for mine.", func() {
-				isUserMine := ServerAdminConnection.UserMine(gormDB, user)
+				isUserMine, err := ServerAdminConnection.UserMine(gormDB, user)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isUserMine).To(BeFalse())
 			})
 		})
@@ -271,7 +282,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				managedUser.Name = "wrongk8sname"
 			})
 			It("returns false for mine.", func() {
-				isUserMine := ServerAdminConnection.UserMine(gormDB, user)
+				isUserMine, err := ServerAdminConnection.UserMine(gormDB, user)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isUserMine).To(BeFalse())
 			})
 		})
@@ -281,7 +293,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				managedUser.Namespace = "wrongnamespace"
 			})
 			It("returns false for mine.", func() {
-				isUserMine := ServerAdminConnection.UserMine(gormDB, user)
+				isUserMine, err := ServerAdminConnection.UserMine(gormDB, user)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isUserMine).To(BeFalse())
 			})
 		})
@@ -291,7 +304,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				managedUser.Username = "wrongusername"
 			})
 			It("returns false for mine.", func() {
-				isUserMine := ServerAdminConnection.UserMine(gormDB, user)
+				isUserMine, err := ServerAdminConnection.UserMine(gormDB, user)
+				Expect(err).ToNot(HaveOccurred())
 				Expect(isUserMine).To(BeFalse())
 			})
 		})
