@@ -4,10 +4,37 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	"github.com/cuppett/mysql-dba-operator/orm"
 )
+
+var _ = Describe("Password Secret ownership", func() {
+
+	DescribeTable("makes the DatabaseUser the controller of a Secret that only refers to it",
+		func(ctx SpecContext, username string, controller *bool) {
+			user, secret := isolatedUserWithPassword(username, testPassword)
+			secret.OwnerReferences[0].Controller = controller
+			cluster := newIsolatedCluster(user, secret)
+			server := serverDB()
+			DeferCleanup(forgetOnServer, server, []string{}, []string{username})
+
+			// One pass to take the Secret, one to create the user.
+			for range 2 {
+				_, err := cluster.users.Reconcile(ctx, requestFor(user))
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(secret), secret)).To(Succeed())
+			Expect(secret.OwnerReferences).To(HaveLen(1))
+			Expect(metav1.IsControlledBy(secret, user)).To(BeTrue())
+			Expect(userOnServer(server, username)).To(BeTrue())
+		},
+		Entry("without a controller field", "referred-user", nil),
+		Entry("with controller false", "unclaimed-user", new(bool)),
+	)
+})
 
 var _ = Describe("Ownership records", func() {
 

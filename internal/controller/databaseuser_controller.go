@@ -361,19 +361,9 @@ func (r *DatabaseUserReconciler) createSecret(ctx context.Context, loop *UserLoo
 
 func (r *DatabaseUserReconciler) secretOwnershipOk(loop *UserLoopContext) bool {
 
-	// There's no secret.
-	if loop.secret == nil {
-		return true
-	}
-	// Making sure we check all the ownerRefs
-	if loop.secret.OwnerReferences != nil {
-		for _, owner := range loop.secret.OwnerReferences {
-			if owner.UID == loop.instance.UID && *owner.Controller {
-				return true
-			}
-		}
-	}
-	return false
+	// Otherwise there's no secret. A reference to this resource that does not
+	// make it the controller is not enough; SetControllerReference replaces it.
+	return loop.secret == nil || metav1.IsControlledBy(loop.secret, loop.instance)
 }
 
 func (r *DatabaseUserReconciler) userExists(loop *UserLoopContext) (bool, error) {
