@@ -214,8 +214,10 @@ for it alone on a server without <code>partial_revokes</code>, and reports
 
 > **Upgrading:** grants written by earlier versions are replaced when each
 > user is first reconciled. Users of a database with a name too long to be
-> escaped (see above) lose their grant on it. Rename such a database, or on
-> MySQL enable <code>partial_revokes</code>, before upgrading.
+> escaped (see above) lose their grant on it. Before upgrading, move such a
+> database to a shorter name (<code>spec.name</code> cannot be changed, so this
+> means a new Database), or on MySQL enable <code>partial_revokes</code>, which
+> changes how the server reads the names in every grant.
 
 <code>authentication</code> configures how the user authenticates:
 
