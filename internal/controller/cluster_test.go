@@ -126,10 +126,15 @@ type managerSetup struct {
 	adminNamespace string
 	// watchNamespaces is --watch-namespaces; all of them when empty.
 	watchNamespaces []string
-	// client, when set, wraps the client the reconcilers are given.
-	client func(client.Client) client.Client
-	// rateLimiter, when set, replaces the controllers' retry backoff.
-	rateLimiter workqueue.TypedRateLimiter[reconcile.Request]
+	// client, when set, wraps the client each reconciler is given, told by the
+	// kind it reconciles.
+	client func(string, client.Client) client.Client
+	// rateLimiter, when set, makes each controller's replacement for the retry
+	// backoff.
+	rateLimiter func() workqueue.TypedRateLimiter[reconcile.Request]
+	// recheck is how often resources are checked again; the operator's own
+	// interval, far longer than a spec, when zero.
+	recheck time.Duration
 	// leftRunning means the spec stops the manager itself. Otherwise it is
 	// stopped as the spec is cleaned up.
 	leftRunning bool
@@ -141,34 +146,46 @@ func noRetrySoon() workqueue.TypedRateLimiter[reconcile.Request] {
 	return workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](time.Hour, time.Hour)
 }
 
-// countedGets counts what the reconcilers ask for by name, which each begins
-// by doing with the object it is reconciling.
+// retrying backs off as the operator does, up to the longest wait given.
+func retrying(longest time.Duration) func() workqueue.TypedRateLimiter[reconcile.Request] {
+	return func() workqueue.TypedRateLimiter[reconcile.Request] { return retryLimiter(longest) }
+}
+
+// countedGets counts the passes over each object: a reconciler begins each one
+// by reading the object by name.
 type countedGets struct {
-	client.Client
 	mu   sync.Mutex
 	gets map[string]int
 }
 
-func (c *countedGets) wrap(inner client.Client) client.Client {
-	c.Client = inner
-	return c
-}
-
-func (c *countedGets) Get(ctx context.Context, key client.ObjectKey, object client.Object,
-	options ...client.GetOption) error {
-	c.mu.Lock()
-	if c.gets == nil {
-		c.gets = map[string]int{}
-	}
-	c.gets[fmt.Sprintf("%T %s", object, key)]++
-	c.mu.Unlock()
-	return c.Client.Get(ctx, key, object, options...)
+func (c *countedGets) wrap(kind string, inner client.Client) client.Client {
+	return &ownReads{Client: inner, kind: "*v2alpha1." + kind, counted: c}
 }
 
 func (c *countedGets) of(object client.Object) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.gets[fmt.Sprintf("%T %s", object, client.ObjectKeyFromObject(object))]
+}
+
+// ownReads is one reconciler's client, counting its reads of its own kind.
+type ownReads struct {
+	client.Client
+	kind    string
+	counted *countedGets
+}
+
+func (c *ownReads) Get(ctx context.Context, key client.ObjectKey, object client.Object,
+	options ...client.GetOption) error {
+	if kind := fmt.Sprintf("%T", object); kind == c.kind {
+		c.counted.mu.Lock()
+		if c.counted.gets == nil {
+			c.counted.gets = map[string]int{}
+		}
+		c.counted.gets[kind+" "+key.String()]++
+		c.counted.mu.Unlock()
+	}
+	return c.Client.Get(ctx, key, object, options...)
 }
 
 type runningManager struct {
@@ -199,22 +216,30 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 	})
 	Expect(err).ToNot(HaveOccurred())
 
-	given := mgr.GetClient()
-	if setup.client != nil {
-		given = setup.client(given)
+	given := func(kind string) client.Client {
+		if setup.client == nil {
+			return mgr.GetClient()
+		}
+		return setup.client(kind, mgr.GetClient())
+	}
+	limiter := func() workqueue.TypedRateLimiter[reconcile.Request] {
+		if setup.rateLimiter == nil {
+			return nil
+		}
+		return setup.rateLimiter()
 	}
 	connections := map[types.UID]*orm.ConnectionDefinition{}
 	Expect((&AdminConnectionReconciler{
-		Client: given, Scheme: mgr.GetScheme(), Connections: connections,
-		RateLimiter: setup.rateLimiter,
+		Client: given("AdminConnection"), Scheme: mgr.GetScheme(), Connections: connections,
+		RateLimiter: limiter(), RecheckInterval: setup.recheck,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseReconciler{
-		Client: given, Scheme: mgr.GetScheme(), Connections: connections,
-		AdminNamespace: setup.adminNamespace, RateLimiter: setup.rateLimiter,
+		Client: given("Database"), Scheme: mgr.GetScheme(), Connections: connections,
+		AdminNamespace: setup.adminNamespace, RateLimiter: limiter(), RecheckInterval: setup.recheck,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseUserReconciler{
-		Client: given, Scheme: mgr.GetScheme(), Connections: connections,
-		AdminNamespace: setup.adminNamespace, RateLimiter: setup.rateLimiter,
+		Client: given("DatabaseUser"), Scheme: mgr.GetScheme(), Connections: connections,
+		AdminNamespace: setup.adminNamespace, RateLimiter: limiter(), RecheckInterval: setup.recheck,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	running, cancelManager := context.WithCancel(ctx)

@@ -168,7 +168,9 @@ type DatabaseUserStatus struct {
 	// +optional
 	CreationTime *metav1.Time `json:"creationTime,omitempty"`
 
-	// syncTime identifies when the user was last verified in sync.
+	// syncTime identifies when an existing account or its grants were last
+	// changed to match the spec. A check that finds nothing to change leaves
+	// it, so it does not show when the user was last verified.
 	// +optional
 	SyncTime *metav1.Time `json:"syncTime,omitempty"`
 

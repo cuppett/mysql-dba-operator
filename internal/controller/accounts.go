@@ -142,7 +142,7 @@ func (r *DatabaseUserReconciler) followLedger(ctx context.Context, loop *UserLoo
 		return nil, err
 	}
 	loop.instance.Status.Username = loop.recorded
-	return r.Status().Update(ctx, loop.instance), nil
+	return r.saveStatus(ctx, loop), nil
 }
 
 // reportOwnershipError records why nothing was done to any account.
@@ -163,7 +163,7 @@ func (r *DatabaseUserReconciler) reportOwnershipError(ctx context.Context, loop 
 			ObservedGeneration: loop.instance.Generation,
 		})
 	}
-	return ctrl.Result{}, goerrors.Join(ownErr, r.Status().Update(ctx, loop.instance))
+	return ctrl.Result{}, goerrors.Join(ownErr, r.saveStatus(ctx, loop))
 }
 
 // ownAccount returns the account the ledger shows to be this resource's, or ""

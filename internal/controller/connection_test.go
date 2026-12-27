@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -25,7 +26,22 @@ type tcpFront struct {
 	listener net.Listener
 	mutex    sync.Mutex
 	open     []net.Conn
+	// down, while set, has every new connection closed at once.
+	down atomic.Bool
 }
+
+// cut drops the connections and refuses new ones until restore.
+func (f *tcpFront) cut() {
+	f.down.Store(true)
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+	for _, connection := range f.open {
+		_ = connection.Close()
+	}
+	f.open = nil
+}
+
+func (f *tcpFront) restore() { f.down.Store(false) }
 
 func newTCPFront(target string) *tcpFront {
 	GinkgoHelper()
@@ -37,6 +53,10 @@ func newTCPFront(target string) *tcpFront {
 			incoming, err := listener.Accept()
 			if err != nil {
 				return
+			}
+			if front.down.Load() {
+				_ = incoming.Close()
+				continue
 			}
 			front.keep(incoming)
 			if target == "" {
