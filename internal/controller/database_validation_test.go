@@ -89,7 +89,7 @@ var _ = Describe("Database validation", func() {
 			}
 			Expect(k8sClient.Create(ctx, database)).To(Succeed())
 			DeferCleanup(func() {
-				Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+				deleteAndWait(database)
 			})
 
 			// Fetch a fresh copy and retry on 409 conflicts: the reconciler may
@@ -116,7 +116,7 @@ var _ = Describe("Database validation", func() {
 			}
 			Expect(k8sClient.Create(ctx, database)).To(Succeed())
 			DeferCleanup(func() {
-				Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+				deleteAndWait(database)
 			})
 
 			// Fetch a fresh copy and retry on 409 conflicts: the reconciler may
@@ -147,7 +147,7 @@ var _ = Describe("Database validation", func() {
 			}
 			Expect(k8sClient.Create(ctx, database)).To(Succeed())
 			DeferCleanup(func() {
-				Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+				deleteAndWait(database)
 			})
 
 			Eventually(func() string {
@@ -186,7 +186,7 @@ var _ = Describe("Database validation", func() {
 		}
 		Expect(k8sClient.Create(ctx, database)).To(Succeed())
 		DeferCleanup(func() {
-			Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+			deleteAndWait(database)
 		})
 
 		Eventually(func() string {

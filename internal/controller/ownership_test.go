@@ -1,0 +1,136 @@
+package controller
+
+import (
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
+	"github.com/cuppett/mysql-dba-operator/orm"
+)
+
+var _ = Describe("Ownership records", func() {
+
+	It("belong to whoever created the database last", func(ctx SpecContext) {
+		first := isolatedDatabase("first-owner", "handover")
+		second := isolatedDatabase("second-owner", "handover")
+		cluster := newIsolatedCluster(first, second)
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"handover"}, []string{})
+
+		_, err := cluster.databases.Reconcile(ctx, requestFor(first))
+		Expect(err).ToNot(HaveOccurred())
+		execSQL(server, "DROP DATABASE handover")
+		_, err = cluster.databases.Reconcile(ctx, requestFor(second))
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(cluster.adminConnection.DatabaseRecorded(server, first)).To(BeFalse())
+		Expect(cluster.adminConnection.DatabaseRecorded(server, second)).To(BeTrue())
+		Expect(orm.DatabaseRecords(server, "handover")).To(HaveLen(1))
+
+		_, err = cluster.databases.Reconcile(ctx, requestFor(first))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(cluster.client.Get(ctx, requestFor(first).NamespacedName, first)).To(Succeed())
+		Expect(first.Status.Message).To(Equal("No permission to this database."))
+	})
+
+	It("belong to whoever created the user last", func(ctx SpecContext) {
+		first := isolatedUser("handover-user")
+		second := isolatedUser("handover-user")
+		second.ObjectMeta = metav1.ObjectMeta{
+			Name: "second-handover-user", Namespace: isolatedNamespace,
+			UID: "user-second", Finalizers: []string{userFinalizer},
+		}
+		cluster := newIsolatedCluster(first, second)
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{}, []string{"handover-user"})
+
+		_, err := cluster.users.Reconcile(ctx, requestFor(first))
+		Expect(err).ToNot(HaveOccurred())
+		execSQL(server, "DROP USER 'handover-user'")
+		_, err = cluster.users.Reconcile(ctx, requestFor(second))
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(cluster.adminConnection.UserRecorded(server, first, "handover-user")).To(BeFalse())
+		Expect(cluster.adminConnection.UserRecorded(server, second, "handover-user")).To(BeTrue())
+		Expect(orm.UserRecords(server, "handover-user")).To(HaveLen(1))
+	})
+
+	It("are written, or the new database is dropped again", func(ctx SpecContext) {
+		database := isolatedDatabase("unrecorded-db", "unrecorded")
+		cluster := newIsolatedCluster(database)
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"unrecorded"}, []string{})
+
+		failWrites(cluster.db, "managed_databases")
+		_, err := cluster.databases.Reconcile(ctx, requestFor(database))
+		Expect(err).To(MatchError(errInjected))
+		Expect(databaseOnServer(server, "unrecorded")).To(BeFalse())
+
+		recoverStatements(cluster.db)
+		_, err = cluster.databases.Reconcile(ctx, requestFor(database))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(cluster.adminConnection.DatabaseRecorded(server, database)).To(BeTrue())
+	})
+
+	It("are written, or the new user is dropped again", func(ctx SpecContext) {
+		user := isolatedUser("unrecorded-user")
+		cluster := newIsolatedCluster(user)
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{}, []string{"unrecorded-user"})
+
+		failWrites(cluster.db, "managed_users")
+		_, err := cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).To(MatchError(errInjected))
+		Expect(userOnServer(server, "unrecorded-user")).To(BeFalse())
+
+		recoverStatements(cluster.db)
+		_, err = cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(cluster.adminConnection.UserRecorded(server, user, "unrecorded-user")).To(BeTrue())
+	})
+
+	It("are written, or a rename is undone", func(ctx SpecContext) {
+		user := isolatedUser("before-rename")
+		cluster := newIsolatedCluster(user)
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{}, []string{"before-rename", "after-rename"})
+
+		_, err := cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(cluster.client.Get(ctx, requestFor(user).NamespacedName, user)).To(Succeed())
+		user.Spec.Username = "after-rename"
+		Expect(cluster.client.Update(ctx, user)).To(Succeed())
+
+		failWrites(cluster.db, "managed_users")
+		_, err = cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).To(MatchError(errInjected))
+		Expect(userOnServer(server, "before-rename")).To(BeTrue())
+		Expect(userOnServer(server, "after-rename")).To(BeFalse())
+
+		recoverStatements(cluster.db)
+		_, err = cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(userOnServer(server, "after-rename")).To(BeTrue())
+		Expect(cluster.adminConnection.UserRecorded(server, user, "after-rename")).To(BeTrue())
+	})
+
+	It("name the user that was created", func(ctx SpecContext) {
+		// The spec was renamed while the user was missing from the server.
+		user := isolatedUser("created-name")
+		user.Spec = mysqlv2alpha1.DatabaseUserSpec{
+			AdminConnection: user.Spec.AdminConnection, Username: "later-name",
+		}
+		cluster := newIsolatedCluster(user)
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{}, []string{"created-name", "later-name"})
+
+		_, err := cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).ToNot(HaveOccurred())
+		_, err = cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(userOnServer(server, "later-name")).To(BeTrue())
+		Expect(userOnServer(server, "created-name")).To(BeFalse())
+	})
+})
