@@ -94,6 +94,13 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	var adminErr error
 	loop.adminConnection, adminErr = mysqlv2alpha1.GetAdminConnection(ctx, r.Client, r.AdminNamespace,
 		loop.instance.Namespace, loop.instance.Spec.AdminConnection)
+	// Saved at once, as not every pass writes the status again.
+	if clearRefusal(&loop.instance.Status.Conditions, adminErr) {
+		loop.instance.Status.Message = ""
+		if err := r.Status().Update(ctx, loop.instance); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	// Decided before connecting: a connection can fail for a missing Secret,
 	// which is not a missing AdminConnection.
 	abandon := abandonable(loop.adminConnection, adminErr)
