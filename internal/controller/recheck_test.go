@@ -13,6 +13,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
+	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -253,16 +254,25 @@ var _ = Describe("Checking again", func() {
 		blank := userFrom(namespace, "recheck-blank", blankSecret.Name, "password", ref)
 		sameName := &mysqlv2alpha1.DatabaseUser{
 			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "same-name"},
-			Spec:       mysqlv2alpha1.DatabaseUserSpec{AdminConnection: ref, Username: "recheck-quiet"},
+			Spec: mysqlv2alpha1.DatabaseUserSpec{AdminConnection: ref, Username: "recheck-quiet",
+				Authentication: generatedPassword("same-name-password")},
 		}
+		DeferCleanup(deleteAndWait, &v1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "same-name-password"}})
 		Expect(k8sClient.Create(ctx, sameName)).To(Succeed())
 		DeferCleanup(deleteAndWait, sameName)
+		bare := &mysqlv2alpha1.DatabaseUser{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "bare"},
+			Spec:       mysqlv2alpha1.DatabaseUserSpec{AdminConnection: ref, Username: "recheck-bare"},
+		}
+		Expect(k8sClient.Create(ctx, bare)).To(Succeed())
+		DeferCleanup(deleteAndWait, bare)
 		unconnectedUser := createUser(namespace, "recheck-unconnected", missing)
 		refusedUser := createUser(namespace, "recheck-refused", third)
 		goneQuiet(manager)
 
 		everything := []client.Object{admin, kept, badCharset, notOwner, unconnected, refused,
-			settled, blank, sameName, unconnectedUser, refusedUser}
+			settled, blank, sameName, bare, unconnectedUser, refusedUser}
 		before := map[client.Object]int{}
 		var written int
 		statements := statementsBy(server, administrator, func() {

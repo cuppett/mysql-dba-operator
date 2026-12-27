@@ -168,6 +168,7 @@ var _ = Describe("Ownership records", func() {
 		user := isolatedUser("created-name")
 		user.Spec = mysqlv2alpha1.DatabaseUserSpec{
 			AdminConnection: user.Spec.AdminConnection, Username: "later-name",
+			Authentication: user.Spec.Authentication,
 		}
 		cluster := newIsolatedCluster(user)
 		server := serverDB()

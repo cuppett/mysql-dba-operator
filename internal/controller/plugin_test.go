@@ -41,6 +41,25 @@ func passwordPlugins(server *gorm.DB) []string {
 	return plugins
 }
 
+// passwordlessPlugins are two plugins of the server which check no password it
+// holds, installed for the spec where it does not have them.
+func passwordlessPlugins(server *gorm.DB) []string {
+	GinkgoHelper()
+	install := func(statement string, remove string) {
+		if server.Exec(statement).Error == nil {
+			DeferCleanup(execSQL, server, remove)
+		}
+	}
+	if strings.Contains(serverVersion(server), "MariaDB") {
+		// unix_socket is built in.
+		install("INSTALL SONAME 'auth_pam'", "UNINSTALL SONAME 'auth_pam'")
+		return []string{"unix_socket", "pam"}
+	}
+	install("INSTALL PLUGIN auth_socket SONAME 'auth_socket.so'", "UNINSTALL PLUGIN auth_socket")
+	install("INSTALL PLUGIN mysql_no_login SONAME 'mysql_no_login.so'", "UNINSTALL PLUGIN mysql_no_login")
+	return []string{"auth_socket", "mysql_no_login"}
+}
+
 // pluginOnServer is the server's plugin column for the user.
 func pluginOnServer(server *gorm.DB) string {
 	GinkgoHelper()
@@ -148,7 +167,7 @@ var _ = Describe("An authentication plugin", func() {
 
 	It("can be given and changed without a password", func() {
 		server := serverDB()
-		plugins := passwordPlugins(server)
+		plugins := passwordlessPlugins(server)
 		cluster, user, _ := pluggedUser(server, plugins[0], "")
 		Expect(cluster.reconcile(user)).To(Succeed())
 		expectPlugin(cluster, server, user, plugins[0])

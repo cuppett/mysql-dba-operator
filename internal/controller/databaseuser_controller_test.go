@@ -27,7 +27,8 @@ var _ = Describe("DatabaseUser", func() {
 					AdminConnection: AdminConnectionRef{
 						Name: ServerAdminConnection.Name,
 					},
-					Username: "test-user",
+					Username:       "test-user",
+					Authentication: generatedPassword("test-user-password"),
 				},
 			}
 
@@ -77,7 +78,8 @@ var _ = Describe("DatabaseUser", func() {
 					AdminConnection: AdminConnectionRef{
 						Name: ServerAdminConnection.Name,
 					},
-					Username: username,
+					Username:       username,
+					Authentication: generatedPassword(username + "-password"),
 				},
 			}
 
@@ -176,7 +178,8 @@ var _ = Describe("DatabaseUser", func() {
 					AdminConnection: AdminConnectionRef{
 						Name: ServerAdminConnection.Name,
 					},
-					Username: username,
+					Username:       username,
+					Authentication: generatedPassword(username + "-password"),
 					DatabasePermissions: []DatabasePermission{
 						{
 							Name: "test-database-grant",
@@ -280,7 +283,8 @@ var _ = Describe("DatabaseUser", func() {
 					AdminConnection: AdminConnectionRef{
 						Name: ServerAdminConnection.Name,
 					},
-					Username: "test-user-name",
+					Username:       "test-user-name",
+					Authentication: generatedPassword("test-user-name-password"),
 				},
 			}
 			err := k8sClient.Create(ctx, databaseUser)
@@ -337,7 +341,8 @@ var _ = Describe("DatabaseUser", func() {
 					AdminConnection: AdminConnectionRef{
 						Name: ServerAdminConnection.Name,
 					},
-					Username: "orig-user-name",
+					Username:       "orig-user-name",
+					Authentication: generatedPassword("orig-user-name-password"),
 				},
 			}
 			err := k8sClient.Create(ctx, databaseUser)
@@ -395,7 +400,8 @@ var _ = Describe("DatabaseUser", func() {
 					AdminConnection: AdminConnectionRef{
 						Name: ServerAdminConnection.Name,
 					},
-					Username: "existing_user",
+					Username:       "existing_user",
+					Authentication: generatedPassword("switch-good-user-password"),
 				},
 			}
 			err := k8sClient.Create(ctx, databaseUser)
