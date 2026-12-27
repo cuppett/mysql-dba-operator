@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/go-sql-driver/mysql"
+	"gorm.io/gorm"
 )
 
 // Statements which cannot take parameters carry their values as quoted
@@ -39,6 +40,16 @@ const (
 	// The rest of the server's mode is kept.
 	sessionSQLMode = "REPLACE(@@sql_mode, '" + noBackslashEscapes + "', '')"
 )
+
+// IsMariaDB asks the server the connection is to whether it is MariaDB, whose
+// syntax differs from MySQL's in places.
+func IsMariaDB(gormDB *gorm.DB) (bool, error) {
+	var version string
+	if err := gormDB.Raw("SELECT VERSION()").Scan(&version).Error; err != nil {
+		return false, fmt.Errorf("reading the server version: %w", err)
+	}
+	return strings.Contains(version, "MariaDB"), nil
+}
 
 // SessionError means a session did not keep a setting that quoting depends on.
 // Nothing is run in such a session.

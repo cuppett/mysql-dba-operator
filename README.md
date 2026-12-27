@@ -249,7 +249,11 @@ for it alone on a server without <code>partial_revokes</code>, and reports
   <code>mysql_native_password</code>, <code>caching_sha2_password</code>); when empty, the
   server default is used. The value is shape-validated at admission;
   a plugin the server does not support fails when the change is applied
-  and the operator retries with the error recorded.
+  and the operator retries with the error recorded. It works together with
+  <code>secretRef</code> on both MySQL and MariaDB; on MariaDB the plugin
+  must be one that accepts a password, such as
+  <code>mysql_native_password</code>, <code>ed25519</code> or
+  <code>parsec</code>.
 * <code>generate</code> describes the password generation policy used when the
   referenced secret does not exist yet: <code>length</code> (8-128, default 20)
   and optional counts for special, numeric and uppercase characters
