@@ -260,6 +260,9 @@ func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client
 	dbConfig.ParseTime = true
 	dbConfig.AllowNativePasswords = true
 	dbConfig.TLSConfig = "preferred"
+	// Only dialing is bounded here. A read timeout would cut off long
+	// statements such as DROP DATABASE.
+	dbConfig.Timeout = connectTimeout
 	dbConfig.Addr = in.Spec.Host + ":" + strconv.Itoa(int(in.Spec.Port))
 	// Default the admin user to root if it was not specified by the definition
 	dbConfig.User = "root"
@@ -286,6 +289,18 @@ func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client
 // serializes cache mutation and connection creation. See #228.
 var connectionCacheMu sync.Mutex
 
+// connectTimeout bounds how long a server may take to accept a connection and
+// answer a ping. Connections are made under connectionCacheMu, so without it
+// one unresponsive server would hold up every other one.
+const connectTimeout = 5 * time.Second
+
+// ping checks the server is answering, within connectTimeout.
+func ping(ctx context.Context, db *sql.DB) error {
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	return db.PingContext(ctx)
+}
+
 // GetDatabaseConnection handles setting up the database connection so the
 // caller is ready to talk to the server.
 func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client client.Client, cache map[types.UID]*orm.ConnectionDefinition) (*gorm.DB, error) {
@@ -310,9 +325,12 @@ func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client cli
 		// Do a ping if there is a match
 		rawDatabase, err = conn.DB.DB()
 		if err == nil {
-			err = rawDatabase.Ping()
+			err = ping(ctx, rawDatabase)
 			if err == nil {
 				newConnection = false
+			} else {
+				// Replaced below; the old pool is finished with.
+				_ = rawDatabase.Close()
 			}
 		}
 	} else if ok {
@@ -350,8 +368,9 @@ func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig m
 	}
 
 	// Open doesn't open a connection. Validate DSN data and our connection
-	err = db.Ping()
+	err = ping(ctx, db)
 	if err != nil {
+		_ = db.Close()
 		return nil, err
 	}
 
