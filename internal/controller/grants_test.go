@@ -7,8 +7,6 @@ import (
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -188,7 +186,49 @@ var _ = Describe("Database grants", func() {
 		expectDenied(session, "literalXdb")
 	})
 
-	It("are corrected when the server differs from the spec, and then left alone", func() {
+	// Runs where the suite's manager cannot see the objects, so that no other
+	// reconcile writes to them or to the server meanwhile.
+	It("leave a settled user alone", func() {
+		database := isolatedDatabase("quiet-db", "quiet_db")
+		user, secret := isolatedUserWithPassword("quiet-user", testPassword,
+			mysqlv2alpha1.DatabasePermission{Name: database.Name, Grants: []string{"SELECT", "INSERT"}})
+		cluster := newIsolatedCluster(database, user, secret)
+		DeferCleanup(forgetOnServer, server, []string{"quiet_db"}, []string{"quiet-user"})
+
+		_, err := cluster.databases.Reconcile(ctx, requestFor(database))
+		Expect(err).ToNot(HaveOccurred())
+		_, err = cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).ToNot(HaveOccurred())
+
+		// The state left by an earlier version: the name unescaped on the
+		// server. The next pass repairs it.
+		execSQL(server, "REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'quiet-user'")
+		execSQL(server, "GRANT SELECT, INSERT ON `quiet_db`.* TO 'quiet-user'")
+		_, err = cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(grantPatterns(server, "quiet-user")).To(ConsistOf(`quiet\_db`))
+
+		execSQL(server, "SET GLOBAL log_output = 'TABLE'")
+		execSQL(server, "TRUNCATE TABLE mysql.general_log")
+		execSQL(server, "SET GLOBAL general_log = 'ON'")
+		DeferCleanup(func() { execSQL(server, "SET GLOBAL general_log = 'OFF'") })
+
+		_, err = cluster.users.Reconcile(ctx, requestFor(user))
+		Expect(err).ToNot(HaveOccurred())
+
+		logged := func(like string) int64 {
+			var count int64
+			Expect(server.Raw("SELECT COUNT(*) FROM mysql.general_log WHERE argument LIKE ? "+
+				"AND argument LIKE '%quiet-user%'", like).Scan(&count).Error).To(Succeed())
+			return count
+		}
+		Expect(logged("SHOW GRANTS%")).To(BeNumerically(">", 0), "the statements are being logged")
+		Expect(logged("GRANT %")).To(BeZero())
+		Expect(logged("REVOKE %")).To(BeZero())
+		Expect(logged("ALTER USER%")).To(BeZero())
+	})
+
+	It("are corrected when the server differs from the spec", func() {
 		createNamespace("grants-repair")
 		admin := createAdminConnection("grants-repair", "server")
 		createDatabase("grants-repair", "repair", "repair_db", refTo(admin))
@@ -233,31 +273,6 @@ var _ = Describe("Database grants", func() {
 			g.Expect(user.Status.Grants).To(HaveLen(1))
 			g.Expect(user.Status.Grants[0]).To(ContainSubstring("SELECT, INSERT"))
 		}, waitFor, pollEvery).Should(Succeed())
-
-		// A further reconcile alters nothing.
-		execSQL(server, "SET GLOBAL log_output = 'TABLE'")
-		execSQL(server, "TRUNCATE TABLE mysql.general_log")
-		execSQL(server, "SET GLOBAL general_log = 'ON'")
-		DeferCleanup(func() { execSQL(server, "SET GLOBAL general_log = 'OFF'") })
-
-		reconciler := &DatabaseUserReconciler{
-			Client:      k8sClient,
-			Scheme:      scheme.Scheme,
-			Connections: map[types.UID]*orm.ConnectionDefinition{},
-		}
-		_, err := reconciler.Reconcile(ctx, requestFor(user))
-		Expect(err).ToNot(HaveOccurred())
-
-		logged := func(like string) int64 {
-			var count int64
-			Expect(server.Raw("SELECT COUNT(*) FROM mysql.general_log WHERE argument LIKE ? "+
-				"AND argument LIKE '%repaired-user%'", like).Scan(&count).Error).To(Succeed())
-			return count
-		}
-		Expect(logged("SHOW GRANTS%")).To(BeNumerically(">", 0), "the statements are being logged")
-		Expect(logged("GRANT %")).To(BeZero())
-		Expect(logged("REVOKE %")).To(BeZero())
-		Expect(logged("ALTER USER%")).To(BeZero())
 	})
 
 	It("are kept right while a rename is refused", func() {
