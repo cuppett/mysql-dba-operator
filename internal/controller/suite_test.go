@@ -100,6 +100,8 @@ var _ = BeforeSuite(func() {
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:         scheme.Scheme,
+		Client:         ClientOptions(),
+		Cache:          CacheOptions(),
 		LeaderElection: false,
 		Metrics:        metricsOptions,
 	})
@@ -198,6 +200,9 @@ var _ = AfterSuite(func() {
 
 	cancel()
 	By("tearing down the test environment")
+	if separate != nil {
+		Expect(separate.env.Stop()).To(Succeed())
+	}
 	err := testEnv.Stop()
 	Expect(err).NotTo(HaveOccurred())
 })
