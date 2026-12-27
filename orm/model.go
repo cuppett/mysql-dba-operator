@@ -105,6 +105,16 @@ func AccountDatabaseGrants(gormDB *gorm.DB, user string, host string) ([]Databas
 	return grants, nil
 }
 
+// DatabaseGrantsOn returns the database-level grants, of every account, whose
+// stored pattern is one of those given.
+func DatabaseGrantsOn(gormDB *gorm.DB, patterns []string) ([]DatabaseGrant, error) {
+	grants, err := databaseGrants(gormDB, "SELECT * FROM mysql.db WHERE Db IN ?", patterns)
+	if err != nil {
+		return nil, fmt.Errorf("reading the grants on %q: %w", patterns, err)
+	}
+	return grants, nil
+}
+
 func databaseGrants(gormDB *gorm.DB, query string, args ...interface{}) ([]DatabaseGrant, error) {
 	var rows []map[string]interface{}
 	if err := gormDB.Raw(query, args...).Scan(&rows).Error; err != nil {

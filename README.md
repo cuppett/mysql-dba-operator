@@ -244,6 +244,24 @@ DatabaseUser (or Database) in a namespace not permitted by its
 AdminConnection reports <code>Valid=False</code> with reason
 <code>NamespaceNotPermitted</code>.
 
+### Deletion
+
+Deleting a Database drops its database; deleting a DatabaseUser drops the
+account named in <code>status.username</code>. Both rules below apply to each:
+
+| At deletion | Result |
+|-------------|--------|
+| The AdminConnection does not exist, or the namespace is not permitted to use it | The resource is removed; nothing is dropped |
+| The database or user is not recorded as belonging to this resource | The resource is removed; nothing is dropped |
+| The server is unreachable, its credentials cannot be read, or a query fails (including the DROP) | The resource stays, and the operator retries |
+
+If a server is gone for good, delete its AdminConnection to release the
+resources that refer to it.
+
+Dropping a database also removes every database-level grant on it, including
+grants made outside the operator, so that a later database of the same name
+starts with none.
+
 ## Development & Testing
 
 ### Prerequisites

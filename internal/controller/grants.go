@@ -231,6 +231,65 @@ func ignoreNoSuchGrant(err error) error {
 	return err
 }
 
+// removeDatabaseGrants removes every database-level grant on the database, from
+// every account. The server keeps them after DROP DATABASE, where they would
+// apply to the next database of the same name.
+func removeDatabaseGrants(db *gorm.DB, name string) error {
+	naming, err := orm.ReadGrantNaming(db)
+	if err != nil {
+		return err
+	}
+
+	patterns := []string{mysqlv2alpha1.DatabaseGrantPattern(name, false)}
+	// The literal name is how earlier versions, and partial_revokes servers,
+	// store it. Read as a pattern, a name with a backslash is a different one.
+	if patterns[0] != name && !strings.Contains(name, `\`) {
+		patterns = append(patterns, name)
+	}
+	if naming.LowerCaseNames {
+		for i := range patterns {
+			patterns[i] = strings.ToLower(patterns[i])
+		}
+	}
+
+	grants, err := orm.DatabaseGrantsOn(db, patterns)
+	if err != nil {
+		return err
+	}
+	for _, grant := range grants {
+		if err := revokeDatabaseGrant(db, grantee(grant), grant); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// grantee names the account or role holding a grant.
+func grantee(grant orm.DatabaseGrant) string {
+	user := "'" + mysqlv2alpha1.Escape(grant.User) + "'"
+	switch {
+	case grant.Host != "":
+		return user + "@'" + mysqlv2alpha1.Escape(grant.Host) + "'"
+	case grant.User == "PUBLIC":
+		// MariaDB's PUBLIC has no host, and neither do its roles.
+		return "PUBLIC"
+	default:
+		return user
+	}
+}
+
+// abandonable reports whether a resource being deleted gives up its finalizer
+// without touching the server: its AdminConnection is gone, or it may not use
+// it. adminConnection and err are the results of GetAdminConnection.
+func abandonable(adminConnection *mysqlv2alpha1.AdminConnection, err error) bool {
+	if err != nil {
+		return mysqlv2alpha1.IsNamespaceNotPermitted(err)
+	}
+	return adminConnection == nil
+}
+
+const messageFinalizeFailed = "Unable to finalize; will retry."
+
 // withheldGrant is a spec permission that cannot be granted now, and why.
 type withheldGrant struct {
 	database string

@@ -35,6 +35,14 @@ func execSQL(db *gorm.DB, statement string) {
 	Expect(db.Exec(statement).Error).ToNot(HaveOccurred(), statement)
 }
 
+// serverVersion returns the server's VERSION(), which names MariaDB.
+func serverVersion(db *gorm.DB) string {
+	GinkgoHelper()
+	var version string
+	Expect(db.Raw("SELECT VERSION()").Scan(&version).Error).To(Succeed())
+	return version
+}
+
 // databaseOnServer reports whether the named database exists.
 func databaseOnServer(db *gorm.DB, name string) bool {
 	GinkgoHelper()
