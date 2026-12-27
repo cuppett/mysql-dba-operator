@@ -443,22 +443,30 @@ func (in *AdminConnection) AllowedNamespace(namespace string) bool {
 // DatabaseMine reports whether the database referenced by the Database
 // resource is unowned or owned by this resource.
 func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, database *Database) bool {
+	mine, err := in.CheckDatabaseOwnership(gormDB, database)
+	return err == nil && mine
+}
+
+// CheckDatabaseOwnership is like DatabaseMine but lets the finalizer
+// distinguish a failed query from an absent or foreign database.
+func (in *AdminConnection) CheckDatabaseOwnership(gormDB *gorm.DB, database *Database) (bool, error) {
+	var schema orm.DatabaseSchema
+	tx := gormDB.Limit(1).Find(&schema, "SCHEMA_NAME = ?", database.Spec.Name)
+	if tx.Error != nil {
+		return false, tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		return true, nil
+	}
 
 	var managedDatabase orm.ManagedDatabase
-
-	// If it doesn't exist, go ahead and take it!
-	if orm.DatabaseExists(gormDB, database.Spec.Name) == nil {
-		return true
+	tx = gormDB.Limit(1).Find(&managedDatabase, "uuid = ?", string(database.UID))
+	if tx.Error != nil {
+		return false, tx.Error
 	}
-
-	// If it does exist, let's check the triple after fetching by UID
-	gormDB.Limit(1).Find(&managedDatabase, "uuid = ?", string(database.UID))
-	if managedDatabase.DatabaseName == database.Spec.Name &&
+	return managedDatabase.DatabaseName == database.Spec.Name &&
 		managedDatabase.Name == database.Name &&
-		managedDatabase.Namespace == database.Namespace {
-		return true
-	}
-	return false
+		managedDatabase.Namespace == database.Namespace, nil
 }
 
 // UserMine reports whether the user referenced by the DatabaseUser resource
