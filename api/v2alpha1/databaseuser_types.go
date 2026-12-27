@@ -51,7 +51,10 @@ type DatabaseUserSpec struct {
 	// +kubebuilder:validation:MaxItems=64
 	DatabasePermissions []DatabasePermission `json:"databasePermissions,omitempty"`
 
-	// tlsOptions controls the TLS requirements for this user.
+	// tlsOptions controls the TLS requirements for this user, with or without
+	// authentication. Removing it after TLS was required sets the account back
+	// to none. An account whose requirement was never set through it is left
+	// as it is.
 	// +optional
 	TlsOptions *TlsOptions `json:"tlsOptions,omitempty"`
 }
