@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"github.com/go-logr/logr"
@@ -103,16 +102,17 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	isDatabaseMarkedToBeDeleted := loop.instance.GetDeletionTimestamp() != nil
 	if isDatabaseMarkedToBeDeleted {
 		if controllerutil.ContainsFinalizer(loop.instance, dbFinalizer) {
-			// Run finalization logic for the database. If the
-			// finalization logic fails, don't remove the finalizer so
-			// that we can retry during the next reconciliation.
-			if loop.adminConnection != nil && loop.db != nil && loop.adminConnection.DatabaseMine(loop.db, loop.instance) {
-				if err := r.finalizeDatabase(&loop); err != nil {
-					return ctrl.Result{}, err
-				}
-			} else {
-				r.Log.Info("Unable or not permitted to delete database, finalizing without dropping",
-					"Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Status.Name)
+			// Retry lookup and connection failures. Releasing the finalizer
+			// during an outage would orphan the database and its ownership row.
+			if adminErr != nil && !mysqlv2alpha1.IsNamespaceNotPermitted(adminErr) {
+				return ctrl.Result{}, adminErr
+			}
+
+			if loop.adminConnection == nil || loop.db == nil {
+				r.Log.Info("Unable to obtain admin connection, finalizing without dropping database",
+					"Name", loop.instance.Spec.Name)
+			} else if err := r.finalizeDatabase(&loop); err != nil {
+				return ctrl.Result{}, err
 			}
 
 			// Remove dbFinalizer. Once all finalizers have been
@@ -402,16 +402,24 @@ func (r *DatabaseReconciler) databaseCreate(loop *DatabaseLoopContext) (bool, er
 
 // This is the finalizer which will DROP the database from the server losing all data.
 func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
+	mine, err := loop.adminConnection.CheckDatabaseOwnership(loop.db, loop.instance)
+	if err != nil {
+		return err
+	}
+	if !mine {
+		r.Log.Info("Not permitted to delete database, finalizing without dropping",
+			"Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
+		return nil
+	}
 
 	tx := loop.db.Exec("DROP DATABASE IF EXISTS `" + loop.instance.Spec.Name + "`")
 	if tx.Error != nil {
 		r.Log.Error(tx.Error, "Failed to delete the database")
+		return tx.Error
 	}
 	r.Log.Info("Successfully, deleted database", "Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
 
-	loop.db.Delete(&orm.ManagedDatabase{}, "uuid = ?", fmt.Sprintf("%v", loop.instance.UID))
-
-	return nil
+	return loop.db.Delete(&orm.ManagedDatabase{}, "uuid = ?", string(loop.instance.UID)).Error
 }
 
 // SetupWithManager sets up the controller with the Manager.
