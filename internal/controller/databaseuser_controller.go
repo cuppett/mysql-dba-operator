@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"strings"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -62,6 +63,8 @@ type UserLoopContext struct {
 	db              *gorm.DB
 	// recorded is the account the ledger shows to be the resource's own.
 	recorded string
+	// plugin is the one the server reports for the account, when it exists.
+	plugin string
 	// The outcome of keepGrants in this pass.
 	grantsChanged bool
 	grantsErr     error
@@ -397,6 +400,7 @@ func (r *DatabaseUserReconciler) userExists(loop *UserLoopContext) (bool, error)
 		return false, nil
 	}
 
+	loop.plugin = user.Plugin
 	if loop.instance.Status.Authentication == nil {
 		loop.instance.Status.Authentication = &mysqlv2alpha1.DatabaseUserAuthentication{Plugin: user.Plugin}
 	} else {
@@ -450,11 +454,11 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 		}
 		return false, goerrors.Join(err, dropErr)
 	}
-	recordAuthentication(loop)
+	pluginErr := recordNewAuthentication(loop)
 	noteErr := orm.DeleteUserRows(loop.db, note)
 
 	_, err = r.syncGrants(ctx, loop)
-	return true, goerrors.Join(noteErr, err)
+	return true, goerrors.Join(pluginErr, noteErr, err)
 }
 
 func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopContext) (bool, error) {
@@ -511,7 +515,7 @@ func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopCo
 		return false, err
 	}
 	if userDetails == "" {
-		recordAuthentication(loop)
+		recordAuthentication(loop, loop.plugin)
 		return false, nil
 	}
 
@@ -521,16 +525,30 @@ func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopCo
 	if err != nil {
 		return false, err
 	}
-	recordAuthentication(loop)
+	err = recordNewAuthentication(loop)
 	r.Log.Info("Successfully updated user", "Host", loop.adminConnection.Spec.Host,
 		"Name", loop.instance.Status.Username)
 	loop.instance.Status.Message = "User altered"
-	return true, nil
+	return true, err
+}
+
+// recordNewAuthentication is recordAuthentication just after the account has
+// been created or altered, which may have changed its plugin. The settings are
+// recorded even when the server cannot be asked for the plugin's name.
+func recordNewAuthentication(loop *UserLoopContext) error {
+	user, err := orm.UserExists(loop.db, loop.instance.Status.Username)
+	plugin := ""
+	if user != nil {
+		plugin = user.Plugin
+	}
+	recordAuthentication(loop, plugin)
+	return err
 }
 
 // recordAuthentication notes in the status that the authentication settings of
-// the spec are the ones on the server. Call it only once they are.
-func recordAuthentication(loop *UserLoopContext) {
+// the spec are the ones on the server, naming the plugin as the server does.
+// Call it only once they are.
+func recordAuthentication(loop *UserLoopContext, plugin string) {
 	if loop.instance.Spec.Authentication == nil {
 		return
 	}
@@ -538,6 +556,9 @@ func recordAuthentication(loop *UserLoopContext) {
 		loop.instance.Status.AuthenticationResourceVersion = loop.secret.ResourceVersion
 	}
 	loop.instance.Status.Authentication = loop.instance.Spec.Authentication.DeepCopy()
+	if plugin != "" {
+		loop.instance.Status.Authentication.Plugin = plugin
+	}
 	loop.instance.Status.TlsOptions = loop.instance.Spec.TlsOptions.DeepCopy()
 }
 
@@ -570,26 +591,33 @@ func (r *DatabaseUserReconciler) userDetailString(ctx context.Context, loop *Use
 		}
 
 		authPlugin = loop.instance.Spec.Authentication.Plugin
+		// Plugin names are not case sensitive.
 		if loop.instance.Status.Authentication != nil &&
-			loop.instance.Spec.Authentication.Plugin != loop.instance.Status.Authentication.Plugin &&
+			!strings.EqualFold(loop.instance.Spec.Authentication.Plugin, loop.instance.Status.Authentication.Plugin) &&
 			loop.instance.Spec.Authentication.Plugin != "" {
 			pluginsDiff = true
 		}
 		authPlugin = mysqlv2alpha1.Escape(authPlugin)
 
 		if passwordUpdated || pluginsDiff || createUser {
-			if authPlugin != "" {
+			// The secret always holds a plaintext password in v2alpha1;
+			// provisioning pre-hashed auth strings was a v1alpha1 concern that
+			// relied on deprecated server syntax.
+			switch {
+			case authPlugin != "" && authString != "":
+				mariadb, err := orm.IsMariaDB(loop.db)
+				if err != nil {
+					return "", err
+				}
+				if mariadb {
+					queryFragment += " IDENTIFIED VIA '" + authPlugin + "' USING PASSWORD('" + authString + "')"
+				} else {
+					queryFragment += " IDENTIFIED WITH '" + authPlugin + "' BY '" + authString + "'"
+				}
+			case authPlugin != "":
 				queryFragment += " IDENTIFIED WITH '" + authPlugin + "'"
-				if authString != "" {
-					// The secret always holds a plaintext password in v2alpha1;
-					// provisioning pre-hashed auth strings was a v1alpha1
-					// concern that relied on deprecated server syntax.
-					queryFragment += " BY '" + authString + "'"
-				}
-			} else {
-				if authString != "" {
-					queryFragment += " IDENTIFIED BY '" + authString + "'"
-				}
+			case authString != "":
+				queryFragment += " IDENTIFIED BY '" + authString + "'"
 			}
 		}
 
