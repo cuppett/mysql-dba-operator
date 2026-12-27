@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"github.com/go-logr/logr"
@@ -79,6 +80,10 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	db, err := instance.GetDatabaseConnection(ctx, r.Client, r.Connections)
 	if err != nil {
 		instance.Status.Message = "Failed to connect or ping database"
+		var refused *orm.SessionError
+		if goerrors.As(err, &refused) {
+			instance.Status.Message = refused.Error()
+		}
 		return ctrl.Result{}, err
 	}
 
