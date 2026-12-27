@@ -251,8 +251,9 @@ type DatabaseUserList struct {
 
 // Condition types for DatabaseUser.
 const (
-	// DatabaseUserValid indicates whether the spec validates against the
-	// capabilities of the server in its admin connection.
+	// DatabaseUserValid is False while something the spec refers to cannot be
+	// used: the AdminConnection does not permit this namespace, or there is no
+	// password to apply. It is removed once the cause is gone.
 	DatabaseUserValid = "Valid"
 	// DatabaseUserPermissionsGranted indicates whether every entry in
 	// spec.databasePermissions is granted on the server. An entry that cannot
@@ -265,6 +266,10 @@ const (
 	// DatabaseUserReasonNamespaceNotPermitted the referring namespace is not
 	// permitted to use the admin connection.
 	DatabaseUserReasonNamespaceNotPermitted = "NamespaceNotPermitted"
+	// DatabaseUserReasonPasswordMissing the password Secret lacks the key in
+	// spec.authentication.secretRef, or its value is empty. The account's
+	// password is left as it is, and no account is created.
+	DatabaseUserReasonPasswordMissing = "PasswordMissing"
 	// DatabaseUserReasonPermissionsApplied every permission is granted.
 	DatabaseUserReasonPermissionsApplied = "PermissionsApplied"
 	// DatabaseUserReasonDatabaseNotFound there is no Database resource of
