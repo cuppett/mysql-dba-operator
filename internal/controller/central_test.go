@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -138,6 +139,49 @@ var _ = Describe("Where an AdminConnection is used from", func() {
 		Expect(databaseOnServer(server, "third_found")).To(BeFalse())
 		Expect(userOnServer(server, "third-found")).To(BeFalse())
 	})
+
+	DescribeTable("stops reporting a refusal once the namespace is listed",
+		func(tenant string, reachable bool) {
+			server := serverDB()
+			createNamespace(tenant)
+			admin := createAdminConnection(adminNamespace, tenant, "someone-else")
+			databaseName := strings.ReplaceAll(tenant, "-", "_")
+			username := tenant + "-user"
+			DeferCleanup(forgetOnServer, server, []string{databaseName}, []string{username})
+
+			database := newDatabase(tenant, "awaited", databaseName, refTo(admin))
+			user := createUser(tenant, username, refTo(admin))
+			waitForRefusal(database)
+			waitForRefusal(user)
+
+			// Cleanup needs a server again.
+			port := admin.Spec.Port
+			DeferCleanup(update[*mysqlv2alpha1.AdminConnection], admin,
+				func(admin *mysqlv2alpha1.AdminConnection) { admin.Spec.Port = port })
+			update(admin, func(admin *mysqlv2alpha1.AdminConnection) {
+				admin.Spec.AllowedNamespaces = []string{tenant}
+				if !reachable {
+					admin.Spec.Port = 1
+				}
+			})
+
+			for _, object := range []client.Object{database, user} {
+				Eventually(func(g Gomega) {
+					condition, _ := validCondition(g, object)
+					if condition != nil {
+						g.Expect(condition.Reason).ToNot(Equal(mysqlv2alpha1.DatabaseReasonNamespaceNotPermitted))
+					}
+				}, waitFor, pollEvery).Should(Succeed(), "%T", object)
+			}
+			if reachable {
+				Eventually(func() bool {
+					return databaseOnServer(server, databaseName) && userOnServer(server, username)
+				}, waitFor, pollEvery).Should(BeTrue())
+			}
+		},
+		Entry("with the server there", "central-later", true),
+		Entry("while the server cannot be reached", "central-later-down", false),
+	)
 
 	It("is settled for a third namespace without reading the AdminConnection", func() {
 		var reads []client.ObjectKey

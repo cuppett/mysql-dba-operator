@@ -19,12 +19,30 @@ package controller
 import (
 	"errors"
 	"fmt"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
 
 // errNoAdminNamespace stops a controller from starting without being told the
 // admin namespace, which would leave every AdminConnection usable only from its
 // own namespace.
 var errNoAdminNamespace = errors.New("the admin namespace is not set")
+
+// clearRefusal removes the report that the namespace may not use the
+// AdminConnection once that is no longer so, and reports whether there was one.
+// adminErr is what GetAdminConnection returned in this pass; after any error
+// the report stays.
+func clearRefusal(conditions *[]metav1.Condition, adminErr error) bool {
+	// The Valid condition has the same name and reason on both kinds.
+	found := meta.FindStatusCondition(*conditions, mysqlv2alpha1.DatabaseValid)
+	if adminErr != nil || found == nil || found.Reason != mysqlv2alpha1.DatabaseReasonNamespaceNotPermitted {
+		return false
+	}
+	return meta.RemoveStatusCondition(conditions, mysqlv2alpha1.DatabaseValid)
+}
 
 // refusalMessage says what a namespace may use. It is the same for every
 // refusal, so it tells nothing about what exists elsewhere.
