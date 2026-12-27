@@ -142,7 +142,7 @@ spec:
 Modifications to <code>characterSet</code> or <code>collate</code> trigger changes to the
 database defaults. Updates to <code>name</code> are rejected at admission by a CEL
 immutability rule in the CustomResourceDefinition schema; the name is
-also pattern-constrained (no <code>? % * : | < > .</code>, no backtick).
+also pattern-constrained (no <code>? % * : | < > . \</code>, no backtick).
 
 The character set/collation combination itself is validated by the
 operator against the capabilities reported by the admin connection and
@@ -193,6 +193,29 @@ cluster (not names in the database server). This allows for maintaining
 correct constraints and permission controls via both systems
 (Kubernetes and MySQL). Grant tokens are CEL-validated privilege names
 in upper case; use <code>ALL</code> to grant everything on a database.
+
+Grants apply only to the named database. The operator keeps the
+database-level grants of each user it manages equal to
+<code>databasePermissions</code>: missing privileges are granted and other
+database-level entries are revoked, including ones added by hand. An
+entry is granted only when its <code>Database</code> uses the same
+<code>AdminConnection</code> as the user, its database exists on the server,
+and the database belongs to that <code>Database</code> object. Otherwise the
+<code>PermissionsGranted</code> condition is <code>False</code> with the
+reason, and the grant is made once it can be.
+
+Database-level <code>GRANT</code> treats <code>_</code> and <code>%</code> as
+wildcards, so the operator escapes them (and <code>\</code>), except on MySQL
+servers with <code>partial_revokes=ON</code>, which read names literally. The
+server limits the escaped name to 64 characters. A database whose name length
+plus its number of <code>_</code> characters is more than 64 cannot be granted
+for it alone on a server without <code>partial_revokes</code>, and reports
+<code>DatabaseNameTooLong</code>.
+
+> **Upgrading:** grants written by earlier versions are replaced when each
+> user is first reconciled. Users of a database with a name too long to be
+> escaped (see above) lose their grant on it. Rename such a database, or on
+> MySQL enable <code>partial_revokes</code>, before upgrading.
 
 <code>authentication</code> configures how the user authenticates:
 

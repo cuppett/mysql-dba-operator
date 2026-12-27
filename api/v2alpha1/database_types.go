@@ -28,10 +28,11 @@ type DatabaseSpec struct {
 	AdminConnection AdminConnectionRef `json:"adminConnection,omitzero"`
 
 	// name is the database name inside the server. It is immutable and must
-	// not contain the characters `? % * : | < > .`.
+	// not contain the characters `? % * : | < > . \` or a backtick.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:XValidation:rule="self.matches('^[^?%*:|<>.\\x60]{1,64}$')",message="name must not contain any of: question mark, percent, asterisk, colon, pipe, backtick, angle brackets, or period"
+	// +kubebuilder:validation:XValidation:rule="!self.contains('\\\\')",message="name must not contain a backslash"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="name is immutable"
 	// +required
 	Name string `json:"name,omitempty"`

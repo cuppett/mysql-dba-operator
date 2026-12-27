@@ -82,7 +82,7 @@ spec:
               name:
                 description: |-
                   name is the database name inside the server. It is immutable and must
-                  not contain the characters `? % * : | < > .`.
+                  not contain the characters `? % * : | < > . \` or a backtick.
                 maxLength: 64
                 minLength: 1
                 type: string
@@ -90,6 +90,8 @@ spec:
                 - message: 'name must not contain any of: question mark, percent,
                     asterisk, colon, pipe, backtick, angle brackets, or period'
                   rule: self.matches('^[^?%*:|<>.\x60]{1,64}$')
+                - message: name must not contain a backslash
+                  rule: '!self.contains(''\\'')'
                 - message: name is immutable
                   rule: self == oldSelf
             required:

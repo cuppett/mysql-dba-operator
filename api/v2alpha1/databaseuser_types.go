@@ -254,6 +254,10 @@ const (
 	// DatabaseUserValid indicates whether the spec validates against the
 	// capabilities of the server in its admin connection.
 	DatabaseUserValid = "Valid"
+	// DatabaseUserPermissionsGranted indicates whether every entry in
+	// spec.databasePermissions is granted on the server. An entry that cannot
+	// be granted yet is granted once its Database is ready.
+	DatabaseUserPermissionsGranted = "PermissionsGranted"
 )
 
 // Condition reasons for DatabaseUser.
@@ -261,6 +265,28 @@ const (
 	// DatabaseUserReasonNamespaceNotPermitted the referring namespace is not
 	// permitted to use the admin connection.
 	DatabaseUserReasonNamespaceNotPermitted = "NamespaceNotPermitted"
+	// DatabaseUserReasonPermissionsApplied every permission is granted.
+	DatabaseUserReasonPermissionsApplied = "PermissionsApplied"
+	// DatabaseUserReasonDatabaseNotFound there is no Database resource of
+	// that name in this namespace.
+	DatabaseUserReasonDatabaseNotFound = "DatabaseNotFound"
+	// DatabaseUserReasonDatabaseDeleting the Database resource is being
+	// deleted.
+	DatabaseUserReasonDatabaseDeleting = "DatabaseDeleting"
+	// DatabaseUserReasonAdminConnectionMismatch the Database resource uses a
+	// different AdminConnection than the DatabaseUser.
+	DatabaseUserReasonAdminConnectionMismatch = "AdminConnectionMismatch"
+	// DatabaseUserReasonDatabaseNotCreated the database does not exist on the
+	// server.
+	DatabaseUserReasonDatabaseNotCreated = "DatabaseNotCreated"
+	// DatabaseUserReasonDatabaseNotOwned the database on the server is not
+	// recorded as belonging to the Database resource.
+	DatabaseUserReasonDatabaseNotOwned = "DatabaseNotOwned"
+	// DatabaseUserReasonDatabaseNameTooLong the server cannot express a grant
+	// for only this database, because the escaped name is too long.
+	DatabaseUserReasonDatabaseNameTooLong = "DatabaseNameTooLong"
+	// DatabaseUserReasonGrantFailed the server rejected a GRANT.
+	DatabaseUserReasonGrantFailed = "GrantFailed"
 )
 
 func init() {

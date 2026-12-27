@@ -230,18 +230,9 @@ func IsNamespaceNotPermitted(err error) bool {
 func GetAdminConnection(ctx context.Context, client client.Client, namespace string, adminConnectionRef AdminConnectionRef) (*AdminConnection, error) {
 	adminConnection := &AdminConnection{}
 
-	// Determining namespace (defaulting to the referring object's namespace)
-	adminNamespace := namespace
-	if adminConnectionRef.Namespace != "" {
-		adminNamespace = adminConnectionRef.Namespace
-	}
-	adminConnectionNamespacedName := types.NamespacedName{
-		Namespace: adminNamespace,
-		Name:      adminConnectionRef.Name,
-	}
-
-	// Fetching the admin connection
-	err := client.Get(ctx, adminConnectionNamespacedName, adminConnection)
+	// Fetching the admin connection, by default from the referring object's
+	// namespace.
+	err := client.Get(ctx, adminConnectionRef.Resolve(namespace), adminConnection)
 	if err != nil {
 		adminConnection = nil
 		if apierrors.IsNotFound(err) {
