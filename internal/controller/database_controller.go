@@ -25,13 +25,16 @@ import (
 	"github.com/go-logr/logr"
 	_ "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -50,6 +53,8 @@ type DatabaseReconciler struct {
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
+	// RateLimiter spaces out retries; nil means the controller's default.
+	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
 }
 
 // DatabaseLoopContext Custom variables used for the reconciliation loops
@@ -172,6 +177,9 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
+	// The status as it is stored, to tell whether this pass has news for it.
+	stored := loop.instance.Status.DeepCopy()
+
 	// Validate the requested character set/collation combination against the
 	// capabilities reported for the server in the AdminConnection status.
 	// (Previously enforced by an admission webhook; reported as a status
@@ -207,8 +215,6 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 
 		loop.instance.Status.Name = loop.instance.Spec.Name
-		synced := metav1.Now()
-		loop.instance.Status.SyncTime = &synced
 
 		var serverErr error
 		if !exists {
@@ -235,9 +241,16 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			loop.instance.Status.Message = "No permission to this database."
 		}
 
-		statusErr := r.Status().Update(ctx, loop.instance)
-		if statusErr != nil {
-			r.Log.Error(statusErr, "Failure recording status.")
+		// Written only when there is news. A write reconciles the Database
+		// again, so a timestamp alone would keep it going for as long as each
+		// pass takes over a second.
+		var statusErr error
+		if !equality.Semantic.DeepEqual(stored, &loop.instance.Status) {
+			synced := metav1.Now()
+			loop.instance.Status.SyncTime = &synced
+			if statusErr = r.Status().Update(ctx, loop.instance); statusErr != nil {
+				r.Log.Error(statusErr, "Failure recording status.")
+			}
 		}
 		return ctrl.Result{}, goerrors.Join(serverErr, statusErr)
 	}
@@ -530,6 +543,7 @@ func (r *DatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				return r.findObjectsForAdminConnection(ctx, a.(*mysqlv2alpha1.AdminConnection))
 			},
 		)).
+		WithOptions(controller.Options{RateLimiter: r.RateLimiter}).
 		Complete(r)
 }
 

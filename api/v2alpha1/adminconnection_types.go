@@ -125,7 +125,9 @@ type AdminConnectionStatus struct {
 	// +kubebuilder:validation:MaxItems=8
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// syncTime identifies when the server was last contacted successfully.
+	// syncTime identifies when this status was last written. It is written only
+	// when something else in it changes, so it does not show when the server was
+	// last contacted.
 	// +optional
 	SyncTime *metav1.Time `json:"syncTime,omitempty"`
 

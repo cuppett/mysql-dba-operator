@@ -297,8 +297,10 @@ spec:
                 minLength: 1
                 type: string
               syncTime:
-                description: syncTime identifies when the server was last contacted
-                  successfully.
+                description: |-
+                  syncTime identifies when this status was last written. It is written only
+                  when something else in it changes, so it does not show when the server was
+                  last contacted.
                 format: date-time
                 type: string
             type: object
