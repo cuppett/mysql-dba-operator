@@ -270,6 +270,11 @@ const (
 	// spec.authentication.secretRef, or its value is empty. The account's
 	// password is left as it is, and no account is created.
 	DatabaseUserReasonPasswordMissing = "PasswordMissing"
+	// DatabaseUserReasonSecretNotFound the Secret the password was applied
+	// from is gone, and spec.authentication.generate does not ask for another.
+	// The account's password is left as it is, and no account is created,
+	// until the Secret returns.
+	DatabaseUserReasonSecretNotFound = "SecretNotFound"
 	// DatabaseUserReasonPermissionsApplied every permission is granted.
 	DatabaseUserReasonPermissionsApplied = "PermissionsApplied"
 	// DatabaseUserReasonDatabaseNotFound there is no Database resource of
