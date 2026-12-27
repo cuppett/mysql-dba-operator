@@ -18,7 +18,10 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
+	"time"
+
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"github.com/go-logr/logr"
@@ -221,13 +224,11 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			loop.instance.Status.Message = "No permission to this database."
 		}
 
-		err = r.Status().Update(ctx, loop.instance)
-		if err != nil {
-			r.Log.Error(err, "Failure recording status.")
+		statusErr := r.Status().Update(ctx, loop.instance)
+		if statusErr != nil {
+			r.Log.Error(statusErr, "Failure recording status.")
 		}
-		if serverErr != nil {
-			return ctrl.Result{}, serverErr
-		}
+		return ctrl.Result{}, goerrors.Join(serverErr, statusErr)
 	}
 
 	return ctrl.Result{}, err
@@ -413,14 +414,17 @@ func (r *DatabaseReconciler) databaseCreate(loop *DatabaseLoopContext) (bool, er
 		Namespace:    loop.instance.Namespace,
 		Name:         loop.instance.Name,
 		DatabaseName: loop.instance.Spec.Name,
+		// See userCreate: zero timestamps break Save() on MySQL 9.x.
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
 	}
 
-	tx = tx.Create(&managedDatabase)
-	if tx.Error != nil {
-		r.Log.Error(tx.Error, "Failed to insert managed record.", "Host", loop.adminConnection.Spec.Host, "Name",
+	// Save, not Create: the record is still there when a database dropped
+	// outside the operator is created again.
+	if err := loop.db.Save(&managedDatabase).Error; err != nil {
+		r.Log.Error(err, "Failed to insert managed record.", "Host", loop.adminConnection.Spec.Host, "Name",
 			loop.instance.Spec.Name)
 	}
-	tx.Commit()
 
 	exists, err := r.databaseExists(loop)
 	return exists, err

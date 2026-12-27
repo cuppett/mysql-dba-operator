@@ -47,6 +47,41 @@ type AdminConnectionRef struct {
 	Name string `json:"name,omitempty"`
 }
 
+// Resolve returns the name of the referenced AdminConnection as seen from a
+// resource in the given namespace.
+func (in AdminConnectionRef) Resolve(namespace string) types.NamespacedName {
+	if in.Namespace != "" {
+		namespace = in.Namespace
+	}
+	return types.NamespacedName{Namespace: namespace, Name: in.Name}
+}
+
+// MaxGrantPatternLength is the longest database pattern, in characters, that
+// the server accepts in a database-level GRANT.
+const MaxGrantPatternLength = 64
+
+var grantPatternEscaper = strings.NewReplacer(`\`, `\\`, `_`, `\_`, `%`, `\%`)
+
+// DatabaseGrantPattern returns the pattern that names exactly the given
+// database in a database-level GRANT or REVOKE. The server reads `_` and `%`
+// there as wildcards and `\` as the escape character, so all three are escaped.
+// With partial_revokes enabled MySQL reads the name literally, and it must be
+// left as it is.
+//
+// The result is not quoted. It is not for CREATE, ALTER or DROP DATABASE, which
+// take a plain identifier.
+func DatabaseGrantPattern(name string, partialRevokes bool) string {
+	if partialRevokes {
+		return name
+	}
+	return grantPatternEscaper.Replace(name)
+}
+
+// QuoteIdentifier quotes a name for use as an SQL identifier.
+func QuoteIdentifier(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "``") + "`"
+}
+
 // SecretKeySource locates a value inside a Secret.
 type SecretKeySource struct {
 	// secretKeyRef is the secret reference to use for looking up the value.

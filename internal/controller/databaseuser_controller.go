@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"time"
 
@@ -32,7 +33,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"strings"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -220,44 +220,65 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				loop.instance.Name, "Namespace", loop.instance.Namespace)
 		}
 	} else if loop.instance.Status.Username != "" {
-		exists, err := r.userExists(&loop)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		mine := false
-		if exists {
-			mine, err = loop.adminConnection.UserMine(loop.db, loop.instance)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-
-		if !exists {
-			err = r.userCreate(ctx, &loop)
-			now := metav1.Now()
-			loop.instance.Status.CreationTime = &now
-			loop.instance.Status.Message = "Created user"
-		} else if mine {
-			var updated bool
-			updated, err = r.userUpdate(ctx, &loop)
-			if updated {
-				synced := metav1.Now()
-				loop.instance.Status.SyncTime = &synced
-			}
-		} else {
-			loop.instance.Status.Message = "Ownership failed. Unable to update user."
-		}
-
-		if err != nil {
-			r.Log.Error(err, "Failure to reconcile user.")
-		} else {
-			err = r.Status().Update(ctx, loop.instance)
-		}
+		err = r.reconcileUser(ctx, &loop)
 	} else if loop.instance.Status.Username == "" {
 		loop.instance.Status.Message = "Invalid username specified."
 		err = r.Status().Update(ctx, loop.instance)
 	}
 	return ctrl.Result{}, err
+}
+
+// reconcileUser creates or updates the user on the server and records the
+// outcome in the status.
+func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLoopContext) error {
+
+	exists, err := r.userExists(loop)
+	if err != nil {
+		return err
+	}
+	mine := false
+	if exists {
+		mine, err = loop.adminConnection.UserMine(loop.db, loop.instance)
+		if err != nil {
+			return err
+		}
+	}
+
+	if !exists {
+		var created bool
+		created, err = r.userCreate(ctx, loop)
+		if !created {
+			return err
+		}
+		now := metav1.Now()
+		loop.instance.Status.CreationTime = &now
+		loop.instance.Status.Message = "Created user"
+	} else if mine {
+		var updated bool
+		updated, err = r.userUpdate(ctx, loop)
+		if updated && err == nil {
+			synced := metav1.Now()
+			loop.instance.Status.SyncTime = &synced
+		}
+	} else {
+		loop.instance.Status.Message = "Ownership failed. Unable to update user."
+
+		// A refused rename leaves the current account in place, and keeping its
+		// grants right is still this resource's job.
+		owned, ownedErr := loop.adminConnection.UserRecorded(loop.db, loop.instance, loop.instance.Status.Username)
+		if ownedErr != nil {
+			return ownedErr
+		}
+		if owned {
+			_, err = r.syncGrants(ctx, loop)
+		}
+	}
+
+	if err != nil {
+		r.Log.Error(err, "Failure to reconcile user.")
+	}
+	// Recorded after a failure too, so the reason is visible.
+	return goerrors.Join(err, r.Status().Update(ctx, loop.instance))
 }
 
 // createSecret creates the secret referenced by the user's authentication
@@ -337,14 +358,16 @@ func (r *DatabaseUserReconciler) userExists(loop *UserLoopContext) (bool, error)
 	return true, nil
 }
 
-func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopContext) error {
+// userCreate creates the user and applies its grants. The returned flag reports
+// whether the user was created, even when a later step failed.
+func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopContext) (bool, error) {
 
 	createQuery := "CREATE USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'"
 	params := make([]interface{}, 0)
 
 	userDetails, err := r.userDetailString(ctx, loop, true)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if userDetails != "" {
 		createQuery += userDetails
@@ -352,13 +375,11 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 
 	err = r.runStmt(loop, createQuery, params...)
 	if err != nil {
-		return err
+		return false, err
 	}
+	recordAuthentication(loop)
 	r.Log.Info("Successfully created user", "Host", loop.adminConnection.Spec.Host,
 		"Name", loop.instance.Status.Username)
-
-	loop.instance.Status.Grants = make([]string, 0)
-	_, err = r.grant(ctx, loop)
 
 	managedUser := orm.ManagedUser{
 		Uuid:      string(loop.instance.UID),
@@ -378,10 +399,12 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 	if tx.Error != nil {
 		r.Log.Error(tx.Error, "Failed to insert managed user record.", "Host", loop.adminConnection.Spec.Host, "Name",
 			loop.instance.Spec.Username)
+		return true, tx.Error
 	}
 	tx.Commit()
 
-	return err
+	_, err = r.syncGrants(ctx, loop)
+	return true, err
 }
 
 func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopContext) (bool, error) {
@@ -419,39 +442,49 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 		return true, nil
 	}
 
-	// Determining if we need to update the user wrt their authentication
+	// Authentication first. Grants are kept right whether or not it succeeds.
+	altered, alterErr := r.userAlter(ctx, loop)
+	granted, grantErr := r.syncGrants(ctx, loop)
+	return altered || granted, goerrors.Join(alterErr, grantErr)
+}
+
+// userAlter applies authentication and TLS changes, and reports whether there
+// were any.
+func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopContext) (bool, error) {
+
 	userDetails, err := r.userDetailString(ctx, loop, false)
 	if err != nil {
 		return false, err
 	}
-	if userDetails != "" {
-		alterQuery := "ALTER USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'" + userDetails
-		params := make([]interface{}, 0)
-		err = r.runStmt(loop, alterQuery, params...)
-		if err != nil {
-			return false, err
-		}
-		r.Log.Info("Successfully updated user", "Host", loop.adminConnection.Spec.Host,
-			"Name", loop.instance.Status.Username)
-		loop.instance.Status.Message = "User altered"
-		return true, nil
+	if userDetails == "" {
+		recordAuthentication(loop)
+		return false, nil
 	}
 
-	// Determining if we have a permissions thing and need to do something there.
-	permsDiff, err := r.grantStatusUpdate(loop, false)
-	// Always has GRANT USAGE as the first one. Only when we have something more complicated than
-	if err == nil && (permsDiff || !loop.instance.PermissionListEqual()) {
-		permsDiff = true
-		r.Log.Info("Permissions difference.", "Host", loop.adminConnection.Spec.Host,
-			"Name", loop.instance.Status.Username)
-		if len(loop.instance.Status.Grants) > 0 {
-			_, err = r.revoke(loop)
-		}
-		if err == nil {
-			_, err = r.grant(ctx, loop)
-		}
+	alterQuery := "ALTER USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'" + userDetails
+	params := make([]interface{}, 0)
+	err = r.runStmt(loop, alterQuery, params...)
+	if err != nil {
+		return false, err
 	}
-	return permsDiff, err
+	recordAuthentication(loop)
+	r.Log.Info("Successfully updated user", "Host", loop.adminConnection.Spec.Host,
+		"Name", loop.instance.Status.Username)
+	loop.instance.Status.Message = "User altered"
+	return true, nil
+}
+
+// recordAuthentication notes in the status that the authentication settings of
+// the spec are the ones on the server. Call it only once they are.
+func recordAuthentication(loop *UserLoopContext) {
+	if loop.instance.Spec.Authentication == nil {
+		return
+	}
+	if loop.secret != nil {
+		loop.instance.Status.AuthenticationResourceVersion = loop.secret.ResourceVersion
+	}
+	loop.instance.Status.Authentication = loop.instance.Spec.Authentication.DeepCopy()
+	loop.instance.Status.TlsOptions = loop.instance.Spec.TlsOptions.DeepCopy()
 }
 
 func (r *DatabaseUserReconciler) userDetailString(ctx context.Context, loop *UserLoopContext, createUser bool) (string, error) {
@@ -514,136 +547,9 @@ func (r *DatabaseUserReconciler) userDetailString(ctx context.Context, loop *Use
 				queryFragment += " REQUIRE NONE"
 			}
 		}
-
-		// If this update pass is successful, our authentication details will match.
-		if loop.secret != nil {
-			loop.instance.Status.AuthenticationResourceVersion = loop.secret.ResourceVersion
-		}
-		if loop.instance.Spec.Authentication != nil {
-			authCopy := *loop.instance.Spec.Authentication
-			loop.instance.Status.Authentication = &authCopy
-		}
-		if loop.instance.Spec.TlsOptions != nil {
-			tlsCopy := *loop.instance.Spec.TlsOptions
-			loop.instance.Status.TlsOptions = &tlsCopy
-		} else {
-			loop.instance.Status.TlsOptions = nil
-		}
 	}
 
 	return queryFragment, nil
-}
-
-func (r *DatabaseUserReconciler) revoke(loop *UserLoopContext) (bool, error) {
-
-	var err error
-	revokeQuery := "REVOKE ALL PRIVILEGES, GRANT OPTION FROM '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'"
-
-	err = r.runStmt(loop, revokeQuery)
-	if err != nil {
-		r.Log.Error(err, "Failed to revoke user permissions", "Host",
-			loop.adminConnection.Spec.Host, "Name", loop.instance.Status.Username, "Query",
-			revokeQuery)
-		return false, err
-	}
-	loop.instance.Status.DatabasePermissions = make([]mysqlv2alpha1.DatabasePermission, 0)
-	return r.grantStatusUpdate(loop, true)
-}
-
-func (r *DatabaseUserReconciler) grant(ctx context.Context, loop *UserLoopContext) (bool, error) {
-
-	var err error
-	var grantQuery string
-	var databaseName types.NamespacedName
-
-	databaseName.Namespace = loop.instance.Namespace
-	database := &mysqlv2alpha1.Database{}
-
-	for _, permission := range loop.instance.Spec.DatabasePermissions {
-		databaseName.Name = permission.Name
-		err = r.Client.Get(ctx, databaseName, database)
-		if err != nil {
-			r.Log.Error(err, "Failure fetching database object.", "Database", databaseName)
-			return false, err
-		}
-
-		// Only grant permissions to databases in the same namespace and also under management of the operator.
-		mine, err := loop.adminConnection.DatabaseMine(loop.db, database)
-		if err != nil {
-			return false, err
-		}
-		if mine && database.Status.Name != "" {
-			grantQuery = "GRANT "
-			if len(permission.Grants) == 0 {
-				grantQuery += "ALL"
-			} else {
-				for i, individualPermission := range permission.Grants {
-					if i > 0 {
-						grantQuery += ", "
-					}
-					grantQuery += strings.ToUpper(individualPermission)
-				}
-			}
-			grantQuery += " ON `" + database.Status.Name + "`.* TO '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'"
-			err = r.runStmt(loop, grantQuery)
-			if err != nil {
-				r.Log.Error(err, "Failed to grant user permissions", "Host",
-					loop.adminConnection.Spec.Host, "Name", loop.instance.Status.Username, "Query",
-					grantQuery)
-			}
-		}
-	}
-
-	loop.instance.Status.DatabasePermissions = loop.instance.Spec.DatabasePermissions
-	return r.grantStatusUpdate(loop, false)
-}
-
-/**
- * Checking whether we need to reflect a newer set of grants back to the model
- * Compares the two sets of grants (status + database). The lists should be relatively small,
- * so we'll bruteforce it.
- * @return bool If the grants have been changed.
- * @return error In the event of a failure.
- */
-func (r *DatabaseUserReconciler) grantStatusUpdate(loop *UserLoopContext, empty bool) (bool, error) {
-
-	var grant string
-	var update bool
-	var results []map[string]interface{}
-
-	showQuery := "SHOW GRANTS FOR '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'"
-
-	if empty {
-		// Empty out the list. We're loading it fresh.
-		loop.instance.Status.Grants = make([]string, 0)
-	}
-
-	tx := loop.db.Raw(showQuery).Scan(&results)
-	if tx.Error != nil {
-		r.Log.Error(tx.Error, "Failed to get user grants", "Host",
-			loop.adminConnection.Spec.Host, "Name", loop.instance.Status.Username, "Query",
-			showQuery)
-		return false, tx.Error
-	}
-
-	for i, row := range results {
-		// Drop the first one in the results.
-		// It's a useless GRANT USAGE statement.
-		// On MariaDB it includes the user's password hash.
-		if i > 0 {
-			for key := range row {
-				grant = fmt.Sprintf("%v", row[key])
-				if !contains(loop.instance.Status.Grants, grant) {
-					r.Log.Info("Existing grants do not contain this one.", "Grant", grant, "Host",
-						loop.adminConnection.Spec.Host, "Name", loop.instance.Status.Username)
-					update = true
-					loop.instance.Status.Grants = append(loop.instance.Status.Grants, grant)
-				}
-			}
-		}
-	}
-
-	return update, nil
 }
 
 func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, args ...interface{}) error {
@@ -739,14 +645,4 @@ func (r *DatabaseUserReconciler) findObjectsForAdminConnection(ctx context.Conte
 	}
 
 	return requests
-}
-
-// Contains tells whether a contains x.
-func contains(a []string, x string) bool {
-	for _, n := range a {
-		if x == n {
-			return true
-		}
-	}
-	return false
 }
