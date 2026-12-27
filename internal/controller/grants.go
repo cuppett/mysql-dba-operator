@@ -218,7 +218,7 @@ func revokeDatabaseGrant(db *gorm.DB, grantee string, grant orm.DatabaseGrant) e
 		err = ignoreNoSuchGrant(db.Exec("REVOKE GRANT OPTION" + target).Error)
 	}
 	if err != nil {
-		return fmt.Errorf("revoking%s: %w", target, err)
+		return fmt.Errorf("revoking the grant on %q: %w", grant.Db, err)
 	}
 	return nil
 }
@@ -499,25 +499,32 @@ func (r *DatabaseUserReconciler) showGrants(loop *UserLoopContext) ([]string, er
 	tx := loop.db.Raw(showQuery).Scan(&results)
 	if tx.Error != nil {
 		r.Log.Error(tx.Error, "Failed to get user grants", "Host",
-			loop.adminConnection.Spec.Host, "Name", loop.instance.Status.Username, "Query",
-			showQuery)
+			loop.adminConnection.Spec.Host, "DatabaseUser", client.ObjectKeyFromObject(loop.instance),
+			"Name", loop.instance.Status.Username)
 		return nil, tx.Error
 	}
 
 	var statements []string
 	for i, row := range results {
 		// Drop the first one in the results.
-		// It's a useless GRANT USAGE statement.
-		// On MariaDB it includes the user's password hash.
+		// It's usually a useless GRANT USAGE statement.
 		if i == 0 {
 			continue
 		}
 		for _, value := range row {
-			statements = append(statements, fmt.Sprintf("%v", value))
+			statements = append(statements, withoutAuthentication(fmt.Sprintf("%v", value)))
 		}
 	}
 
 	return boundStatements(statements), nil
+}
+
+// withoutAuthentication cuts a line of SHOW GRANTS before the account's
+// authentication. MariaDB prints the password hash there, on a line that is not
+// always the first one.
+func withoutAuthentication(statement string) string {
+	statement, _, _ = strings.Cut(statement, " IDENTIFIED ")
+	return statement
 }
 
 func boundStatements(statements []string) []string {

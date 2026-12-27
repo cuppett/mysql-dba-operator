@@ -260,6 +260,13 @@ DatabaseUser (or Database) in a namespace not permitted by its
 AdminConnection reports <code>Valid=False</code> with reason
 <code>NamespaceNotPermitted</code>.
 
+The operator does not log the statements it runs. A failure is logged with
+the operation (<code>create user</code>, <code>rename user</code> and so on), the
+resource, the host and the server's error number. The server's error message
+can quote a statement, so it is left out for any operation that may carry
+credentials, such as <code>create user</code> and <code>alter user</code>; look the
+number up in the server's error reference, or in the server's own log.
+
 ### Deletion
 
 Deleting a Database drops its database; deleting a DatabaseUser drops the
