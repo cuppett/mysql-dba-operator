@@ -112,8 +112,16 @@ var _ = Describe("Settled resources", func() {
 		namespace := settled.user.Namespace
 		letTheManagerSee()
 
+		// Both kinds over the same period.
+		var users int
+		counted := make(chan struct{})
+		go func() {
+			defer GinkgoRecover()
+			defer close(counted)
+			users = writesDuring(&mysqlv2alpha1.DatabaseUserList{}, namespace, watched)
+		}()
 		databases := writesDuring(&mysqlv2alpha1.DatabaseList{}, namespace, watched)
-		users := writesDuring(&mysqlv2alpha1.DatabaseUserList{}, namespace, watched)
+		<-counted
 		AddReportEntry("writes", fmt.Sprintf("Database written %d times, DatabaseUser %d times in %s each",
 			databases, users, watched))
 		Expect(databases).To(BeZero())
