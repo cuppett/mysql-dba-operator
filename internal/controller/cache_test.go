@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -86,6 +88,48 @@ var _ = Describe("Secrets and the manager's cache", func() {
 		err := manager.GetCache().Get(ctx, client.ObjectKeyFromObject(secret), &v1.Secret{})
 		var notCached *cache.ErrResourceNotCached
 		Expect(errors.As(err, &notCached)).To(BeTrue(), "whole Secrets are cached: %v", err)
+	})
+
+	It("covers only the watched namespaces and the admin namespace", func() {
+		const admin = "scoped-admin"
+		const watched = "scoped-watched"
+		const unwatched = "scoped-unwatched"
+		cluster := onSeparateCluster()
+		server := serverDB()
+		for _, namespace := range []string{admin, watched, unwatched} {
+			createNamespace(namespace)
+		}
+		manager := cluster.start(managerSetup{adminNamespace: admin, watchNamespaces: []string{watched}})
+		central := createAdminConnection(admin, "central", watched, unwatched)
+		DeferCleanup(forgetOnServer, server, []string{}, []string{"scoped-user"})
+
+		createDatabase(watched, "served", "scoped_served", refTo(central))
+		createDatabase(admin, "central", "scoped_central", refTo(central))
+		generatedUser(watched, "scoped-user", refTo(central))
+		ignored := newDatabase(unwatched, "ignored", "scoped_ignored", refTo(central))
+		Consistently(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ignored), ignored)).To(Succeed())
+			g.Expect(ignored.Finalizers).To(BeEmpty())
+			g.Expect(ignored.Status.Message).To(BeEmpty())
+		}, 3*time.Second, pollEvery).Should(Succeed())
+		Expect(databaseOnServer(server, "scoped_ignored")).To(BeFalse())
+
+		namespaced := 0
+		for _, request := range manager.requests.all() {
+			if request.method != "GET" || !strings.Contains(request.path, "/") {
+				continue
+			}
+			if strings.HasPrefix(request.path, "/api/v1/") ||
+				strings.HasPrefix(request.path, "/apis/mysql.apps.cuppett.dev/v2alpha1/") {
+				Expect(request.path).To(Or(
+					ContainSubstring("/namespaces/"+admin+"/"),
+					ContainSubstring("/namespaces/"+watched+"/"),
+					// Discovery, which lists no objects.
+					Equal("/apis/mysql.apps.cuppett.dev/v2alpha1"), Equal("/api/v1")), request.path)
+				namespaced++
+			}
+		}
+		Expect(namespaced).To(BeNumerically(">", 0))
 	})
 
 	It("keeps nothing of a Secret that could hold its contents", func() {

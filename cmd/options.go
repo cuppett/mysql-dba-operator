@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -32,6 +33,28 @@ const (
 	// serviceAccountNamespaceFile is where a pod finds its own namespace.
 	serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 )
+
+// parseWatchNamespaces reads the comma separated --watch-namespaces. No names,
+// which is all namespaces, comes only from an empty value: an empty entry, as a
+// trailing comma leaves, is an error rather than a wider scope.
+func parseWatchNamespaces(value string) ([]string, error) {
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+
+	var namespaces []string
+	for _, namespace := range strings.Split(value, ",") {
+		namespace = strings.TrimSpace(namespace)
+		if problems := validation.IsDNS1123Label(namespace); len(problems) > 0 {
+			return nil, fmt.Errorf("--watch-namespaces gives %q, which is not a namespace name: %s",
+				namespace, strings.Join(problems, "; "))
+		}
+		if !slices.Contains(namespaces, namespace) {
+			namespaces = append(namespaces, namespace)
+		}
+	}
+	return namespaces, nil
+}
 
 // resolveAdminNamespace returns the central namespace for AdminConnections: the
 // flag, else the operator's own namespace from the environment, else from its

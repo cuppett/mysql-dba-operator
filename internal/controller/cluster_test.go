@@ -124,6 +124,8 @@ type managerSetup struct {
 	// config is who the manager runs as; the administrator when nil.
 	config         *rest.Config
 	adminNamespace string
+	// watchNamespaces is --watch-namespaces; all of them when empty.
+	watchNamespaces []string
 	// client, when set, wraps the client the reconcilers are given.
 	client func(client.Client) client.Client
 	// rateLimiter, when set, replaces the controllers' retry backoff.
@@ -191,7 +193,7 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 	mgr, err := ctrl.NewManager(as, ctrl.Options{
 		Scheme:     scheme.Scheme,
 		Client:     ClientOptions(),
-		Cache:      CacheOptions(),
+		Cache:      CacheOptions(setup.adminNamespace, setup.watchNamespaces),
 		Metrics:    metricsServer.Options{BindAddress: "0"},
 		Controller: config.Controller{SkipNameValidation: &skip},
 	})
