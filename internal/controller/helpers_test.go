@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
+	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -142,6 +143,31 @@ func isolatedUser(username string, permissions ...mysqlv2alpha1.DatabasePermissi
 		},
 		Status: mysqlv2alpha1.DatabaseUserStatus{Username: username},
 	}
+}
+
+// isolatedUserWithPassword is an isolatedUser whose password comes from a
+// Secret it already controls.
+func isolatedUserWithPassword(username string, password string,
+	permissions ...mysqlv2alpha1.DatabasePermission) (*mysqlv2alpha1.DatabaseUser, *v1.Secret) {
+
+	user := isolatedUser(username, permissions...)
+	user.Spec.Authentication = &mysqlv2alpha1.DatabaseUserAuthentication{
+		SecretRef: &v1.SecretKeySelector{
+			LocalObjectReference: v1.LocalObjectReference{Name: username}, Key: "password",
+		},
+	}
+	controller := true
+	secret := &v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: username, Namespace: isolatedNamespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "DatabaseUser",
+				Name: user.Name, UID: user.UID, Controller: &controller,
+			}},
+		},
+		Data: map[string][]byte{"password": []byte(password)},
+	}
+	return user, secret
 }
 
 // forgetOnServer removes everything a spec may have left behind for the given
