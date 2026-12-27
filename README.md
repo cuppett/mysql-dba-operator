@@ -70,6 +70,13 @@ offered charsets/collations, the detected <code>serverFlavor</code>
 (MySQL or MariaDB) and <code>serverVersion</code>, and a
 <code>controlDatabase</code> used for bookkeeping.
 
+The operator's own sessions use <code>utf8mb4</code> and keep the server's
+<code>sql_mode</code> except <code>NO_BACKSLASH_ESCAPES</code>, which they turn off,
+so that passwords reach the server exactly as given. If a session does not
+keep these settings, for instance behind a proxy that drops them, the
+connection is refused: nothing is run on it, and
+<code>status.message</code> says why.
+
 <code>allowedNamespaces</code> enables usage of the admin connection for
 provisioning only where desired. By default, only the namespace
 containing the <code>AdminConnection</code> is permitted (and does not need to

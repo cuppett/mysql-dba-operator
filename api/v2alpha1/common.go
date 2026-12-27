@@ -194,7 +194,8 @@ func shuffleString(s string) string {
 }
 
 // Escape provides MySQL string escaping for statements that cannot be
-// prepared with parameters (usernames/passwords).
+// prepared with parameters (usernames/passwords). It is for connections from
+// orm.OpenDB, whose sessions read backslash escapes in utf8mb4.
 // See: https://stackoverflow.com/questions/31647406/mysql-real-escape-string-equivalent-for-golang
 func Escape(sql string) string {
 	dest := make([]byte, 0, 2*len(sql))

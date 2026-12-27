@@ -359,7 +359,7 @@ func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client cli
 
 func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig mysql.Config) (*gorm.DB, error) {
 
-	db, err := sql.Open("mysql", dbConfig.FormatDSN())
+	db, err := orm.OpenDB(dbConfig)
 	if err != nil {
 		return nil, err
 	}
