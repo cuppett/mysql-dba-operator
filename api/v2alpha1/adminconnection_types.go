@@ -313,9 +313,33 @@ func ping(ctx context.Context, db *sql.DB) error {
 	return db.PingContext(ctx)
 }
 
+// ConnectionFailureHold is how long a failed attempt to connect is remembered.
+// Each attempt can take twice connectTimeout with connectionCacheMu held, and
+// every resource using the server asks, so a server that does not answer would
+// otherwise hold up those on every other one.
+const ConnectionFailureHold = 30 * time.Second
+
 // GetDatabaseConnection handles setting up the database connection so the
-// caller is ready to talk to the server.
+// caller is ready to talk to the server. After a failed attempt the same error
+// is returned at once for ConnectionFailureHold, unless the endpoint or the
+// credentials have changed.
 func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client client.Client, cache map[types.UID]*orm.ConnectionDefinition) (*gorm.DB, error) {
+	return in.GetDatabaseConnectionHolding(ctx, client, cache, 0)
+}
+
+// GetDatabaseConnectionHolding is GetDatabaseConnection remembering a failure
+// for hold, or for ConnectionFailureHold when hold is zero.
+func (in *AdminConnection) GetDatabaseConnectionHolding(ctx context.Context, client client.Client,
+	cache map[types.UID]*orm.ConnectionDefinition, hold time.Duration) (*gorm.DB, error) {
+
+	if hold == 0 {
+		hold = ConnectionFailureHold
+	}
+	// Deferred first, so it runs after the lock is released: closing a pool
+	// waits for the statements in progress on it.
+	var replaced []*gorm.DB
+	defer func() { closeConnections(replaced) }()
+
 	connectionCacheMu.Lock()
 	defer connectionCacheMu.Unlock()
 
@@ -327,6 +351,13 @@ func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client cli
 	}
 
 	conn, ok := cache[in.UID]
+	if ok && conn.Failure != nil {
+		if reflect.DeepEqual(conn.Config, dbConfig) && time.Since(conn.FailedAt) < hold {
+			return nil, conn.Failure
+		}
+		delete(cache, in.UID)
+		ok = false
+	}
 
 	var rawDatabase *sql.DB
 	newConnection := true
@@ -356,19 +387,57 @@ func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client cli
 
 	if newConnection {
 		delete(cache, in.UID)
+		name := types.NamespacedName{Namespace: in.Namespace, Name: in.Name}.String()
+		// One entry for a name: any other is of an object since deleted.
+		replaced = dropLocked(cache, name)
+
 		gormDB, err := in.createFreshConnection(ctx, dbConfig)
 		if err != nil {
+			// A pass that was stopped says nothing about the server.
+			if ctx.Err() == nil {
+				cache[in.UID] = &orm.ConnectionDefinition{
+					Config: dbConfig, AdminConnection: name, Failure: err, FailedAt: time.Now(),
+				}
+			}
 			return nil, err
 		}
-		newEntry := &orm.ConnectionDefinition{
-			DB:     gormDB,
-			Config: dbConfig,
-		}
-		cache[in.UID] = newEntry
+		cache[in.UID] = &orm.ConnectionDefinition{DB: gormDB, Config: dbConfig, AdminConnection: name}
 
 		return gormDB, nil
 	} else {
 		return conn.DB, nil
+	}
+}
+
+// DropDatabaseConnections closes and forgets what is kept for the
+// AdminConnection of the name. Call it once there is no such object.
+func DropDatabaseConnections(cache map[types.UID]*orm.ConnectionDefinition, name types.NamespacedName) {
+	connectionCacheMu.Lock()
+	dropped := dropLocked(cache, name.String())
+	connectionCacheMu.Unlock()
+	closeConnections(dropped)
+}
+
+// dropLocked removes the entries of the name, and returns what they had open.
+func dropLocked(cache map[types.UID]*orm.ConnectionDefinition, name string) []*gorm.DB {
+	var open []*gorm.DB
+	for uid, entry := range cache {
+		if entry.AdminConnection != name {
+			continue
+		}
+		if entry.DB != nil {
+			open = append(open, entry.DB)
+		}
+		delete(cache, uid)
+	}
+	return open
+}
+
+func closeConnections(connections []*gorm.DB) {
+	for _, connection := range connections {
+		if pool, err := connection.DB(); err == nil {
+			_ = pool.Close()
+		}
 	}
 }
 

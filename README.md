@@ -353,7 +353,10 @@ plugin changed by hand is put back only if
 
 A server that stops answering is reported in the status of its
 <code>AdminConnection</code> at the next check. A pass that fails is retried
-after increasing delays, never more than 10 minutes apart.
+after increasing delays, never more than 10 minutes apart. A connection that
+fails is not attempted again for 30 seconds, unless the
+<code>AdminConnection</code>'s endpoint or credentials change, so that a
+server which does not answer does not hold up the others.
 
 ## Namespaces
 

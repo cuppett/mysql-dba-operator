@@ -135,6 +135,9 @@ type managerSetup struct {
 	// recheck is how often resources are checked again; the operator's own
 	// interval, far longer than a spec, when zero.
 	recheck time.Duration
+	// hold is how long a failed connection is remembered; the operator's own
+	// when zero.
+	hold time.Duration
 	// leftRunning means the spec stops the manager itself. Otherwise it is
 	// stopped as the spec is cleaned up.
 	leftRunning bool
@@ -231,15 +234,17 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 	connections := map[types.UID]*orm.ConnectionDefinition{}
 	Expect((&AdminConnectionReconciler{
 		Client: given("AdminConnection"), Scheme: mgr.GetScheme(), Connections: connections,
-		RateLimiter: limiter(), RecheckInterval: setup.recheck,
+		RateLimiter: limiter(), RecheckInterval: setup.recheck, FailureHold: setup.hold,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseReconciler{
 		Client: given("Database"), Scheme: mgr.GetScheme(), Connections: connections,
 		AdminNamespace: setup.adminNamespace, RateLimiter: limiter(), RecheckInterval: setup.recheck,
+		FailureHold: setup.hold,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseUserReconciler{
 		Client: given("DatabaseUser"), Scheme: mgr.GetScheme(), Connections: connections,
 		AdminNamespace: setup.adminNamespace, RateLimiter: limiter(), RecheckInterval: setup.recheck,
+		FailureHold: setup.hold,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	running, cancelManager := context.WithCancel(ctx)
@@ -255,6 +260,9 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 			cancelManager()
 			Eventually(finished, waitFor).Should(BeClosed())
 			for _, connection := range connections {
+				if connection.DB == nil {
+					continue
+				}
 				if pool, err := connection.DB.DB(); err == nil {
 					_ = pool.Close()
 				}

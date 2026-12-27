@@ -198,17 +198,14 @@ var _ = Describe("Checking again", func() {
 		createNamespace(namespace)
 		front := newTCPFront(net.JoinHostPort(ServerAdminConnection.Spec.Host,
 			strconv.Itoa(int(ServerAdminConnection.Spec.Port))))
-		_, port, err := net.SplitHostPort(front.listener.Addr().String())
-		Expect(err).ToNot(HaveOccurred())
-		number, err := strconv.Atoi(port)
-		Expect(err).ToNot(HaveOccurred())
 		// A failed pass is retried rather than checked again, so the retries are
-		// capped short here, as the operator caps them at the interval.
+		// capped short here, as the operator caps them at the interval, and so is
+		// the time a failed connection is remembered.
 		manager := cluster.start(managerSetup{adminNamespace: namespace, recheck: often,
-			rateLimiter: retrying(often)})
+			rateLimiter: retrying(often), hold: often})
 		admin := createAdminConnection(namespace, "server")
 		update(admin, func(admin *mysqlv2alpha1.AdminConnection) {
-			admin.Spec.Host, admin.Spec.Port = "localhost", int32(number)
+			admin.Spec.Host, admin.Spec.Port = "localhost", frontPort(front)
 		})
 		waitForMessage(admin, messagePinged)
 		goneQuiet(manager)

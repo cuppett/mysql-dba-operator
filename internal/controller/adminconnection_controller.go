@@ -55,6 +55,9 @@ type AdminConnectionReconciler struct {
 	// RecheckInterval is about how often each resource is checked again; zero
 	// means recheckInterval.
 	RecheckInterval time.Duration
+	// FailureHold is how long a failed connection is remembered; zero means
+	// ConnectionFailureHold.
+	FailureHold time.Duration
 }
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections,verbs=get;list;watch
@@ -80,6 +83,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			// Owned objects are automatically garbage collected. For additional cleanup logic use finalizers.
 			// Return and don't requeue
 			r.Log.Info("AdminConnection resource not found. Ignoring since object must be deleted")
+			mysqlv2alpha1.DropDatabaseConnections(r.Connections, req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		// Error reading the object - requeue the request.
@@ -104,7 +108,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}()
 
 	// Establish the database connection
-	db, err := instance.GetDatabaseConnection(ctx, r.Client, r.Connections)
+	db, err := instance.GetDatabaseConnectionHolding(ctx, r.Client, r.Connections, r.FailureHold)
 	if err != nil {
 		instance.Status.Message = "Failed to connect or ping database"
 		var refused *orm.SessionError
