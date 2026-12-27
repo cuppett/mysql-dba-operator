@@ -20,7 +20,6 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
-	"time"
 
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"gorm.io/gorm"
@@ -377,34 +376,31 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 	if err != nil {
 		return false, err
 	}
-	recordAuthentication(loop)
 	r.Log.Info("Successfully created user", "Host", loop.adminConnection.Spec.Host,
 		"Name", loop.instance.Status.Username)
 
-	managedUser := orm.ManagedUser{
-		Uuid:      string(loop.instance.UID),
-		Namespace: loop.instance.Namespace,
-		Name:      loop.instance.Name,
-		Username:  loop.instance.Spec.Username,
-		// Gorm Save() issues an UPDATE-first carrying the struct's zero
-		// timestamps; MySQL 9.x strict mode rejects the zero date with
-		// Error 1292, which also disables gorm's zero-rows INSERT
-		// fallback - so the ownership row is never written and every
-		// later reconcile reports Ownership failed. Stamp real times.
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+	if err := recordUser(loop, loop.instance.Status.Username); err != nil {
+		r.Log.Error(err, "Failed to insert managed user record.", "Host", loop.adminConnection.Spec.Host, "Name",
+			loop.instance.Status.Username)
+		// Without a record the user would never be ours. It was created just
+		// now, so drop it and start over.
+		dropErr := r.runStmt(loop, "DROP USER '"+mysqlv2alpha1.Escape(loop.instance.Status.Username)+"'")
+		return false, goerrors.Join(err, dropErr)
 	}
-
-	tx := loop.db.Save(&managedUser)
-	if tx.Error != nil {
-		r.Log.Error(tx.Error, "Failed to insert managed user record.", "Host", loop.adminConnection.Spec.Host, "Name",
-			loop.instance.Spec.Username)
-		return true, tx.Error
-	}
-	tx.Commit()
+	recordAuthentication(loop)
 
 	_, err = r.syncGrants(ctx, loop)
 	return true, err
+}
+
+// recordUser notes in the ledger that the named user belongs to this resource.
+func recordUser(loop *UserLoopContext, username string) error {
+	return orm.RecordUser(loop.db, orm.ManagedUser{
+		Uuid:      string(loop.instance.UID),
+		Namespace: loop.instance.Namespace,
+		Name:      loop.instance.Name,
+		Username:  username,
+	})
 }
 
 func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopContext) (bool, error) {
@@ -419,25 +415,18 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 		}
 		r.Log.Info("Successfully renamed user", "Host", loop.adminConnection.Spec.Host,
 			"Old", loop.instance.Status.Username, "New", loop.instance.Spec.Username)
+
+		if err := recordUser(loop, loop.instance.Spec.Username); err != nil {
+			r.Log.Error(err, "Failed to update managed user record.", "Host", loop.adminConnection.Spec.Host, "Name",
+				loop.instance.Spec.Username)
+			// Without a record the renamed user would not be ours. Put the
+			// old name back and try again.
+			revertErr := r.runStmt(loop, "RENAME USER '"+mysqlv2alpha1.Escape(loop.instance.Spec.Username)+
+				"' TO '"+mysqlv2alpha1.Escape(loop.instance.Status.Username)+"'")
+			return false, goerrors.Join(err, revertErr)
+		}
 		loop.instance.Status.Username = loop.instance.Spec.Username
 		loop.instance.Status.Message = "User renamed"
-
-		managedUser := orm.ManagedUser{
-			Uuid:      string(loop.instance.UID),
-			Namespace: loop.instance.Namespace,
-			Name:      loop.instance.Name,
-			Username:  loop.instance.Spec.Username,
-			// See userCreate: zero timestamps break Save() on MySQL 9.x.
-			CreatedAt: time.Now(),
-			UpdatedAt: time.Now(),
-		}
-
-		tx := loop.db.Save(&managedUser)
-		if tx.Error != nil {
-			r.Log.Error(tx.Error, "Failed to update managed user record.", "Host", loop.adminConnection.Spec.Host, "Name",
-				loop.instance.Spec.Username)
-		}
-		tx.Commit()
 
 		return true, nil
 	}

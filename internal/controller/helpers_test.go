@@ -165,12 +165,29 @@ func failStatements(db *gorm.DB, matches func(*gorm.Statement) bool) {
 	Expect(db.Callback().Raw().Before("gorm:raw").Register("test:fail", fail)).To(Succeed())
 }
 
-// recoverStatements removes the failures added by failStatements.
+// failWrites makes every insert, update and delete on the table fail.
+func failWrites(db *gorm.DB, table string) {
+	GinkgoHelper()
+	fail := func(tx *gorm.DB) {
+		if tx.Statement.Table == table {
+			_ = tx.AddError(errInjected)
+		}
+	}
+	Expect(db.Callback().Create().Before("gorm:create").Register("test:fail", fail)).To(Succeed())
+	Expect(db.Callback().Update().Before("gorm:update").Register("test:fail", fail)).To(Succeed())
+	Expect(db.Callback().Delete().Before("gorm:delete").Register("test:fail", fail)).To(Succeed())
+}
+
+// recoverStatements removes the failures added by failStatements and
+// failWrites.
 func recoverStatements(db *gorm.DB) {
 	GinkgoHelper()
 	Expect(db.Callback().Query().Remove("test:fail")).To(Succeed())
 	Expect(db.Callback().Row().Remove("test:fail")).To(Succeed())
 	Expect(db.Callback().Raw().Remove("test:fail")).To(Succeed())
+	Expect(db.Callback().Create().Remove("test:fail")).To(Succeed())
+	Expect(db.Callback().Update().Remove("test:fail")).To(Succeed())
+	Expect(db.Callback().Delete().Remove("test:fail")).To(Succeed())
 }
 
 func onTable(table string) func(*gorm.Statement) bool {

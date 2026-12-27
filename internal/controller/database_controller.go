@@ -20,7 +20,6 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
-	"time"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	"github.com/cuppett/mysql-dba-operator/orm"
@@ -189,7 +188,8 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 		mine := false
 		if exists {
-			mine, err = loop.adminConnection.DatabaseMine(loop.db, loop.instance)
+			// An existing database is only ours if the ledger says so.
+			mine, err = loop.adminConnection.DatabaseRecorded(loop.db, loop.instance)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -409,25 +409,34 @@ func (r *DatabaseReconciler) databaseCreate(loop *DatabaseLoopContext) (bool, er
 		return false, tx.Error
 	}
 
-	managedDatabase := orm.ManagedDatabase{
-		Uuid:         string(loop.instance.UID),
-		Namespace:    loop.instance.Namespace,
-		Name:         loop.instance.Name,
-		DatabaseName: loop.instance.Spec.Name,
-		// See userCreate: zero timestamps break Save() on MySQL 9.x.
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
-	}
-
-	// Save, not Create: the record is still there when a database dropped
-	// outside the operator is created again.
-	if err := loop.db.Save(&managedDatabase).Error; err != nil {
+	if err := r.recordDatabase(loop); err != nil {
 		r.Log.Error(err, "Failed to insert managed record.", "Host", loop.adminConnection.Spec.Host, "Name",
 			loop.instance.Spec.Name)
+		// Without a record the database would never be ours. It was created
+		// just now, so drop it and start over.
+		dropErr := loop.db.Exec("DROP DATABASE " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error
+		return false, goerrors.Join(err, dropErr)
 	}
 
 	exists, err := r.databaseExists(loop)
 	return exists, err
+}
+
+// recordDatabase notes in the ledger that the database just created belongs to
+// this resource.
+func (r *DatabaseReconciler) recordDatabase(loop *DatabaseLoopContext) error {
+	naming, err := orm.ReadGrantNaming(loop.db)
+	if err != nil {
+		return err
+	}
+	return orm.RecordDatabase(loop.db, orm.ManagedDatabase{
+		Uuid:         string(loop.instance.UID),
+		Namespace:    loop.instance.Namespace,
+		Name:         loop.instance.Name,
+		DatabaseName: loop.instance.Spec.Name,
+	}, func(name string) bool {
+		return naming.SameName(name, loop.instance.Spec.Name)
+	})
 }
 
 // This is the finalizer which will DROP the database from the server losing all data.

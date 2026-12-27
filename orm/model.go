@@ -146,6 +146,15 @@ type GrantNaming struct {
 	LowerCaseNames bool
 }
 
+// SameName reports whether two database names or patterns are the same one to
+// the server.
+func (in GrantNaming) SameName(a string, b string) bool {
+	if in.LowerCaseNames {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 // ReadGrantNaming asks the server how it reads database names in grants.
 // Servers without a variable (MariaDB has no partial_revokes) report it unset.
 func ReadGrantNaming(gormDB *gorm.DB) (GrantNaming, error) {
@@ -169,6 +178,75 @@ func ReadGrantNaming(gormDB *gorm.DB) (GrantNaming, error) {
 		}
 	}
 	return naming, nil
+}
+
+// DatabaseRecords returns the ledger rows for a database name. The column's
+// collation may ignore case, so compare DatabaseName before relying on a row.
+func DatabaseRecords(gormDB *gorm.DB, name string) ([]ManagedDatabase, error) {
+	var records []ManagedDatabase
+	if err := gormDB.Find(&records, "database_name = ?", name).Error; err != nil {
+		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
+	}
+	return records, nil
+}
+
+// UserRecords returns the ledger rows for a user name. The column's collation
+// may ignore case, so compare Username before relying on a row.
+func UserRecords(gormDB *gorm.DB, name string) ([]ManagedUser, error) {
+	var records []ManagedUser
+	if err := gormDB.Find(&records, "username = ?", name).Error; err != nil {
+		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
+	}
+	return records, nil
+}
+
+// RecordDatabase makes record the only claim on its database name. Call it only
+// after creating the database, which proves any other claim stale. sameName
+// reports whether a recorded name is this database.
+func RecordDatabase(gormDB *gorm.DB, record ManagedDatabase, sameName func(string) bool) error {
+	others, err := DatabaseRecords(gormDB, record.DatabaseName)
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if other.Uuid != record.Uuid && sameName(other.DatabaseName) {
+			if err := gormDB.Delete(&ManagedDatabase{}, "uuid = ?", other.Uuid).Error; err != nil {
+				return fmt.Errorf("removing a stale database ownership record: %w", err)
+			}
+		}
+	}
+
+	// Real timestamps: Save() updates first, and MySQL 9.x strict mode rejects
+	// a zero date, which also prevents the insert that would follow.
+	record.CreatedAt, record.UpdatedAt = time.Now(), time.Now()
+	// Save, not Create: the record is still there when an object dropped
+	// outside the operator is created again.
+	if err := gormDB.Save(&record).Error; err != nil {
+		return fmt.Errorf("recording database ownership: %w", err)
+	}
+	return nil
+}
+
+// RecordUser makes record the only claim on its user name. Call it only after
+// creating or renaming the user, which proves any other claim stale.
+func RecordUser(gormDB *gorm.DB, record ManagedUser) error {
+	others, err := UserRecords(gormDB, record.Username)
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if other.Uuid != record.Uuid && other.Username == record.Username {
+			if err := gormDB.Delete(&ManagedUser{}, "uuid = ?", other.Uuid).Error; err != nil {
+				return fmt.Errorf("removing a stale user ownership record: %w", err)
+			}
+		}
+	}
+
+	record.CreatedAt, record.UpdatedAt = time.Now(), time.Now()
+	if err := gormDB.Save(&record).Error; err != nil {
+		return fmt.Errorf("recording user ownership: %w", err)
+	}
+	return nil
 }
 
 // DatabaseExists looks up a database on the server. It returns the schema when

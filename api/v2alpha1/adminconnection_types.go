@@ -450,19 +450,32 @@ func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, database *Database) (bo
 }
 
 // DatabaseRecorded reports whether the ownership ledger positively matches
-// this Database resource. It does not consider whether the database exists.
+// this Database resource, and no other resource claims the same database. It
+// does not consider whether the database exists.
 func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, database *Database) (bool, error) {
 
-	var managedDatabase orm.ManagedDatabase
-
-	// Check the triple after fetching by UID
-	tx := gormDB.Limit(1).Find(&managedDatabase, "uuid = ?", string(database.UID))
-	if tx.Error != nil {
-		return false, fmt.Errorf("reading the database ownership ledger: %w", tx.Error)
+	naming, err := orm.ReadGrantNaming(gormDB)
+	if err != nil {
+		return false, err
 	}
-	return managedDatabase.DatabaseName == database.Spec.Name &&
-		managedDatabase.Name == database.Name &&
-		managedDatabase.Namespace == database.Namespace, nil
+	records, err := orm.DatabaseRecords(gormDB, database.Spec.Name)
+	if err != nil {
+		return false, err
+	}
+
+	mine := false
+	for _, record := range records {
+		if !naming.SameName(record.DatabaseName, database.Spec.Name) {
+			continue
+		}
+		if record.Uuid != string(database.UID) {
+			return false, nil
+		}
+		mine = record.DatabaseName == database.Spec.Name &&
+			record.Name == database.Name &&
+			record.Namespace == database.Namespace
+	}
+	return mine, nil
 }
 
 // UserMine reports whether the user referenced by the DatabaseUser resource
@@ -495,18 +508,24 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, user *DatabaseUser) (bool, 
 }
 
 // UserRecorded reports whether the ownership ledger positively matches this
-// DatabaseUser resource for the given user name. It does not consider whether
-// the user exists.
+// DatabaseUser resource for the given user name, and no other resource claims
+// that name. It does not consider whether the user exists.
 func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, user *DatabaseUser, name string) (bool, error) {
 
-	var managedUser orm.ManagedUser
-
-	// Check the triple after fetching by UID
-	tx := gormDB.Limit(1).Find(&managedUser, "uuid = ?", string(user.UID))
-	if tx.Error != nil {
-		return false, fmt.Errorf("reading the user ownership ledger: %w", tx.Error)
+	records, err := orm.UserRecords(gormDB, name)
+	if err != nil {
+		return false, err
 	}
-	return managedUser.Username == name &&
-		managedUser.Name == user.Name &&
-		managedUser.Namespace == user.Namespace, nil
+
+	mine := false
+	for _, record := range records {
+		if record.Username != name {
+			continue
+		}
+		if record.Uuid != string(user.UID) {
+			return false, nil
+		}
+		mine = record.Name == user.Name && record.Namespace == user.Namespace
+	}
+	return mine, nil
 }

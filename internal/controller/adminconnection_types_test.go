@@ -54,9 +54,6 @@ var _ = Describe("AdminConnection_Types", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(gormDB).NotTo(BeNil())
 
-			// Wipe the database table here.
-			gormDB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&orm.ManagedDatabase{})
-
 			newUID := uuid.New()
 			database = &mysqlv2alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{
@@ -65,7 +62,9 @@ var _ = Describe("AdminConnection_Types", func() {
 					Name:      "test",
 				},
 				Spec: mysqlv2alpha1.DatabaseSpec{
-					Name: "test",
+					// A name no other spec uses: a second claim on a name
+					// means it is not owned.
+					Name: "mine-check",
 				},
 			}
 
@@ -98,6 +97,8 @@ var _ = Describe("AdminConnection_Types", func() {
 				tx := gormDB.Exec(dropQuery)
 				Expect(tx.Error).To(BeNil())
 			}
+			// Only this spec's own record.
+			Expect(gormDB.Delete(&orm.ManagedDatabase{}, "uuid = ?", managedDatabase.Uuid).Error).To(Succeed())
 		})
 
 		Describe("Database does exist in the table, and in the server, and it is a match.", func() {
@@ -128,6 +129,41 @@ var _ = Describe("AdminConnection_Types", func() {
 				isDatabaseMine, err := ServerAdminConnection.DatabaseMine(gormDB, database)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(isDatabaseMine).To(BeTrue())
+			})
+		})
+
+		Describe("Another record claims the same database", func() {
+			const otherUID = "another-claim"
+
+			JustBeforeEach(func() {
+				other := *managedDatabase
+				other.Uuid = otherUID
+				Expect(gormDB.Create(&other).Error).To(Succeed())
+				DeferCleanup(func() {
+					Expect(gormDB.Delete(&orm.ManagedDatabase{}, "uuid = ?", otherUID).Error).To(Succeed())
+				})
+			})
+
+			It("returns false for mine.", func() {
+				Expect(ServerAdminConnection.DatabaseMine(gormDB, database)).To(BeFalse())
+			})
+		})
+
+		Describe("Another record differs from the database name only in case", func() {
+			const otherUID = "another-case"
+
+			JustBeforeEach(func() {
+				other := *managedDatabase
+				other.Uuid = otherUID
+				other.DatabaseName = "Mine-Check"
+				Expect(gormDB.Create(&other).Error).To(Succeed())
+				DeferCleanup(func() {
+					Expect(gormDB.Delete(&orm.ManagedDatabase{}, "uuid = ?", otherUID).Error).To(Succeed())
+				})
+			})
+
+			It("returns true for mine.", func() {
+				Expect(ServerAdminConnection.DatabaseMine(gormDB, database)).To(BeTrue())
 			})
 		})
 
@@ -189,9 +225,6 @@ var _ = Describe("AdminConnection_Types", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(gormDB).NotTo(BeNil())
 
-			// Wipe the user table here.
-			gormDB.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&orm.ManagedUser{})
-
 			newUID := uuid.New()
 			user = &mysqlv2alpha1.DatabaseUser{
 				ObjectMeta: metav1.ObjectMeta{
@@ -200,7 +233,7 @@ var _ = Describe("AdminConnection_Types", func() {
 					Name:      "test",
 				},
 				Spec: mysqlv2alpha1.DatabaseUserSpec{
-					Username: "test",
+					Username: "mine-check",
 				},
 			}
 
@@ -233,6 +266,25 @@ var _ = Describe("AdminConnection_Types", func() {
 				tx := gormDB.Exec(dropQuery)
 				Expect(tx.Error).To(BeNil())
 			}
+			// Only this spec's own record.
+			Expect(gormDB.Delete(&orm.ManagedUser{}, "uuid = ?", managedUser.Uuid).Error).To(Succeed())
+		})
+
+		Describe("Another record claims the same user", func() {
+			const otherUID = "another-user-claim"
+
+			JustBeforeEach(func() {
+				other := *managedUser
+				other.Uuid = otherUID
+				Expect(gormDB.Create(&other).Error).To(Succeed())
+				DeferCleanup(func() {
+					Expect(gormDB.Delete(&orm.ManagedUser{}, "uuid = ?", otherUID).Error).To(Succeed())
+				})
+			})
+
+			It("returns false for mine.", func() {
+				Expect(ServerAdminConnection.UserMine(gormDB, user)).To(BeFalse())
+			})
 		})
 
 		Describe("User does exist in the table, and in the server, and it is a match.", func() {
