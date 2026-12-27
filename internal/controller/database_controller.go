@@ -189,7 +189,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		mine := false
 		if exists {
 			// An existing database is only ours if the ledger says so.
-			mine, err = loop.adminConnection.DatabaseRecorded(loop.db, loop.instance)
+			mine, err = r.ownDatabase(&loop)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -402,10 +402,26 @@ func (r *DatabaseReconciler) databaseCreate(loop *DatabaseLoopContext) (bool, er
 		loop.instance.Status.Collate = loop.instance.Spec.Collate
 	}
 
+	// A first creation is noted beforehand. When the database is made again
+	// after being dropped outside the operator, its record is already there.
+	note := orm.CreateKey(string(loop.instance.UID))
+	recorded, err := loop.adminConnection.DatabaseRecorded(loop.db, loop.instance)
+	if err != nil {
+		return false, err
+	}
+	if !recorded {
+		if err := r.noteDatabase(loop, note); err != nil {
+			return false, err
+		}
+	}
+
 	tx := loop.db.Exec(createQuery)
 	if tx.Error != nil {
 		r.Log.Error(tx.Error, "Failed to create database.", "Host", loop.adminConnection.Spec.Host, "Name",
 			loop.instance.Spec.Name, "Query", createQuery)
+		if serverRefused(tx.Error) {
+			return false, goerrors.Join(tx.Error, orm.DeleteDatabaseRows(loop.db, note))
+		}
 		return false, tx.Error
 	}
 
@@ -415,28 +431,46 @@ func (r *DatabaseReconciler) databaseCreate(loop *DatabaseLoopContext) (bool, er
 		// Without a record the database would never be ours. It was created
 		// just now, so drop it and start over.
 		dropErr := loop.db.Exec("DROP DATABASE " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error
+		if dropErr == nil {
+			dropErr = orm.DeleteDatabaseRows(loop.db, note)
+		}
 		return false, goerrors.Join(err, dropErr)
+	}
+	if err := orm.DeleteDatabaseRows(loop.db, note); err != nil {
+		return false, err
 	}
 
 	exists, err := r.databaseExists(loop)
 	return exists, err
 }
 
-// recordDatabase notes in the ledger that the database just created belongs to
-// this resource.
+// recordDatabase notes in the ledger that the database belongs to this
+// resource. Call it only once the database has just been created, or is proven
+// to be its own.
 func (r *DatabaseReconciler) recordDatabase(loop *DatabaseLoopContext) error {
+	uid := string(loop.instance.UID)
+	return r.writeDatabaseRow(loop, uid, orm.CreateKey(uid))
+}
+
+// noteDatabase writes, under key, the name of the database about to be created.
+// Call it only while there is no database of that name.
+func (r *DatabaseReconciler) noteDatabase(loop *DatabaseLoopContext, key string) error {
+	return r.writeDatabaseRow(loop, key, string(loop.instance.UID))
+}
+
+func (r *DatabaseReconciler) writeDatabaseRow(loop *DatabaseLoopContext, key string, own string) error {
 	naming, err := orm.ReadGrantNaming(loop.db)
 	if err != nil {
 		return err
 	}
 	return orm.RecordDatabase(loop.db, orm.ManagedDatabase{
-		Uuid:         string(loop.instance.UID),
+		Uuid:         key,
 		Namespace:    loop.instance.Namespace,
 		Name:         loop.instance.Name,
 		DatabaseName: loop.instance.Spec.Name,
 	}, func(name string) bool {
 		return naming.SameName(name, loop.instance.Spec.Name)
-	})
+	}, own)
 }
 
 // This is the finalizer which will DROP the database from the server losing all data.
@@ -444,14 +478,15 @@ func (r *DatabaseReconciler) recordDatabase(loop *DatabaseLoopContext) error {
 // once the finalizer may be removed, and every step can be repeated.
 func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 
-	recorded, err := loop.adminConnection.DatabaseRecorded(loop.db, loop.instance)
+	note := orm.CreateKey(string(loop.instance.UID))
+	recorded, err := r.ownDatabase(loop)
 	if err != nil {
 		return err
 	}
 	if !recorded {
 		r.Log.Info("Database does not belong to this resource, finalizing without dropping",
 			"Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
-		return nil
+		return orm.DeleteDatabaseRows(loop.db, note)
 	}
 
 	// Grants go first, so a failure leaves nothing for a later database of the
@@ -468,7 +503,7 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 		return err
 	}
 
-	return loop.db.Delete(&orm.ManagedDatabase{}, "uuid = ?", string(loop.instance.UID)).Error
+	return orm.DeleteDatabaseRows(loop.db, string(loop.instance.UID), note)
 }
 
 // SetupWithManager sets up the controller with the Manager.

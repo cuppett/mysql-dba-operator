@@ -60,6 +60,8 @@ type UserLoopContext struct {
 	adminConnection *mysqlv2alpha1.AdminConnection
 	secret          *v1.Secret
 	db              *gorm.DB
+	// recorded is the account the ledger shows to be the resource's own.
+	recorded string
 	// The outcome of keepGrants in this pass.
 	grantsChanged bool
 	grantsErr     error
@@ -112,6 +114,13 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
+	// Everything below goes by status.username, so make sure it names the
+	// account that is the resource's own.
+	var saveErr, ownErr error
+	if adminErr == nil && loop.adminConnection != nil {
+		saveErr, ownErr = r.followLedger(ctx, &loop)
+	}
+
 	// Check if the user instance is marked to be deleted, which is
 	// indicated by the deletion timestamp being set.
 	isUserMarkedToBeDeleted := loop.instance.GetDeletionTimestamp() != nil
@@ -124,17 +133,21 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				r.Log.Info("AdminConnection is missing or not permitted, finalizing without dropping user",
 					"Name", loop.instance.Status.Username)
 			} else {
-				finalizeErr := adminErr
+				finalizeErr := goerrors.Join(adminErr, ownErr)
 				if finalizeErr == nil {
 					finalizeErr = r.finalizeUser(&loop)
 				}
 				if finalizeErr != nil {
 					// The account is still there, so keep its grants right.
 					var grantsErr error
-					if adminErr == nil {
+					if adminErr == nil && ownErr == nil {
 						_, grantsErr = r.keepGrants(ctx, &loop)
 					}
 					loop.instance.Status.Message = messageFinalizeFailed
+					var unclear *unclearAccount
+					if goerrors.As(ownErr, &unclear) {
+						loop.instance.Status.Message = unclear.message
+					}
 					return ctrl.Result{}, goerrors.Join(finalizeErr, grantsErr, r.Status().Update(ctx, loop.instance))
 				}
 			}
@@ -175,13 +188,17 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
+	if ownErr != nil {
+		return r.reportOwnershipError(ctx, &loop, ownErr)
+	}
+
 	// Grants come first. What follows depends on things the resource's
 	// namespace controls, such as the Secret and the requested user name, and a
 	// failure there must not leave the grants wrong.
 	loop.grantsChanged, loop.grantsErr = r.keepGrants(ctx, &loop)
 
 	err = r.reconcileAccount(ctx, &loop)
-	return ctrl.Result{}, goerrors.Join(loop.grantsErr, err)
+	return ctrl.Result{}, goerrors.Join(saveErr, loop.grantsErr, err)
 }
 
 // keepGrants makes the grants of the account the resource is using match the
@@ -402,8 +419,20 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 		createQuery += userDetails
 	}
 
+	// A first creation is noted beforehand. When the account is made again
+	// after being dropped outside the operator, its record is already there.
+	note := orm.CreateKey(string(loop.instance.UID))
+	if loop.recorded == "" {
+		if err := noteStep(loop, note, loop.instance.Status.Username); err != nil {
+			return false, err
+		}
+	}
+
 	err = r.runStmt(loop, createQuery, params...)
 	if err != nil {
+		if serverRefused(err) {
+			err = goerrors.Join(err, orm.DeleteUserRows(loop.db, note))
+		}
 		return false, err
 	}
 	r.Log.Info("Successfully created user", "Host", loop.adminConnection.Spec.Host,
@@ -415,22 +444,16 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 		// Without a record the user would never be ours. It was created just
 		// now, so drop it and start over.
 		dropErr := r.runStmt(loop, "DROP USER '"+mysqlv2alpha1.Escape(loop.instance.Status.Username)+"'")
+		if dropErr == nil {
+			dropErr = orm.DeleteUserRows(loop.db, note)
+		}
 		return false, goerrors.Join(err, dropErr)
 	}
 	recordAuthentication(loop)
+	noteErr := orm.DeleteUserRows(loop.db, note)
 
 	_, err = r.syncGrants(ctx, loop)
-	return true, err
-}
-
-// recordUser notes in the ledger that the named user belongs to this resource.
-func recordUser(loop *UserLoopContext, username string) error {
-	return orm.RecordUser(loop.db, orm.ManagedUser{
-		Uuid:      string(loop.instance.UID),
-		Namespace: loop.instance.Namespace,
-		Name:      loop.instance.Name,
-		Username:  username,
-	})
+	return true, goerrors.Join(noteErr, err)
 }
 
 func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopContext) (bool, error) {
@@ -439,8 +462,17 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 	if loop.instance.Spec.Username != loop.instance.Status.Username {
 		renameQuery := "RENAME USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "' TO '" +
 			mysqlv2alpha1.Escape(loop.instance.Spec.Username) + "'"
+		// Renaming and recording it are two steps, so the new name is noted
+		// first. Reconcile has found no account of that name.
+		note := orm.RenameKey(string(loop.instance.UID))
+		if err := noteStep(loop, note, loop.instance.Spec.Username); err != nil {
+			return false, err
+		}
 		err := r.runStmt(loop, renameQuery)
 		if err != nil {
+			if serverRefused(err) {
+				err = goerrors.Join(err, orm.DeleteUserRows(loop.db, note))
+			}
 			return false, err
 		}
 		r.Log.Info("Successfully renamed user", "Host", loop.adminConnection.Spec.Host,
@@ -453,12 +485,15 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 			// old name back and try again.
 			revertErr := r.runStmt(loop, "RENAME USER '"+mysqlv2alpha1.Escape(loop.instance.Spec.Username)+
 				"' TO '"+mysqlv2alpha1.Escape(loop.instance.Status.Username)+"'")
+			if revertErr == nil {
+				revertErr = orm.DeleteUserRows(loop.db, note)
+			}
 			return false, goerrors.Join(err, revertErr)
 		}
 		loop.instance.Status.Username = loop.instance.Spec.Username
 		loop.instance.Status.Message = "User renamed"
 
-		return true, nil
+		return true, orm.DeleteUserRows(loop.db, note)
 	}
 
 	// Grants were already synced, by keepGrants.
@@ -585,9 +620,12 @@ func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, ar
 // is recorded as its own. It returns nil once the finalizer may be removed.
 func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 
+	uid := string(loop.instance.UID)
+	notes := []string{orm.CreateKey(uid), orm.RenameKey(uid)}
+
 	username := loop.instance.Status.Username
 	if username == "" {
-		return nil
+		return orm.DeleteUserRows(loop.db, notes...)
 	}
 	exists, err := orm.UserExists(loop.db, username)
 	if err != nil {
@@ -600,7 +638,7 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 	if !recorded {
 		r.Log.Info("User does not belong to this resource, finalizing without dropping",
 			"Host", loop.adminConnection.Spec.Host, "Name", username)
-		return nil
+		return orm.DeleteUserRows(loop.db, notes...)
 	}
 
 	if exists != nil {
@@ -610,7 +648,7 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 		r.Log.Info("Successfully, deleted user", "Host", loop.adminConnection.Spec.Host, "Name", username)
 	}
 
-	return loop.db.Delete(&orm.ManagedUser{}, "uuid = ?", string(loop.instance.UID)).Error
+	return orm.DeleteUserRows(loop.db, append(notes, uid)...)
 }
 
 // SetupWithManager sets up the controller with the Manager.

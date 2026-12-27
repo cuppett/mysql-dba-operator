@@ -19,6 +19,7 @@ package orm
 import (
 	"fmt"
 	"gorm.io/gorm"
+	"slices"
 	"strings"
 	"time"
 )
@@ -210,16 +211,81 @@ func UserRecords(gormDB *gorm.DB, name string) ([]ManagedUser, error) {
 	return records, nil
 }
 
-// RecordDatabase makes record the only claim on its database name. Call it only
-// after creating the database, which proves any other claim stale. sameName
-// reports whether a recorded name is this database.
-func RecordDatabase(gormDB *gorm.DB, record ManagedDatabase, sameName func(string) bool) error {
+// A resource's ledger row, keyed by its UID, says what belongs to it. Before
+// creating or renaming anything it also writes a row under one of these keys,
+// naming what is about to exist, so that an interrupted step can be finished.
+// No UID has this form.
+
+// CreateKey is the key of the row noting that a resource is about to create
+// what it names.
+func CreateKey(uid string) string { return intentKey("cr:", uid) }
+
+// RenameKey is the key of the row noting that a resource is about to rename its
+// account to the one it names.
+func RenameKey(uid string) string { return intentKey("rn:", uid) }
+
+func intentKey(prefix string, uid string) string {
+	key := prefix + strings.ReplaceAll(uid, "-", "")
+	// The size of the uuid column.
+	if len(key) > 36 {
+		key = key[:36]
+	}
+	return key
+}
+
+// DatabaseRows returns the ledger rows with any of the keys, by key.
+func DatabaseRows(gormDB *gorm.DB, keys ...string) (map[string]ManagedDatabase, error) {
+	var records []ManagedDatabase
+	if err := gormDB.Find(&records, "uuid IN ?", keys).Error; err != nil {
+		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
+	}
+	rows := map[string]ManagedDatabase{}
+	for _, record := range records {
+		rows[record.Uuid] = record
+	}
+	return rows, nil
+}
+
+// UserRows returns the ledger rows with any of the keys, by key.
+func UserRows(gormDB *gorm.DB, keys ...string) (map[string]ManagedUser, error) {
+	var records []ManagedUser
+	if err := gormDB.Find(&records, "uuid IN ?", keys).Error; err != nil {
+		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
+	}
+	rows := map[string]ManagedUser{}
+	for _, record := range records {
+		rows[record.Uuid] = record
+	}
+	return rows, nil
+}
+
+// DeleteDatabaseRows removes the ledger rows with any of the keys.
+func DeleteDatabaseRows(gormDB *gorm.DB, keys ...string) error {
+	if err := gormDB.Delete(&ManagedDatabase{}, "uuid IN ?", keys).Error; err != nil {
+		return fmt.Errorf("removing database ownership records: %w", err)
+	}
+	return nil
+}
+
+// DeleteUserRows removes the ledger rows with any of the keys.
+func DeleteUserRows(gormDB *gorm.DB, keys ...string) error {
+	if err := gormDB.Delete(&ManagedUser{}, "uuid IN ?", keys).Error; err != nil {
+		return fmt.Errorf("removing user ownership records: %w", err)
+	}
+	return nil
+}
+
+// RecordDatabase writes record and removes every other claim on its database
+// name. Call it only when that is proven: just after creating the database, or
+// while it does not exist. sameName reports whether a recorded name is this
+// database. own lists further keys of the same resource, whose rows are kept.
+func RecordDatabase(gormDB *gorm.DB, record ManagedDatabase, sameName func(string) bool, own ...string) error {
 	others, err := DatabaseRecords(gormDB, record.DatabaseName)
 	if err != nil {
 		return err
 	}
 	for _, other := range others {
-		if other.Uuid != record.Uuid && sameName(other.DatabaseName) {
+		if other.Uuid != record.Uuid && !slices.Contains(own, other.Uuid) && sameName(other.DatabaseName) {
 			if err := gormDB.Delete(&ManagedDatabase{}, "uuid = ?", other.Uuid).Error; err != nil {
 				return fmt.Errorf("removing a stale database ownership record: %w", err)
 			}
@@ -237,15 +303,17 @@ func RecordDatabase(gormDB *gorm.DB, record ManagedDatabase, sameName func(strin
 	return nil
 }
 
-// RecordUser makes record the only claim on its user name. Call it only after
-// creating or renaming the user, which proves any other claim stale.
-func RecordUser(gormDB *gorm.DB, record ManagedUser) error {
+// RecordUser writes record and removes every other claim on its user name. Call
+// it only when that is proven: just after creating or renaming the user, or
+// while it does not exist. own lists further keys of the same resource, whose
+// rows are kept.
+func RecordUser(gormDB *gorm.DB, record ManagedUser, own ...string) error {
 	others, err := UserRecords(gormDB, record.Username)
 	if err != nil {
 		return err
 	}
 	for _, other := range others {
-		if other.Uuid != record.Uuid && other.Username == record.Username {
+		if other.Uuid != record.Uuid && !slices.Contains(own, other.Uuid) && other.Username == record.Username {
 			if err := gormDB.Delete(&ManagedUser{}, "uuid = ?", other.Uuid).Error; err != nil {
 				return fmt.Errorf("removing a stale user ownership record: %w", err)
 			}
@@ -272,6 +340,19 @@ func DatabaseExists(gormDB *gorm.DB, name string) (*DatabaseSchema, error) {
 		return nil, nil
 	}
 	return &schema, nil
+}
+
+// DatabaseEmpty reports whether the database holds no tables, views, routines
+// or events.
+func DatabaseEmpty(gormDB *gorm.DB, name string) (bool, error) {
+	var objects int64
+	query := "SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?) + " +
+		"(SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?) + " +
+		"(SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = ?)"
+	if err := gormDB.Raw(query, name, name, name).Scan(&objects).Error; err != nil {
+		return false, fmt.Errorf("looking into database %q: %w", name, err)
+	}
+	return objects == 0, nil
 }
 
 // UserExists looks up a user on the server. It returns the user when found,

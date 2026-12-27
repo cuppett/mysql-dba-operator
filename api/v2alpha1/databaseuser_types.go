@@ -287,6 +287,10 @@ const (
 	DatabaseUserReasonDatabaseNameTooLong = "DatabaseNameTooLong"
 	// DatabaseUserReasonGrantFailed the server rejected a GRANT.
 	DatabaseUserReasonGrantFailed = "GrantFailed"
+	// DatabaseUserReasonAccountUnclear it cannot be told which account on the
+	// server is this resource's. Nothing is changed until an administrator
+	// has resolved it.
+	DatabaseUserReasonAccountUnclear = "AccountUnclear"
 )
 
 func init() {

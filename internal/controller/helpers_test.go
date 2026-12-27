@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -69,6 +71,8 @@ type isolatedCluster struct {
 	db              *gorm.DB
 	databases       *DatabaseReconciler
 	users           *DatabaseUserReconciler
+	// statusDown makes every status write fail.
+	statusDown bool
 }
 
 const isolatedNamespace = "isolated"
@@ -88,11 +92,21 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 		Status: status,
 	}
 
+	cluster := &isolatedCluster{adminConnection: adminConnection}
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme.Scheme).
 		WithStatusSubresource(&mysqlv2alpha1.Database{}, &mysqlv2alpha1.DatabaseUser{},
 			&mysqlv2alpha1.AdminConnection{}).
 		WithObjects(append(objects, adminConnection)...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, inner client.Client, subResource string,
+				object client.Object, options ...client.SubResourceUpdateOption) error {
+				if cluster.statusDown {
+					return errInjected
+				}
+				return inner.SubResource(subResource).Update(ctx, object, options...)
+			},
+		}).
 		Build()
 
 	// Reconcilers reuse a cached connection, so a spec can inject failures
@@ -104,13 +118,11 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 	Expect(err).ToNot(HaveOccurred())
 	DeferCleanup(func() { _ = sqlDB.Close() })
 
-	return &isolatedCluster{
-		client:          fakeClient,
-		adminConnection: adminConnection,
-		db:              db,
-		databases:       &DatabaseReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections},
-		users:           &DatabaseUserReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections},
-	}
+	cluster.client = fakeClient
+	cluster.db = db
+	cluster.databases = &DatabaseReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections}
+	cluster.users = &DatabaseUserReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections}
+	return cluster
 }
 
 func requestFor(object client.Object) reconcile.Request {

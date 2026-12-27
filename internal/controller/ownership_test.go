@@ -89,12 +89,12 @@ var _ = Describe("Ownership records", func() {
 		server := serverDB()
 		DeferCleanup(forgetOnServer, server, []string{"unrecorded"}, []string{})
 
-		failWrites(cluster.db, "managed_databases")
+		cluster.failRecord(string(database.UID))
 		_, err := cluster.databases.Reconcile(ctx, requestFor(database))
 		Expect(err).To(MatchError(errInjected))
 		Expect(databaseOnServer(server, "unrecorded")).To(BeFalse())
 
-		recoverStatements(cluster.db)
+		cluster.restart()
 		_, err = cluster.databases.Reconcile(ctx, requestFor(database))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(cluster.adminConnection.DatabaseRecorded(server, database)).To(BeTrue())
@@ -106,12 +106,12 @@ var _ = Describe("Ownership records", func() {
 		server := serverDB()
 		DeferCleanup(forgetOnServer, server, []string{}, []string{"unrecorded-user"})
 
-		failWrites(cluster.db, "managed_users")
+		cluster.failRecord(string(user.UID))
 		_, err := cluster.users.Reconcile(ctx, requestFor(user))
 		Expect(err).To(MatchError(errInjected))
 		Expect(userOnServer(server, "unrecorded-user")).To(BeFalse())
 
-		recoverStatements(cluster.db)
+		cluster.restart()
 		_, err = cluster.users.Reconcile(ctx, requestFor(user))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(cluster.adminConnection.UserRecorded(server, user, "unrecorded-user")).To(BeTrue())
@@ -130,13 +130,13 @@ var _ = Describe("Ownership records", func() {
 		user.Spec.Username = "after-rename"
 		Expect(cluster.client.Update(ctx, user)).To(Succeed())
 
-		failWrites(cluster.db, "managed_users")
+		cluster.failRecord(string(user.UID))
 		_, err = cluster.users.Reconcile(ctx, requestFor(user))
 		Expect(err).To(MatchError(errInjected))
 		Expect(userOnServer(server, "before-rename")).To(BeTrue())
 		Expect(userOnServer(server, "after-rename")).To(BeFalse())
 
-		recoverStatements(cluster.db)
+		cluster.restart()
 		_, err = cluster.users.Reconcile(ctx, requestFor(user))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(userOnServer(server, "after-rename")).To(BeTrue())
