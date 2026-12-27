@@ -55,7 +55,8 @@ spec:
                   namespace:
                     description: |-
                       namespace of the AdminConnection. When empty, the namespace of the
-                      referring object is used.
+                      referring object is used. It may only be that namespace or the
+                      operator's admin namespace.
                     maxLength: 63
                     minLength: 1
                     type: string

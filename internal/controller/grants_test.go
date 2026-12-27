@@ -135,10 +135,10 @@ var _ = Describe("Database grants", func() {
 	})
 
 	It("apply only to the named database", func() {
-		createNamespace("grants-central")
 		createNamespace("grants-own")
 		createNamespace("grants-neighbor")
-		admin := createAdminConnection("grants-central", "server", "grants-own", "grants-neighbor")
+		// Shared between namespaces, so it is in the admin namespace.
+		admin := createAdminConnection("default", "grants-central", "grants-own", "grants-neighbor")
 
 		createDatabase("grants-neighbor", "neighbor", "neighbor", refTo(admin))
 		createTable(server, "neighbor")

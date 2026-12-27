@@ -120,8 +120,10 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 
 	cluster.client = fakeClient
 	cluster.db = db
-	cluster.databases = &DatabaseReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections}
-	cluster.users = &DatabaseUserReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections}
+	cluster.databases = &DatabaseReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
+		AdminNamespace: isolatedNamespace}
+	cluster.users = &DatabaseUserReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
+		AdminNamespace: isolatedNamespace}
 	return cluster
 }
 

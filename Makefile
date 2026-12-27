@@ -118,8 +118,8 @@ $(KAL): $(LOCALBIN)
 		ln -sf $(LOCALBIN)/golangci-lint-kube-api-linter $(LOCALBIN)/kube-api-linter; }
 
 .PHONY: test
-test: manifests generate fmt vet envtest ## Run tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test ./... -coverprofile cover.out
+test: manifests generate fmt vet envtest kustomize ## Run tests.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" KUSTOMIZE="$(KUSTOMIZE)" go test ./... -coverprofile cover.out
 
 ##@ Build
 
@@ -129,7 +129,7 @@ build: manifests generate fmt vet ## Build manager binary.
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd --no-webhook
+	NAMESPACE=$(POD_NAMESPACE) go run ./cmd
 
 .PHONY: docker-build
 docker-build:  ## Build docker image with the manager.

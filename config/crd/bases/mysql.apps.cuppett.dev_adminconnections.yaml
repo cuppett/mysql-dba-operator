@@ -107,10 +107,12 @@ spec:
                 type: object
               allowedNamespaces:
                 description: |-
-                  allowedNamespaces lists namespaces that may reference this
-                  AdminConnection from Database or DatabaseUser resources. The namespace
-                  of the AdminConnection itself is always allowed. Each entry is either
-                  an exact namespace name or a prefix pattern ending in `*`.
+                  allowedNamespaces lists other namespaces that may reference this
+                  AdminConnection from Database or DatabaseUser resources. It counts only
+                  on an AdminConnection in the operator's admin namespace; on any other
+                  AdminConnection it grants nothing. The namespace of the AdminConnection
+                  itself is always allowed. Each entry is either an exact namespace name
+                  or a prefix pattern ending in `*`.
                 items:
                   maxLength: 64
                   minLength: 1
