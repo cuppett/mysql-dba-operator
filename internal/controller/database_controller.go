@@ -289,90 +289,54 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 		return true
 	}
 
-	// Effective charset/collation: spec value or the server default.
-	charset := database.Spec.CharacterSet
-	if charset == "" {
-		charset = adminConnection.Status.CharacterSet
+	record := func(status metav1.ConditionStatus, reason string, message string) bool {
+		meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
+			Type:               mysqlv2alpha1.DatabaseValid,
+			Status:             status,
+			Reason:             reason,
+			Message:            message,
+			ObservedGeneration: database.Generation,
+		})
+		return status == metav1.ConditionTrue
 	}
-	collation := database.Spec.Collate
-	if collation == "" {
-		collation = adminConnection.Status.Collation
+	valid := func() bool {
+		return record(metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonValidationSucceeded,
+			"Charset and collation combination valid for this server.")
 	}
 
-	if len(adminConnection.Status.AvailableCharsets) == 0 {
+	server := &adminConnection.Status
+	if len(server.AvailableCharsets) == 0 {
 		// The admin connection has not (yet) reported server capabilities.
-		meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-			Type:               mysqlv2alpha1.DatabaseValid,
-			Status:             metav1.ConditionFalse,
-			Reason:             mysqlv2alpha1.DatabaseReasonAdminConnectionNotReady,
-			Message:            "Waiting for the AdminConnection to report server character set capabilities.",
-			ObservedGeneration: database.Generation,
-		})
-		return false
+		return record(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonAdminConnectionNotReady,
+			"Waiting for the AdminConnection to report server character set capabilities.")
 	}
 
-	for _, charsetCollationCombo := range adminConnection.Status.AvailableCharsets {
-		if charsetCollationCombo.Name != charset {
-			continue
-		}
-		for _, collationEntry := range charsetCollationCombo.Collations {
-			if collationEntry.Name != collation {
-				continue
-			}
-			if charsetCollationCombo.DefaultCollation != collation {
-				meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-					Type:               mysqlv2alpha1.DatabaseValid,
-					Status:             metav1.ConditionTrue,
-					Reason:             mysqlv2alpha1.DatabaseReasonCollationNotDefault,
-					Message:            "Collation not the default for this charset.",
-					ObservedGeneration: database.Generation,
-				})
-				return true
-			}
-			meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-				Type:               mysqlv2alpha1.DatabaseValid,
-				Status:             metav1.ConditionTrue,
-				Reason:             mysqlv2alpha1.DatabaseReasonValidationSucceeded,
-				Message:            "Charset and collation combination valid for this server.",
-				ObservedGeneration: database.Generation,
-			})
-			return true
-		}
-		// Charset found, collation not offered for it. One exception: the
-		// catalogs (SHOW COLLATION / INFORMATION_SCHEMA.COLLATIONS) do not
-		// expose every server default. MariaDB 11.4+ defaults its server
-		// collation to utf8mb4_uca1400_ai_ci, which is absent from both
-		// catalogs entirely - yet the pair the server itself reports as its
-		// defaults is valid by definition, whatever the catalog says.
-		if charset == adminConnection.Status.CharacterSet &&
-			collation == adminConnection.Status.Collation {
-			meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-				Type:               mysqlv2alpha1.DatabaseValid,
-				Status:             metav1.ConditionTrue,
-				Reason:             mysqlv2alpha1.DatabaseReasonValidationSucceeded,
-				Message:            "Charset and collation combination valid for this server.",
-				ObservedGeneration: database.Generation,
-			})
-			return true
-		}
-		meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-			Type:               mysqlv2alpha1.DatabaseValid,
-			Status:             metav1.ConditionFalse,
-			Reason:             mysqlv2alpha1.DatabaseReasonCollationNotSupported,
-			Message:            "Charset and collation combination not valid for this server.",
-			ObservedGeneration: database.Generation,
-		})
-		return false
+	charset, collation := effectiveCharset(&database.Spec, server)
+	if charset == "" {
+		return record(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCollationNotSupported,
+			"Collation not valid for this server.")
+	}
+	found := charsetNamed(server, charset)
+	if found == nil {
+		return record(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCharsetNotSupported,
+			"Charset not valid for this server.")
 	}
 
-	meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
-		Type:               mysqlv2alpha1.DatabaseValid,
-		Status:             metav1.ConditionFalse,
-		Reason:             mysqlv2alpha1.DatabaseReasonCharsetNotSupported,
-		Message:            "Charset not valid for this server.",
-		ObservedGeneration: database.Generation,
-	})
-	return false
+	// A character set's own default is valid whether or not the catalog lists
+	// it: MariaDB 11.4+ does not list its uca1400 defaults.
+	switch {
+	case collation == found.DefaultCollation:
+		return valid()
+	case listsCollation(found, collation):
+		return record(metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonCollationNotDefault,
+			"Collation not the default for this charset.")
+	// Nor need the server's own default be listed or marked as a default.
+	case charset == server.CharacterSet && collation == server.Collation:
+		return valid()
+	default:
+		return record(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCollationNotSupported,
+			"Charset and collation combination not valid for this server.")
+	}
 }
 
 func (r *DatabaseReconciler) databaseExists(loop *DatabaseLoopContext) (bool, error) {
@@ -396,26 +360,31 @@ func (r *DatabaseReconciler) databaseExists(loop *DatabaseLoopContext) (bool, er
 	return true, nil
 }
 
+// databaseUpdate alters the database when it does not have what the spec says.
+// Call it after databaseExists, which puts what the database has in the status.
 func (r *DatabaseReconciler) databaseUpdate(loop *DatabaseLoopContext) (bool, error) {
 
-	var alterQuery string
-	requireAlter := false
+	spec, status := &loop.instance.Spec, &loop.instance.Status
+	named := spec.CharacterSet != "" || spec.Collate != ""
+	wasNamed := status.AppliedCharacterSet != "" || status.AppliedCollate != ""
 
-	alterQuery = "ALTER DATABASE `" + loop.instance.Spec.Name + "`"
-	if loop.instance.Spec.CharacterSet != "" && loop.instance.Spec.CharacterSet != loop.instance.Status.CharacterSet {
-		requireAlter = true
-		alterQuery += " CHARACTER SET " + loop.instance.Spec.CharacterSet
-		loop.instance.Status.CharacterSet = loop.instance.Spec.CharacterSet
+	// With neither named, now or before, the database is left as it is.
+	requireAlter := false
+	charset, collation := "", ""
+	if named || wasNamed {
+		charset, collation = effectiveCharset(spec, &loop.adminConnection.Status)
+		requireAlter = charset != status.CharacterSet || collation != status.Collate
 	}
-	if loop.instance.Spec.Collate != "" && loop.instance.Spec.Collate != loop.instance.Status.Collate {
-		requireAlter = true
-		alterQuery += " COLLATE " + loop.instance.Spec.Collate
-		loop.instance.Status.Collate = loop.instance.Spec.Collate
+	// The server chooses what the spec leaves out, unless it names neither
+	// any longer and the server's defaults are to be put back.
+	if named {
+		charset, collation = spec.CharacterSet, spec.Collate
 	}
 
 	if requireAlter {
 		r.Log.Info("Required to alter database", "Host", loop.adminConnection.Spec.Host, "Name",
 			loop.instance.Spec.Name)
+		alterQuery := "ALTER DATABASE `" + loop.instance.Spec.Name + "`" + charsetClauses(charset, collation)
 		tx := loop.db.Exec(alterQuery)
 		if tx.Error != nil {
 			r.Log.Error(tx.Error, "Failed to alter database.", "Host", loop.adminConnection.Spec.Host,
@@ -425,23 +394,15 @@ func (r *DatabaseReconciler) databaseUpdate(loop *DatabaseLoopContext) (bool, er
 		r.Log.Info("Successfully altered database", "Host", loop.adminConnection.Spec.Host,
 			"Name", loop.instance.Spec.Name)
 	}
+	recordApplied(loop.instance)
 	_, err := r.databaseExists(loop)
 	return requireAlter, err
 }
 
 func (r *DatabaseReconciler) databaseCreate(loop *DatabaseLoopContext) (bool, error) {
 
-	var createQuery string
-
-	createQuery = "CREATE DATABASE `" + loop.instance.Spec.Name + "`"
-	if loop.instance.Spec.CharacterSet != "" {
-		createQuery += " CHARACTER SET " + loop.instance.Spec.CharacterSet
-		loop.instance.Status.CharacterSet = loop.instance.Spec.CharacterSet
-	}
-	if loop.instance.Spec.Collate != "" {
-		createQuery += " COLLATE " + loop.instance.Spec.Collate
-		loop.instance.Status.Collate = loop.instance.Spec.Collate
-	}
+	createQuery := "CREATE DATABASE `" + loop.instance.Spec.Name + "`" +
+		charsetClauses(loop.instance.Spec.CharacterSet, loop.instance.Spec.Collate)
 
 	// A first creation is noted beforehand. When the database is made again
 	// after being dropped outside the operator, its record is already there.
@@ -477,12 +438,20 @@ func (r *DatabaseReconciler) databaseCreate(loop *DatabaseLoopContext) (bool, er
 		}
 		return false, goerrors.Join(err, dropErr)
 	}
+	recordApplied(loop.instance)
 	if err := orm.DeleteDatabaseRows(loop.db, note); err != nil {
 		return false, err
 	}
 
 	exists, err := r.databaseExists(loop)
 	return exists, err
+}
+
+// recordApplied notes what of the spec the database now has. Call it only once
+// it has.
+func recordApplied(database *mysqlv2alpha1.Database) {
+	database.Status.AppliedCharacterSet = database.Spec.CharacterSet
+	database.Status.AppliedCollate = database.Spec.Collate
 }
 
 // recordDatabase notes in the ledger that the database belongs to this

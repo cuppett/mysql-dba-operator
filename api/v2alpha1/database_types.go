@@ -37,15 +37,17 @@ type DatabaseSpec struct {
 	// +required
 	Name string `json:"name,omitempty"`
 
-	// characterSet is the character set for the database. When empty, the
-	// server default is used.
+	// characterSet is the character set for the database. When empty, it is
+	// the one collate belongs to, or the server default when that is empty too.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	CharacterSet string `json:"characterSet,omitempty"`
 
 	// collate is the collation for the database. When empty, the default
-	// collation of the character set is used.
+	// collation of the character set is used. Removing both characterSet and
+	// collate after either was applied returns the database to the server
+	// defaults. A database for which neither was ever given is left as it is.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
@@ -97,6 +99,20 @@ type DatabaseStatus struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	Name string `json:"name,omitempty"`
+
+	// appliedCharacterSet is spec.characterSet as last applied to the
+	// database, unset when the spec did not give one.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	AppliedCharacterSet string `json:"appliedCharacterSet,omitempty"`
+
+	// appliedCollate is spec.collate as last applied to the database, unset
+	// when the spec did not give one.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	AppliedCollate string `json:"appliedCollate,omitempty"`
 }
 
 // Condition types for Database.
