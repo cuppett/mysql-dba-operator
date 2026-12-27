@@ -63,11 +63,13 @@ func main() {
 	var connectionCache = make(map[types.UID]*orm.ConnectionDefinition)
 	var enableHTTP2 bool
 	var secureMetrics = true
-	var adminNamespaceFlag string
+	var adminNamespaceFlag, watchNamespacesFlag string
 
 	flag.StringVar(&adminNamespaceFlag, "admin-namespace", "",
 		"The namespace whose AdminConnections may be used from other namespaces, as their allowedNamespaces says. "+
 			"Defaults to the operator's own namespace.")
+	flag.StringVar(&watchNamespacesFlag, "watch-namespaces", "",
+		"Comma separated namespaces to serve; empty means all. The admin namespace is always included.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", secureMetrics, "If the metrics endpoint should be served securely.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -89,7 +91,12 @@ func main() {
 		setupLog.Error(err, "unable to determine the admin namespace")
 		os.Exit(1)
 	}
-	setupLog.Info("using admin namespace", "namespace", adminNamespace)
+	watchNamespaces, err := parseWatchNamespaces(watchNamespacesFlag)
+	if err != nil {
+		setupLog.Error(err, "unable to determine the namespaces to watch")
+		os.Exit(1)
+	}
+	setupLog.Info("using namespaces", "admin", adminNamespace, "watched", watchNamespaces)
 
 	disableHTTP2 := func(c *tls.Config) {
 		if enableHTTP2 {
@@ -112,7 +119,7 @@ func main() {
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		Client:                 controller.ClientOptions(),
-		Cache:                  controller.CacheOptions(),
+		Cache:                  controller.CacheOptions(adminNamespace, watchNamespaces),
 		Metrics:                metricsOptions,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,

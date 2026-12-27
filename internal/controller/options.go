@@ -32,9 +32,11 @@ func ClientOptions() client.Options {
 	return client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&v1.Secret{}}}}
 }
 
-// CacheOptions is what the manager's cache is built with.
-func CacheOptions() cache.Options {
-	return cache.Options{
+// CacheOptions is what the manager's cache is built with. With no
+// watchNamespaces it covers the whole cluster; otherwise only those and the
+// admin namespace, so that the operator needs no access to any other.
+func CacheOptions(adminNamespace string, watchNamespaces []string) cache.Options {
+	options := cache.Options{
 		// A read of something nothing watches fails, rather than starting to
 		// cache every object of its kind.
 		ReaderFailOnMissingInformer: true,
@@ -42,6 +44,16 @@ func CacheOptions() cache.Options {
 			&v1.Secret{}: {Transform: stripSecretMetadata},
 		},
 	}
+	if len(watchNamespaces) > 0 {
+		options.DefaultNamespaces = map[string]cache.Config{}
+		for _, namespace := range append([]string{adminNamespace}, watchNamespaces...) {
+			// An empty name would mean every namespace.
+			if namespace != "" {
+				options.DefaultNamespaces[namespace] = cache.Config{}
+			}
+		}
+	}
+	return options
 }
 
 // stripSecretMetadata removes what can repeat a Secret's contents before it is

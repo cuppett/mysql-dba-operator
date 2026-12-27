@@ -3,8 +3,38 @@ package main
 import (
 	"errors"
 	"io/fs"
+	"slices"
 	"testing"
 )
+
+func TestParseWatchNamespaces(t *testing.T) {
+
+	tests := []struct {
+		value   string
+		want    []string
+		wantErr bool
+	}{
+		{value: "", want: nil},
+		{value: "  ", want: nil},
+		{value: "one", want: []string{"one"}},
+		{value: " one , two,one", want: []string{"one", "two"}},
+		{value: ",", wantErr: true},
+		{value: "one,", wantErr: true},
+		{value: "one,,two", wantErr: true},
+		{value: "one,Not_A_Namespace", wantErr: true},
+		{value: "one;two", wantErr: true},
+	}
+
+	for _, test := range tests {
+		got, err := parseWatchNamespaces(test.value)
+		if (err != nil) != test.wantErr {
+			t.Errorf("%q: error = %v, wanted an error: %v", test.value, err, test.wantErr)
+		}
+		if !slices.Equal(got, test.want) {
+			t.Errorf("%q: got %q, want %q", test.value, got, test.want)
+		}
+	}
+}
 
 func TestResolveAdminNamespace(t *testing.T) {
 

@@ -101,7 +101,7 @@ var _ = BeforeSuite(func() {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:         scheme.Scheme,
 		Client:         ClientOptions(),
-		Cache:          CacheOptions(),
+		Cache:          CacheOptions("default", nil),
 		LeaderElection: false,
 		Metrics:        metricsOptions,
 	})
