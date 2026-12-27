@@ -60,7 +60,9 @@ func appliedFrom(instance *mysqlv2alpha1.DatabaseUser, ref *v1.SecretKeySelector
 }
 
 // readPassword reads the password Secret, generating it first when there is
-// none. It leaves loop.noPassword set when there is no password to apply.
+// none, unless its password has been applied before and generate does not ask
+// for a replacement. It leaves loop.noPassword set when there is no password to
+// apply.
 func (r *DatabaseUserReconciler) readPassword(ctx context.Context, loop *UserLoopContext) error {
 
 	ref := passwordRef(loop.instance)
@@ -71,6 +73,13 @@ func (r *DatabaseUserReconciler) readPassword(ctx context.Context, loop *UserLoo
 	var err error
 	loop.secret, err = mysqlv2alpha1.GetSecret(ctx, r.Client, loop.instance.Namespace, ref)
 	if errors.IsNotFound(err) {
+		if appliedFrom(loop.instance, ref) && loop.instance.Spec.Authentication.Generate == nil {
+			loop.noPassword = &missingPassword{
+				reason:  mysqlv2alpha1.DatabaseUserReasonSecretNotFound,
+				message: fmt.Sprintf("Secret %q does not exist.", ref.Name),
+			}
+			return nil
+		}
 		loop.secret, err = r.createSecret(ctx, loop)
 	}
 	if err != nil {
@@ -112,7 +121,8 @@ func reportPassword(loop *UserLoopContext) {
 
 	// Any other reason is not this function's to remove.
 	found := meta.FindStatusCondition(status.Conditions, mysqlv2alpha1.DatabaseUserValid)
-	if found == nil || found.Reason != mysqlv2alpha1.DatabaseUserReasonPasswordMissing {
+	if found == nil || (found.Reason != mysqlv2alpha1.DatabaseUserReasonPasswordMissing &&
+		found.Reason != mysqlv2alpha1.DatabaseUserReasonSecretNotFound) {
 		return
 	}
 	meta.RemoveStatusCondition(&status.Conditions, mysqlv2alpha1.DatabaseUserValid)
