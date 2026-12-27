@@ -115,6 +115,13 @@ mysql> describe zz_dba_operator.managed_users;
 6 rows in set (0.00 sec)
 </pre>
 
+The row whose <code>uuid</code> is a resource's UID says what belongs to it.
+Before creating or renaming anything the operator writes a short-lived row,
+with a <code>uuid</code> beginning <code>cr:</code> or <code>rn:</code>, naming what is
+about to exist, so that an interrupted step is finished on a later pass. An
+account is taken over this way only while it has no privileges, and a
+database only while it is empty.
+
 ### Database
 
 Once you have an <code>AdminConnection</code> resource, you can create a
@@ -157,6 +164,13 @@ create users and control a few attributes and permissions for the user.
 This object drives <sql>CREATE USER</sql>, <sql>ALTER USER</sql> and
 <sql>RENAME USER</sql> operations within the database — renaming the user
 in the spec renames it on the server.
+
+If it cannot be told which account on the server is the resource's, the
+operator changes nothing. <code>status.message</code> says what an administrator
+has to do, and <code>PermissionsGranted</code> is <code>False</code> with reason
+<code>AccountUnclear</code>. This happens when, after an interrupted rename,
+accounts with both the old and the new name exist, or when the recorded
+account is gone and an unrecorded one has the name in <code>spec.username</code>.
 
 Sample:
 

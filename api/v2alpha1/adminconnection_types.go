@@ -484,7 +484,9 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, database *Database)
 
 	mine := false
 	for _, record := range records {
-		if !naming.SameName(record.DatabaseName, database.Spec.Name) {
+		// The resource's own note of a step in hand is not yet a record.
+		if !naming.SameName(record.DatabaseName, database.Spec.Name) ||
+			record.Uuid == orm.CreateKey(string(database.UID)) {
 			continue
 		}
 		if record.Uuid != string(database.UID) {
@@ -538,7 +540,9 @@ func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, user *DatabaseUser, nam
 
 	mine := false
 	for _, record := range records {
-		if record.Username != name {
+		// The resource's own notes of steps in hand are not yet records.
+		if record.Username != name || record.Uuid == orm.CreateKey(string(user.UID)) ||
+			record.Uuid == orm.RenameKey(string(user.UID)) {
 			continue
 		}
 		if record.Uuid != string(user.UID) {
