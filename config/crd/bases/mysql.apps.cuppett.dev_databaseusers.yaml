@@ -67,7 +67,11 @@ spec:
                 - name
                 type: object
               authentication:
-                description: authentication configures how the user authenticates.
+                description: |-
+                  authentication configures how the user authenticates. An account is
+                  created only with a secretRef, or with a plugin which needs no password.
+                  Removing it from a user that has an account leaves the account's password
+                  as it is.
                 properties:
                   generate:
                     description: |-
@@ -116,7 +120,9 @@ spec:
                       or caching_sha2_password). When empty, the server default plugin is
                       used. The value is shape-validated at admission; a plugin the server
                       does not support fails when the change is applied and is retried
-                      by the reconciler.
+                      by the reconciler. The server's own password plugins
+                      (mysql_native_password, mysql_old_password, caching_sha2_password,
+                      sha256_password, ed25519 and parsec) need secretRef.
                     maxLength: 64
                     minLength: 1
                     type: string
@@ -126,7 +132,8 @@ spec:
                   secretRef:
                     description: |-
                       secretRef references the secret key holding the password (or auth
-                      string) for the user.
+                      string) for the user. It is required unless plugin names a plugin which
+                      needs no password.
                     properties:
                       key:
                         description: The key of the secret to select from.  Must be
@@ -277,7 +284,9 @@ spec:
                       or caching_sha2_password). When empty, the server default plugin is
                       used. The value is shape-validated at admission; a plugin the server
                       does not support fails when the change is applied and is retried
-                      by the reconciler.
+                      by the reconciler. The server's own password plugins
+                      (mysql_native_password, mysql_old_password, caching_sha2_password,
+                      sha256_password, ed25519 and parsec) need secretRef.
                     maxLength: 64
                     minLength: 1
                     type: string
@@ -287,7 +296,8 @@ spec:
                   secretRef:
                     description: |-
                       secretRef references the secret key holding the password (or auth
-                      string) for the user.
+                      string) for the user. It is required unless plugin names a plugin which
+                      needs no password.
                     properties:
                       key:
                         description: The key of the secret to select from.  Must be

@@ -151,8 +151,10 @@ func isolatedUser(username string, permissions ...mysqlv2alpha1.DatabasePermissi
 			Finalizers: []string{userFinalizer},
 		},
 		Spec: mysqlv2alpha1.DatabaseUserSpec{
-			AdminConnection:     mysqlv2alpha1.AdminConnectionRef{Name: "server"},
-			Username:            username,
+			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
+			Username:        username,
+			// An account needs a way to authenticate.
+			Authentication:      generatedPassword(username),
 			DatabasePermissions: permissions,
 		},
 		Status: mysqlv2alpha1.DatabaseUserStatus{Username: username},

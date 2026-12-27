@@ -286,6 +286,17 @@ whose requirement was never set through it is left as it is.
 
 <code>authentication</code> configures how the user authenticates:
 
+* **An account is created only with a way to authenticate:** a
+  <code>secretRef</code>, or a <code>plugin</code> which needs no password held
+  by the server (such as <code>unix_socket</code> or <code>auth_socket</code>).
+  Otherwise the user reports <code>Valid=False</code> with reason
+  <code>AuthenticationMissing</code>. The server's own password plugins
+  (<code>mysql_native_password</code>, <code>mysql_old_password</code>,
+  <code>caching_sha2_password</code>, <code>sha256_password</code>,
+  <code>ed25519</code>, <code>parsec</code>) need a <code>secretRef</code>. A
+  plugin not in this list is allowed. An account that already exists is left
+  as it is, with its password and its grants, when the spec no longer says how
+  it authenticates, and it is not made again without one if it is dropped.
 * <code>secretRef</code> references a <code>v1.Secret</code> key holding the **plaintext**
   password. Provisioning pre-hashed auth strings — a v1alpha1 feature
   that relied on deprecated server syntax — is no longer supported.

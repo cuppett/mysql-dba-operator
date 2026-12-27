@@ -38,7 +38,10 @@ type DatabaseUserSpec struct {
 	// +required
 	Username string `json:"username,omitempty"`
 
-	// authentication configures how the user authenticates.
+	// authentication configures how the user authenticates. An account is
+	// created only with a secretRef, or with a plugin which needs no password.
+	// Removing it from a user that has an account leaves the account's password
+	// as it is.
 	// +optional
 	Authentication *DatabaseUserAuthentication `json:"authentication,omitempty"`
 
@@ -63,7 +66,8 @@ type DatabaseUserSpec struct {
 // user.
 type DatabaseUserAuthentication struct {
 	// secretRef references the secret key holding the password (or auth
-	// string) for the user.
+	// string) for the user. It is required unless plugin names a plugin which
+	// needs no password.
 	// +optional
 	SecretRef *v1.SecretKeySelector `json:"secretRef,omitempty"`
 
@@ -71,7 +75,9 @@ type DatabaseUserAuthentication struct {
 	// or caching_sha2_password). When empty, the server default plugin is
 	// used. The value is shape-validated at admission; a plugin the server
 	// does not support fails when the change is applied and is retried
-	// by the reconciler.
+	// by the reconciler. The server's own password plugins
+	// (mysql_native_password, mysql_old_password, caching_sha2_password,
+	// sha256_password, ed25519 and parsec) need secretRef.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
@@ -256,9 +262,10 @@ type DatabaseUserList struct {
 
 // Condition types for DatabaseUser.
 const (
-	// DatabaseUserValid is False while something the spec refers to cannot be
-	// used: the AdminConnection does not permit this namespace, or there is no
-	// password to apply. It is removed once the cause is gone.
+	// DatabaseUserValid is False while the spec cannot be carried out: the
+	// AdminConnection does not permit this namespace, or there is no way to
+	// authenticate or no password to apply. It is removed once the cause is
+	// gone.
 	DatabaseUserValid = "Valid"
 	// DatabaseUserPermissionsGranted indicates whether every entry in
 	// spec.databasePermissions is granted on the server. An entry that cannot
@@ -271,6 +278,10 @@ const (
 	// DatabaseUserReasonNamespaceNotPermitted the referring namespace is not
 	// permitted to use the admin connection.
 	DatabaseUserReasonNamespaceNotPermitted = "NamespaceNotPermitted"
+	// DatabaseUserReasonAuthenticationMissing spec.authentication gives neither
+	// a secretRef nor a plugin which needs no password. No account is created,
+	// and one that exists is left as it is.
+	DatabaseUserReasonAuthenticationMissing = "AuthenticationMissing"
 	// DatabaseUserReasonPasswordMissing the password Secret lacks the key in
 	// spec.authentication.secretRef, or its value is empty. The account's
 	// password is left as it is, and no account is created.
