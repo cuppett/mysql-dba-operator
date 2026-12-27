@@ -150,6 +150,14 @@ surfaced as the <code>Valid</code> status condition, with reasons such as
 <code>CharsetNotSupported</code>, <code>CollationNotSupported</code> and
 <code>CollationNotDefault</code>.
 
+When deleting a <code>Database</code>, the operator keeps the finalizer and
+retries if it cannot connect to the server, drop the database or remove
+the ownership record. Restore connectivity or credentials to let cleanup
+finish. If the referenced <code>AdminConnection</code> no longer exists
+or no longer permits the namespace, the operator releases the finalizer
+without contacting the server. In that case, check the database and its
+<code>zz_dba_operator.managed_databases</code> row for manual cleanup.
+
 ### DatabaseUser
 
 Finally, you can create a <code>DatabaseUser</code> resource to programmatically
