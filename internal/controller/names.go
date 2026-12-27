@@ -1,0 +1,180 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Who keeps a name.
+//
+// A database or account name stays with the resource the ledger records it for
+// while that resource exists, even when the database or account is gone from
+// the server. Only then does another resource get it. This is asked wherever a
+// name is about to be given to something: creation and renaming. The note of a
+// creation not yet recorded keeps nothing.
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
+	"github.com/cuppett/mysql-dba-operator/orm"
+)
+
+// What the status says when a name is not the resource's. None says whose it
+// is, or where.
+const (
+	messageNoPermission        = "No permission to this database."
+	messageNoOwnership         = "Ownership failed. Unable to update user."
+	messageInvalidUsername     = "Invalid username specified."
+	messageDatabaseNameUnknown = "Database name not taken: it is recorded, and its owner cannot be looked up."
+	messageUsernameUnknown     = "User name not taken: it is recorded, and its owner cannot be looked up."
+)
+
+var (
+	// errNameKept means another resource keeps the name.
+	errNameKept = errors.New("another resource keeps the name")
+	// errNameUnknown means the name is recorded for a resource which could not
+	// be looked up, so whether it still exists is not known.
+	errNameUnknown = errors.New("the resource recorded for the name cannot be looked up")
+)
+
+// ledgerRow is a ledger row's key and the resource it was written for.
+type ledgerRow struct {
+	key, namespace, name string
+}
+
+// keptByAnother returns errNameKept when a row keeps the name: its resource
+// exists, and holds says the resource of that UID still has it by this row.
+// object makes an empty one of the kind. A row whose resource is gone, or whose
+// namespace and name now belong to another object, keeps nothing.
+func keptByAnother(ctx context.Context, reader client.Reader, rows []ledgerRow,
+	object func() client.Object, holds func(row ledgerRow, uid string) (bool, error)) error {
+
+	var unknown error
+	for _, row := range rows {
+		owner := object()
+		err := reader.Get(ctx, types.NamespacedName{Namespace: row.namespace, Name: row.name}, owner)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			unknown = fmt.Errorf("%w: %w", errNameUnknown, err)
+			continue
+		}
+		kept, err := holds(row, string(owner.GetUID()))
+		if err != nil {
+			return err
+		}
+		if kept {
+			return fmt.Errorf("%w: %s/%s", errNameKept, row.namespace, row.name)
+		}
+	}
+	return unknown
+}
+
+// nameFree returns nil when the database name is this resource's to take,
+// errNameKept or errNameUnknown when it is not, and any other error when the
+// ledger could not be read.
+func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopContext) error {
+
+	naming, err := orm.ReadGrantNaming(loop.db)
+	if err != nil {
+		return err
+	}
+	records, err := orm.DatabaseRecords(loop.db, loop.instance.Spec.Name)
+	if err != nil {
+		return err
+	}
+
+	uid := string(loop.instance.UID)
+	var others []ledgerRow
+	for _, record := range records {
+		if !naming.SameName(record.DatabaseName, loop.instance.Spec.Name) || orm.IsCreateKey(record.Uuid) {
+			continue
+		}
+		// The recorded owner makes its own database again.
+		if record.Uuid == uid {
+			return nil
+		}
+		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name})
+	}
+	return keptByAnother(ctx, r.Client, others, func() client.Object { return &mysqlv2alpha1.Database{} },
+		func(row ledgerRow, uid string) (bool, error) { return row.key == uid, nil })
+}
+
+// nameFree is, for the user name, as DatabaseReconciler.nameFree.
+func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopContext, username string) error {
+
+	records, err := orm.UserRecords(loop.db, username)
+	if err != nil {
+		return err
+	}
+
+	uid := string(loop.instance.UID)
+	var others []ledgerRow
+	for _, record := range records {
+		if record.Username != username || orm.IsCreateKey(record.Uuid) || record.Uuid == orm.RenameKey(uid) {
+			continue
+		}
+		// The recorded owner makes its own account again.
+		if record.Uuid == uid {
+			return nil
+		}
+		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name})
+	}
+	return keptByAnother(ctx, r.Client, others, func() client.Object { return &mysqlv2alpha1.DatabaseUser{} },
+		func(row ledgerRow, uid string) (bool, error) { return accountMayBe(loop, row, uid, username) })
+}
+
+// accountMayBe reports whether the other user's row still keeps the name. A
+// rename in hand has two names, the recorded one and the one being given: each
+// is kept unless the server shows the account to be under the other.
+func accountMayBe(loop *UserLoopContext, row ledgerRow, uid string, username string) (bool, error) {
+
+	rows, err := orm.UserRows(loop.db, uid, orm.RenameKey(uid))
+	if err != nil {
+		return false, err
+	}
+	var other string
+	switch row.key {
+	case uid:
+		other = rows[orm.RenameKey(uid)].Username
+	case orm.RenameKey(uid):
+		other = rows[uid].Username
+	default:
+		return false, nil
+	}
+	if other == "" || other == username {
+		return true, nil
+	}
+
+	there, err := orm.UserExists(loop.db, other)
+	if err != nil || there == nil {
+		return true, err
+	}
+	// The other name has an account. For the name being given, that means the
+	// rename has not happened; for the recorded one, that it has, unless the
+	// account is still under this name as well.
+	if row.key != uid {
+		return false, nil
+	}
+	here, err := orm.UserExists(loop.db, username)
+	return here != nil, err
+}

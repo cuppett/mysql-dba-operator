@@ -220,6 +220,9 @@ func UserRecords(gormDB *gorm.DB, name string) ([]ManagedUser, error) {
 // what it names.
 func CreateKey(uid string) string { return intentKey("cr:", uid) }
 
+// IsCreateKey reports whether the key is one CreateKey gives.
+func IsCreateKey(key string) bool { return strings.HasPrefix(key, "cr:") }
+
 // RenameKey is the key of the row noting that a resource is about to rename its
 // account to the one it names.
 func RenameKey(uid string) string { return intentKey("rn:", uid) }

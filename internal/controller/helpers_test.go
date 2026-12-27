@@ -159,6 +159,16 @@ func isolatedUser(username string, permissions ...mysqlv2alpha1.DatabasePermissi
 	}
 }
 
+// generatedPassword asks for a password which the operator generates into the
+// named Secret.
+func generatedPassword(secretName string) *mysqlv2alpha1.DatabaseUserAuthentication {
+	return &mysqlv2alpha1.DatabaseUserAuthentication{
+		SecretRef: &v1.SecretKeySelector{
+			LocalObjectReference: v1.LocalObjectReference{Name: secretName}, Key: "password",
+		},
+	}
+}
+
 // isolatedUserWithPassword is an isolatedUser whose password comes from a
 // Secret it already controls.
 func isolatedUserWithPassword(username string, password string,

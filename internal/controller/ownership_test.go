@@ -42,7 +42,7 @@ var _ = Describe("Password Secret ownership", func() {
 
 var _ = Describe("Ownership records", func() {
 
-	It("belong to whoever created the database last", func(ctx SpecContext) {
+	It("keep a database name for its owner while it exists, then pass it on", func(ctx SpecContext) {
 		first := isolatedDatabase("first-owner", "handover")
 		second := isolatedDatabase("second-owner", "handover")
 		cluster := newIsolatedCluster(first, second)
@@ -55,17 +55,23 @@ var _ = Describe("Ownership records", func() {
 		_, err = cluster.databases.Reconcile(ctx, requestFor(second))
 		Expect(err).ToNot(HaveOccurred())
 
-		Expect(cluster.adminConnection.DatabaseRecorded(server, first)).To(BeFalse())
+		Expect(databaseOnServer(server, "handover")).To(BeFalse())
+		Expect(cluster.adminConnection.DatabaseRecorded(server, first)).To(BeTrue())
+		Expect(cluster.client.Get(ctx, requestFor(second).NamespacedName, second)).To(Succeed())
+		Expect(second.Status.Message).To(Equal("No permission to this database."))
+
+		cluster.deleteResource(first)
+		Expect(cluster.reconcile(first)).To(Succeed())
+		Expect(cluster.gone(first)).To(BeTrue())
+		_, err = cluster.databases.Reconcile(ctx, requestFor(second))
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(databaseOnServer(server, "handover")).To(BeTrue())
 		Expect(cluster.adminConnection.DatabaseRecorded(server, second)).To(BeTrue())
 		Expect(orm.DatabaseRecords(server, "handover")).To(HaveLen(1))
-
-		_, err = cluster.databases.Reconcile(ctx, requestFor(first))
-		Expect(err).ToNot(HaveOccurred())
-		Expect(cluster.client.Get(ctx, requestFor(first).NamespacedName, first)).To(Succeed())
-		Expect(first.Status.Message).To(Equal("No permission to this database."))
 	})
 
-	It("belong to whoever created the user last", func(ctx SpecContext) {
+	It("keep a user name for its owner while it exists, then pass it on", func(ctx SpecContext) {
 		first := isolatedUser("handover-user")
 		second := isolatedUser("handover-user")
 		second.ObjectMeta = metav1.ObjectMeta{
@@ -82,7 +88,17 @@ var _ = Describe("Ownership records", func() {
 		_, err = cluster.users.Reconcile(ctx, requestFor(second))
 		Expect(err).ToNot(HaveOccurred())
 
-		Expect(cluster.adminConnection.UserRecorded(server, first, "handover-user")).To(BeFalse())
+		Expect(userOnServer(server, "handover-user")).To(BeFalse())
+		Expect(cluster.adminConnection.UserRecorded(server, first, "handover-user")).To(BeTrue())
+		Expect(cluster.fetch(second).Status.Message).To(Equal("Ownership failed. Unable to update user."))
+
+		cluster.deleteResource(cluster.fetch(first))
+		Expect(cluster.reconcile(first)).To(Succeed())
+		Expect(cluster.gone(first)).To(BeTrue())
+		_, err = cluster.users.Reconcile(ctx, requestFor(second))
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(userOnServer(server, "handover-user")).To(BeTrue())
 		Expect(cluster.adminConnection.UserRecorded(server, second, "handover-user")).To(BeTrue())
 		Expect(orm.UserRecords(server, "handover-user")).To(HaveLen(1))
 	})

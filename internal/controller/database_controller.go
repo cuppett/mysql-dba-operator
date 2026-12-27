@@ -239,8 +239,10 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 
 		var serverErr error
 		if !exists {
-			created, createErr := r.databaseCreate(&loop)
-			if createErr != nil {
+			created, createErr := r.databaseCreate(ctx, &loop)
+			if refusal := r.refusedName(&loop, createErr); refusal != "" {
+				loop.instance.Status.Message = refusal
+			} else if createErr != nil {
 				serverErr = createErr
 				loop.instance.Status.Message = "Failed to create database"
 			} else if created {
@@ -259,7 +261,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 				loop.instance.Status.Message = "Database in sync"
 			}
 		} else {
-			loop.instance.Status.Message = "No permission to this database."
+			loop.instance.Status.Message = messageNoPermission
 		}
 
 		// Written only when there is news. A write reconciles the Database
@@ -403,10 +405,32 @@ func (r *DatabaseReconciler) databaseUpdate(loop *DatabaseLoopContext) (bool, er
 	return requireAlter, err
 }
 
-func (r *DatabaseReconciler) databaseCreate(loop *DatabaseLoopContext) (bool, error) {
+// refusedName returns the status message when err says the database name is not
+// this resource's to take, and logs why.
+func (r *DatabaseReconciler) refusedName(loop *DatabaseLoopContext, err error) string {
+	message := ""
+	switch {
+	case goerrors.Is(err, errNameKept):
+		message = messageNoPermission
+	case goerrors.Is(err, errNameUnknown):
+		message = messageDatabaseNameUnknown
+	default:
+		return ""
+	}
+	r.Log.Info("Database name not taken.", "Database", client.ObjectKeyFromObject(loop.instance),
+		"Name", loop.instance.Spec.Name, "reason", err.Error())
+	return message
+}
+
+func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseLoopContext) (bool, error) {
 
 	createQuery := "CREATE DATABASE `" + loop.instance.Spec.Name + "`" +
 		charsetClauses(loop.instance.Spec.CharacterSet, loop.instance.Spec.Collate)
+
+	// Asked here, as creating writes over every other row for the name.
+	if err := r.nameFree(ctx, loop); err != nil {
+		return false, err
+	}
 
 	// A first creation is noted beforehand. When the database is made again
 	// after being dropped outside the operator, its record is already there.
