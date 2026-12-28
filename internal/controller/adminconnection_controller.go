@@ -62,6 +62,9 @@ type AdminConnectionReconciler struct {
 	Limits orm.ConnectionLimits
 	// OperatorNamespace is the operator's own namespace, never reconciled.
 	OperatorNamespace string
+	// ClusterID identifies this cluster in the ownership ledger, stamped when
+	// the control database is migrated.
+	ClusterID string
 }
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections,verbs=get;list;watch
@@ -135,7 +138,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	// Establish the database connection
-	db, err := instance.GetDatabaseConnectionWithin(ctx, r.Client, r.Connections, r.Limits)
+	db, err := instance.GetDatabaseConnectionWithin(ctx, r.Client, r.ClusterID, r.Connections, r.Limits)
 	if err != nil {
 		instance.Status.Message = "Failed to connect or ping database"
 		var refused *orm.SessionError

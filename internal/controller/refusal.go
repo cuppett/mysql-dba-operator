@@ -39,6 +39,10 @@ var errNoOperatorNamespace = errors.New("the operator namespace is not set")
 // namespace is the operator's own namespace.
 var errAdminIsOperatorNamespace = errors.New("the admin namespace must differ from the operator namespace")
 
+// errNoClusterID stops a ledger-using controller from starting without a cluster
+// identity, which would scope every ownership row to the empty cluster id.
+var errNoClusterID = errors.New("the cluster id is not set")
+
 // clearRefusal removes the report that the namespace may not use the
 // AdminConnection once that is no longer so, and reports whether there was one.
 // adminErr is what GetAdminConnection returned in this pass; after any error

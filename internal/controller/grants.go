@@ -344,7 +344,7 @@ func (r *DatabaseUserReconciler) planGrants(ctx context.Context, loop *UserLoopC
 			continue
 		}
 
-		recorded, err := loop.adminConnection.DatabaseRecorded(loop.db, database)
+		recorded, err := loop.adminConnection.DatabaseRecorded(loop.db, loop.clusterID, database)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -474,7 +474,7 @@ func (r *DatabaseUserReconciler) confirmGrant(loop *UserLoopContext, account str
 	}
 	recorded := false
 	if schema != nil {
-		recorded, err = loop.adminConnection.DatabaseRecorded(loop.db, want.database)
+		recorded, err = loop.adminConnection.DatabaseRecorded(loop.db, loop.clusterID, want.database)
 		if err != nil {
 			return err
 		}

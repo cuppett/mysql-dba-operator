@@ -61,6 +61,9 @@ type DatabaseUserReconciler struct {
 	AdminNamespace string
 	// OperatorNamespace is the operator's own namespace, never reconciled.
 	OperatorNamespace string
+	// ClusterID identifies this cluster in the ownership ledger. Every ledger
+	// read and write is scoped by it.
+	ClusterID string
 	// RateLimiter spaces out retries; nil means no further apart than
 	// recheckInterval.
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
@@ -82,6 +85,8 @@ type UserLoopContext struct {
 	// noPassword, when set, says why there is no password to apply.
 	noPassword *missingPassword
 	db         *gorm.DB
+	// clusterID scopes every ledger read and write to this cluster.
+	clusterID string
 	// recorded is the account the ledger shows to be the resource's own.
 	recorded string
 	// plugin is the one the server reports for the account, when it exists.
@@ -130,7 +135,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	_ = r.Log.WithValues("databaseuser", req.NamespacedName)
 
-	loop := UserLoopContext{secret: nil}
+	loop := UserLoopContext{secret: nil, clusterID: r.ClusterID}
 
 	// Fetch the Database instance
 	loop.instance = &mysqlv2alpha1.DatabaseUser{}
@@ -167,8 +172,8 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	abandon := abandonable(loop.adminConnection, adminErr)
 	if adminErr == nil && loop.adminConnection != nil {
 		// Grabbing actual database connection here.
-		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionWithin(ctx, r.Client, r.Connections,
-			r.Limits)
+		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionWithin(ctx, r.Client, r.ClusterID,
+			r.Connections, r.Limits)
 		if adminErr != nil {
 			// This could be temporary, we have no way to really know.
 			loop.adminConnection = nil
@@ -276,7 +281,7 @@ func (r *DatabaseUserReconciler) keepGrants(ctx context.Context, loop *UserLoopC
 	if err != nil || user == nil {
 		return false, err
 	}
-	recorded, err := loop.adminConnection.UserRecorded(loop.db, loop.instance, username)
+	recorded, err := loop.adminConnection.UserRecorded(loop.db, loop.clusterID, loop.instance, username)
 	if err != nil || !recorded {
 		return false, err
 	}
@@ -300,7 +305,7 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 	claimable := false
 	invalid := messageInvalidUsername
 	if loop.instance.Status.Username == "" {
-		claimable, err = loop.adminConnection.UserMine(loop.db, loop.instance)
+		claimable, err = loop.adminConnection.UserMine(loop.db, loop.clusterID, loop.instance)
 		if err != nil {
 			return err
 		}
@@ -345,7 +350,7 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 	}
 	mine := false
 	if exists {
-		mine, err = loop.adminConnection.UserMine(loop.db, loop.instance)
+		mine, err = loop.adminConnection.UserMine(loop.db, loop.clusterID, loop.instance)
 		if err != nil {
 			return err
 		}
@@ -500,7 +505,7 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 	err = r.runStmt(loop, createQuery, params...)
 	if err != nil {
 		if serverRefused(err) && !(noted && mayHaveBeenMade(loop, loop.instance.Status.Username)) {
-			err = goerrors.Join(err, orm.DeleteUserRows(loop.db, note))
+			err = goerrors.Join(err, orm.DeleteUserRows(loop.db, loop.clusterID, note))
 		}
 		return false, err
 	}
@@ -514,12 +519,12 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 		// now, so drop it and start over.
 		dropErr := r.runStmt(loop, "DROP USER '"+mysqlv2alpha1.Escape(loop.instance.Status.Username)+"'")
 		if dropErr == nil {
-			dropErr = orm.DeleteUserRows(loop.db, note)
+			dropErr = orm.DeleteUserRows(loop.db, loop.clusterID, note)
 		}
 		return false, goerrors.Join(err, dropErr)
 	}
 	pluginErr := recordNewAuthentication(loop)
-	noteErr := orm.DeleteUserRows(loop.db, note)
+	noteErr := orm.DeleteUserRows(loop.db, loop.clusterID, note)
 
 	_, err = r.syncGrants(ctx, loop)
 	return true, goerrors.Join(pluginErr, noteErr, err)
@@ -551,7 +556,7 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 			moved := noted && mayHaveBeenMade(loop, loop.instance.Spec.Username) &&
 				!mayHaveBeenMade(loop, loop.instance.Status.Username)
 			if serverRefused(err) && !moved {
-				err = goerrors.Join(err, orm.DeleteUserRows(loop.db, note))
+				err = goerrors.Join(err, orm.DeleteUserRows(loop.db, loop.clusterID, note))
 			}
 			return false, err
 		}
@@ -566,14 +571,14 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 			revertErr := r.runStmt(loop, "RENAME USER '"+mysqlv2alpha1.Escape(loop.instance.Spec.Username)+
 				"' TO '"+mysqlv2alpha1.Escape(loop.instance.Status.Username)+"'")
 			if revertErr == nil {
-				revertErr = orm.DeleteUserRows(loop.db, note)
+				revertErr = orm.DeleteUserRows(loop.db, loop.clusterID, note)
 			}
 			return false, goerrors.Join(err, revertErr)
 		}
 		loop.instance.Status.Username = loop.instance.Spec.Username
 		loop.instance.Status.Message = "User renamed"
 
-		return true, orm.DeleteUserRows(loop.db, note)
+		return true, orm.DeleteUserRows(loop.db, loop.clusterID, note)
 	}
 
 	// Grants were already synced, by keepGrants.
@@ -785,7 +790,9 @@ func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, ar
 // This is the finalizer which will DROP the user from the server. The account
 // this resource is using, status.username, is dropped when it is recorded as
 // its own, and so is what a step still noted was to make, unless another
-// resource claims the name. It returns nil once the finalizer may be removed.
+// resource claims the name. A tombstone keeps each dropped owned name for this
+// namespace: only a resource here may take it again. It returns nil once the
+// finalizer may be removed.
 func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 
 	uid := string(loop.instance.UID)
@@ -806,7 +813,7 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 		if err != nil {
 			return err
 		}
-		recorded, err = loop.adminConnection.UserRecorded(loop.db, loop.instance, username)
+		recorded, err = loop.adminConnection.UserRecorded(loop.db, loop.clusterID, loop.instance, username)
 		if err != nil {
 			return err
 		}
@@ -844,7 +851,25 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 		}
 	}
 
-	return orm.DeleteUserRows(loop.db, keys...)
+	// The tombstone keeps the name for this namespace, with the owner row's
+	// created_at, so a later resource here resumes the name's history. A name
+	// only noted, never recorded, was never owned and leaves no tombstone.
+	if recorded {
+		rows, err := orm.UserRows(loop.db, loop.clusterID, uid)
+		if err != nil {
+			return err
+		}
+		owner := rows[uid]
+		owner.Uuid = uid
+		owner.Namespace = loop.instance.Namespace
+		owner.Name = loop.instance.Name
+		owner.Username = username
+		if err := orm.TombstoneUser(loop.db, loop.clusterID, owner); err != nil {
+			return err
+		}
+	}
+
+	return orm.DeleteUserRows(loop.db, loop.clusterID, keys...)
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -858,6 +883,9 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.AdminNamespace == r.OperatorNamespace {
 		return errAdminIsOperatorNamespace
+	}
+	if r.ClusterID == "" {
+		return errNoClusterID
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.DatabaseUser{}).
