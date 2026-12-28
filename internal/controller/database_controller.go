@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	goerrors "errors"
+	"fmt"
 	"strconv"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -280,7 +281,8 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 			// An existing database is ours when the ledger records it for us,
 			// or when a tombstone/reservation of this namespace authorizes us
 			// to adopt it.
-			adopt, err = loop.adminConnection.DatabaseAdoptable(loop.db, loop.clusterID, loop.instance)
+			adopt, err = loop.adminConnection.DatabaseAdoptable(loop.db, loop.clusterID, loop.instance,
+				r.databaseGone(ctx))
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -531,6 +533,11 @@ func (r *DatabaseReconciler) refusedName(loop *DatabaseLoopContext, err error) s
 	switch {
 	case goerrors.Is(err, errNameKept):
 		message = messageNoPermission
+		var kept *nameKeptError
+		if goerrors.As(err, &kept) {
+			message = fmt.Sprintf("%s The name is kept for namespace %q by a leftover ownership row; "+
+				"an administrator can release it in the ownership ledger.", messageNoPermission, kept.namespace)
+		}
 	case goerrors.Is(err, errNameUnknown):
 		message = messageDatabaseNameUnknown
 	default:

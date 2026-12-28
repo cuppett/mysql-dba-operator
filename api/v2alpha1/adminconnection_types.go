@@ -703,9 +703,11 @@ func (in *AdminConnection) AllowedNamespace(adminNamespace, namespace string) bo
 
 // DatabaseMine reports whether the database referenced by the Database
 // resource is unowned, owned by this resource, or an existing database this
-// resource may adopt under a tombstone/reservation of its namespace. An error
-// means the answer is unknown.
-func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, database *Database) (bool, error) {
+// resource may adopt under a tombstone/reservation of its namespace. rowGone,
+// when given, tells whether a row of the resource's own namespace belongs to a
+// resource that is gone or was replaced. An error means the answer is unknown.
+func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, database *Database,
+	rowGone ...orm.DatabaseRowGone) (bool, error) {
 
 	// If it doesn't exist, go ahead and take it — unless a tombstone of another
 	// namespace keeps the name. nameFree is asked before every create and
@@ -738,15 +740,17 @@ func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, datab
 	if err != nil || recorded {
 		return recorded, err
 	}
-	return in.DatabaseAdoptable(gormDB, clusterID, database)
+	return in.DatabaseAdoptable(gormDB, clusterID, database, rowGone...)
 }
 
 // DatabaseAdoptable reports whether the database exists on the server, is not
 // already recorded as this resource's own, and is named by a tombstone or
-// reservation row of this resource's own namespace with no other resource's
-// row claiming it. Such an object is observed and recorded as the resource's
-// own, never created or altered on adoption.
-func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, database *Database) (bool, error) {
+// reservation row of this resource's own namespace — or by a row of that
+// namespace whose resource is gone or replaced (rowGone) — with no other
+// resource's row claiming it. Such an object is observed and recorded as the
+// resource's own, never created or altered on adoption.
+func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, database *Database,
+	rowGone ...orm.DatabaseRowGone) (bool, error) {
 
 	if database.UID == "" {
 		return false, nil
@@ -768,6 +772,10 @@ func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, 
 		return false, err
 	}
 
+	var gone orm.DatabaseRowGone
+	if len(rowGone) > 0 {
+		gone = rowGone[0]
+	}
 	uid := string(database.UID)
 	authorized := false
 	for _, record := range records {
@@ -782,6 +790,17 @@ func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, 
 		}
 		if record.Uuid == uid || record.Uuid == orm.CreateKey(uid) {
 			continue
+		}
+		if record.Namespace == database.Namespace && gone != nil {
+			left, err := gone(record)
+			if err != nil {
+				return false, err
+			}
+			if left {
+				// A leftover row of this namespace: the same-namespace resume.
+				authorized = true
+				continue
+			}
 		}
 		// Another resource's row claims the name.
 		return false, nil
@@ -825,9 +844,10 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, d
 
 // UserMine reports whether the user referenced by the DatabaseUser resource
 // is unowned, owned by this resource, or an existing account this resource may
-// adopt under a tombstone/reservation of its namespace. An error means the
-// answer is unknown.
-func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *DatabaseUser) (bool, error) {
+// adopt under a tombstone/reservation of its namespace. rowGone is as
+// DatabaseMine's. An error means the answer is unknown.
+func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *DatabaseUser,
+	rowGone ...orm.UserRowGone) (bool, error) {
 
 	names := make([]string, 0, 2)
 	names = append(names, user.Spec.Username)
@@ -863,7 +883,7 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *Dat
 			return false, err
 		}
 		if !recorded {
-			adoptable, err := in.UserAdoptable(gormDB, clusterID, user, name)
+			adoptable, err := in.UserAdoptable(gormDB, clusterID, user, name, rowGone...)
 			if err != nil || !adoptable {
 				return false, err
 			}
@@ -874,9 +894,11 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *Dat
 
 // UserAdoptable reports whether the account named exists on the server, is not
 // already recorded as this resource's own, and is named by a tombstone or
-// reservation row of this resource's own namespace with no other resource's
-// row claiming it.
-func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user *DatabaseUser, name string) (bool, error) {
+// reservation row of this resource's own namespace — or by a row of that
+// namespace whose resource is gone or replaced (rowGone) — with no other
+// resource's row claiming it.
+func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user *DatabaseUser, name string,
+	rowGone ...orm.UserRowGone) (bool, error) {
 
 	if user.UID == "" || name == "" {
 		return false, nil
@@ -894,6 +916,10 @@ func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user
 		return false, err
 	}
 
+	var gone orm.UserRowGone
+	if len(rowGone) > 0 {
+		gone = rowGone[0]
+	}
 	uid := string(user.UID)
 	authorized := false
 	for _, record := range records {
@@ -908,6 +934,17 @@ func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user
 		}
 		if record.Uuid == uid || record.Uuid == orm.CreateKey(uid) || record.Uuid == orm.RenameKey(uid) {
 			continue
+		}
+		if record.Namespace == user.Namespace && gone != nil {
+			left, err := gone(record)
+			if err != nil {
+				return false, err
+			}
+			if left {
+				// A leftover row of this namespace: the same-namespace resume.
+				authorized = true
+				continue
+			}
 		}
 		// Another resource's row claims the name.
 		return false, nil

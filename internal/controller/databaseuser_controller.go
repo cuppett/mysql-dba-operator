@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	goerrors "errors"
+	"fmt"
 
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"gorm.io/gorm"
@@ -305,7 +306,8 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 	claimable := false
 	invalid := messageInvalidUsername
 	if loop.instance.Status.Username == "" {
-		claimable, err = loop.adminConnection.UserMine(loop.db, loop.clusterID, loop.instance)
+		claimable, err = loop.adminConnection.UserMine(loop.db, loop.clusterID, loop.instance,
+			r.userGone(ctx, loop, loop.instance.Spec.Username))
 		if err != nil {
 			return err
 		}
@@ -351,13 +353,15 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 	adopt := false
 	mine := false
 	if exists {
-		adopt, err = loop.adminConnection.UserAdoptable(loop.db, loop.clusterID, loop.instance, loop.instance.Status.Username)
+		adopt, err = loop.adminConnection.UserAdoptable(loop.db, loop.clusterID, loop.instance,
+			loop.instance.Status.Username, r.userGone(ctx, loop, loop.instance.Status.Username))
 		if err != nil {
 			return err
 		}
 	}
 	if exists && !adopt {
-		mine, err = loop.adminConnection.UserMine(loop.db, loop.clusterID, loop.instance)
+		mine, err = loop.adminConnection.UserMine(loop.db, loop.clusterID, loop.instance,
+			r.userGone(ctx, loop, loop.instance.Status.Username))
 		if err != nil {
 			return err
 		}
@@ -643,6 +647,11 @@ func (r *DatabaseUserReconciler) refusedName(loop *UserLoopContext, username str
 	switch {
 	case goerrors.Is(err, errNameKept):
 		message = kept
+		var keptBy *nameKeptError
+		if goerrors.As(err, &keptBy) {
+			message = fmt.Sprintf("%s The name is kept for namespace %q by a leftover ownership row; "+
+				"an administrator can release it in the ownership ledger.", kept, keptBy.namespace)
+		}
 	case goerrors.Is(err, errNameUnknown):
 		message = messageUsernameUnknown
 	default:

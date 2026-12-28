@@ -55,16 +55,35 @@ var (
 	errNameUnknown = errors.New("the resource recorded for the name cannot be looked up")
 )
 
+// nameKeptError means a ledger row of another namespace keeps the name, even
+// though the resource recorded by it is gone or no longer holds the name. The
+// row still binds the name to that namespace; only an administrator can release
+// it (see the README's "Ownership ledger administration").
+type nameKeptError struct {
+	namespace string
+}
+
+func (e *nameKeptError) Error() string {
+	return fmt.Sprintf("%s: kept for namespace %q by a leftover ownership row; an administrator can "+
+		"release it in the ownership ledger", errNameKept, e.namespace)
+}
+
+func (e *nameKeptError) Unwrap() error { return errNameKept }
+
 // ledgerRow is a ledger row's key and the resource it was written for.
 type ledgerRow struct {
 	key, namespace, name string
 }
 
-// keptByAnother returns errNameKept when a row keeps the name: its resource
-// exists, and holds says the resource of that UID still has it by this row.
-// object makes an empty one of the kind. A row whose resource is gone, or whose
-// namespace and name now belong to another object, keeps nothing.
-func keptByAnother(ctx context.Context, reader client.Reader, rows []ledgerRow,
+// keptByAnother returns errNameKept when a row keeps the name. A row whose
+// namespace differs from the asking resource's keeps the name for its namespace
+// even when its resource is gone or no longer holds the name: a leftover row
+// binds the name to the namespace recorded in it until an administrator
+// releases it. A row of the asking namespace keeps the name only while its
+// resource exists and holds it; one whose resource is gone or replaced leaves
+// the name free for the same-namespace resume. object makes an empty one of the
+// kind.
+func keptByAnother(ctx context.Context, reader client.Reader, ownNamespace string, rows []ledgerRow,
 	object func() client.Object, holds func(row ledgerRow, uid string) (bool, error)) error {
 
 	var unknown error
@@ -72,6 +91,9 @@ func keptByAnother(ctx context.Context, reader client.Reader, rows []ledgerRow,
 		owner := object()
 		err := reader.Get(ctx, types.NamespacedName{Namespace: row.namespace, Name: row.name}, owner)
 		if apierrors.IsNotFound(err) {
+			if row.namespace != ownNamespace {
+				return &nameKeptError{namespace: row.namespace}
+			}
 			continue
 		}
 		if err != nil {
@@ -84,6 +106,9 @@ func keptByAnother(ctx context.Context, reader client.Reader, rows []ledgerRow,
 		}
 		if kept {
 			return fmt.Errorf("%w: %s/%s", errNameKept, row.namespace, row.name)
+		}
+		if row.namespace != ownNamespace {
+			return &nameKeptError{namespace: row.namespace}
 		}
 	}
 	return unknown
@@ -129,8 +154,26 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 	if own {
 		return nil
 	}
-	return keptByAnother(ctx, r.Client, others, func() client.Object { return &mysqlv2alpha1.Database{} },
+	return keptByAnother(ctx, r.Client, loop.instance.Namespace, others,
+		func() client.Object { return &mysqlv2alpha1.Database{} },
 		func(row ledgerRow, uid string) (bool, error) { return row.key == uid, nil })
+}
+
+// databaseGone reports whether the Kubernetes resource recorded by a database
+// row is gone or has been replaced, so a resource of the row's namespace may
+// resume the name.
+func (r *DatabaseReconciler) databaseGone(ctx context.Context) orm.DatabaseRowGone {
+	return func(record orm.ManagedDatabase) (bool, error) {
+		owner := &mysqlv2alpha1.Database{}
+		err := r.Client.Get(ctx, types.NamespacedName{Namespace: record.Namespace, Name: record.Name}, owner)
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return record.Uuid != string(owner.UID), nil
+	}
 }
 
 // nameFree is, for the user name, as DatabaseReconciler.nameFree.
@@ -165,8 +208,33 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 	if own {
 		return nil
 	}
-	return keptByAnother(ctx, r.Client, others, func() client.Object { return &mysqlv2alpha1.DatabaseUser{} },
+	return keptByAnother(ctx, r.Client, loop.instance.Namespace, others,
+		func() client.Object { return &mysqlv2alpha1.DatabaseUser{} },
 		func(row ledgerRow, uid string) (bool, error) { return accountMayBe(loop, row, uid, username) })
+}
+
+// userGone reports whether the Kubernetes resource recorded by a user row is
+// gone or has been replaced, so a resource of the row's namespace may resume
+// the name.
+func (r *DatabaseUserReconciler) userGone(ctx context.Context, loop *UserLoopContext,
+	username string) orm.UserRowGone {
+
+	return func(record orm.ManagedUser) (bool, error) {
+		owner := &mysqlv2alpha1.DatabaseUser{}
+		err := r.Client.Get(ctx, types.NamespacedName{Namespace: record.Namespace, Name: record.Name}, owner)
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		row := ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name}
+		kept, err := accountMayBe(loop, row, string(owner.UID), username)
+		if err != nil {
+			return false, err
+		}
+		return !kept, nil
+	}
 }
 
 // accountMayBe reports whether the other user's row still keeps the name. A
