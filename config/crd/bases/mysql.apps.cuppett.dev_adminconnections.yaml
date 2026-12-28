@@ -120,7 +120,7 @@ spec:
                   x-kubernetes-validations:
                   - message: must be a namespace name or a prefix pattern ending in
                       *
-                    rule: self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?\\*?$')
+                    rule: self.matches('^[a-z0-9](([-a-z0-9]*[a-z0-9])?|[-a-z0-9]*\\*)$')
                 maxItems: 63
                 minItems: 1
                 type: array
