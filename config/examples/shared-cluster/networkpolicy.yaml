@@ -1,0 +1,50 @@
+# Limits where the operator can connect to: DNS, the API server and the
+# database server.
+#
+# Adapt this before applying it. The addresses are placeholders, and with them
+# in place the operator reaches neither the API server nor a database.
+# Enforcement depends on the cluster's network plugin: where the plugin does not
+# implement NetworkPolicy, this is accepted and does nothing.
+#
+# Only egress is restricted, so probes and metrics are not affected.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mysql-dba-operator-egress
+  namespace: mysql-dba-operator-system
+spec:
+  podSelector:
+    matchLabels:
+      control-plane: controller-manager
+  policyTypes:
+  - Egress
+  egress:
+  # DNS. OpenShift's DNS pods are in openshift-dns and listen on port 5353.
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # The API server. Many network plugins match the address and port of the API
+  # server's endpoints (often port 6443), not of the kubernetes Service (443):
+  # see `kubectl get endpointslices -n default`.
+  - to:
+    - ipBlock:
+        cidr: 192.0.2.10/32 # replace
+    ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443
+  # The approved database server. Add one entry for each server an
+  # AdminConnection names.
+  - to:
+    - ipBlock:
+        cidr: 192.0.2.20/32 # replace
+    ports:
+    - protocol: TCP
+      port: 3306

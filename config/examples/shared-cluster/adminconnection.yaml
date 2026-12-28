@@ -1,0 +1,19 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: AdminConnection
+metadata:
+  name: shared
+  namespace: mysql-dba-operator-system
+spec:
+  host: mysql.example.invalid # replace with your server
+  port: 3306
+  adminUser:
+    secretKeyRef:
+      name: mysql-admin
+      key: username
+  adminPassword:
+    secretKeyRef:
+      name: mysql-admin
+      key: password
+  # The namespaces which may use this server, by exact name.
+  allowedNamespaces:
+  - tenant-a

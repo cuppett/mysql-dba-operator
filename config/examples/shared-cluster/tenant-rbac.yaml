@@ -1,0 +1,15 @@
+# What the tenant's administrators may do: manage Database and DatabaseUser in
+# their own namespace. Nothing for AdminConnection, and nothing outside it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tenant-a-mysql
+  namespace: tenant-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mysql-dba-operator-app-team-role
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: tenant-a-admins

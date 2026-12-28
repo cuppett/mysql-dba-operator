@@ -1,0 +1,220 @@
+package manifests
+
+// The examples under config/examples, as rendered. test/examples applies them
+// to an API server and checks what their users can do.
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
+)
+
+func examples(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(root, "config", "examples"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
+}
+
+func deployment(t *testing.T, directory string) appsv1.Deployment {
+	t.Helper()
+	var found []appsv1.Deployment
+	for _, object := range render(t, directory) {
+		if object.GetKind() == "Deployment" {
+			var deployment appsv1.Deployment
+			convert(t, object, &deployment)
+			found = append(found, deployment)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("found %d deployments in %s", len(found), directory)
+	}
+	return found[0]
+}
+
+func TestExamplesRender(t *testing.T) {
+	// A new example needs its own checks here and in test/examples.
+	if got, want := examples(t), []string{"namespaced-install", "shared-cluster"}; !slices.Equal(got, want) {
+		t.Fatalf("config/examples holds %q, want %q", got, want)
+	}
+	for _, example := range examples(t) {
+		if len(render(t, filepath.Join("config", "examples", example))) == 0 {
+			t.Errorf("%s renders nothing", example)
+		}
+	}
+}
+
+func TestNothingIsAddedToTheBuiltInRoles(t *testing.T) {
+	directories := []string{filepath.Join("config", "default")}
+	for _, example := range examples(t) {
+		directories = append(directories, filepath.Join("config", "examples", example))
+	}
+	for _, directory := range directories {
+		for _, object := range render(t, directory) {
+			for label := range object.GetLabels() {
+				if strings.HasPrefix(label, aggregationLabel) {
+					t.Errorf("%s: %s %s has the label %s", directory, object.GetKind(), object.GetName(), label)
+				}
+			}
+			if _, found := object.Object["aggregationRule"]; found {
+				t.Errorf("%s: %s %s aggregates other roles", directory, object.GetKind(), object.GetName())
+			}
+		}
+	}
+}
+
+// The examples are opted into; the default install has none of them.
+func TestDefaultDeploymentLeavesTheExamplesOut(t *testing.T) {
+	namespaces := 0
+	for _, object := range render(t, filepath.Join("config", "default")) {
+		switch object.GetKind() {
+		case "AdminConnection", "Database", "DatabaseUser", "NetworkPolicy", "Secret":
+			t.Errorf("config/default has a %s, %s", object.GetKind(), object.GetName())
+		case "Namespace":
+			namespaces++
+		}
+	}
+	if namespaces != 1 {
+		t.Errorf("config/default has %d namespaces, want 1", namespaces)
+	}
+}
+
+func TestSharedClusterExample(t *testing.T) {
+	operator := deployment(t, filepath.Join("config", "default"))
+	var policies []networkingv1.NetworkPolicy
+	var connections []mysqlv2alpha1.AdminConnection
+	var tenants []string
+	for _, object := range render(t, filepath.Join("config", "examples", "shared-cluster")) {
+		switch object.GetKind() {
+		case "NetworkPolicy":
+			var policy networkingv1.NetworkPolicy
+			convert(t, object, &policy)
+			policies = append(policies, policy)
+		case "AdminConnection":
+			var connection mysqlv2alpha1.AdminConnection
+			convert(t, object, &connection)
+			connections = append(connections, connection)
+		case "Database", "DatabaseUser":
+			tenants = append(tenants, object.GetNamespace())
+		}
+	}
+
+	if len(connections) != 1 || connections[0].Namespace != operator.Namespace {
+		t.Fatalf("want one AdminConnection in the operator's namespace: %+v", connections)
+	}
+	slices.Sort(tenants)
+	tenants = slices.Compact(tenants)
+	allowed := connections[0].Spec.AllowedNamespaces
+	if !slices.Equal(allowed, tenants) {
+		t.Errorf("allowedNamespaces is %q; the tenant objects are in %q", allowed, tenants)
+	}
+	for _, namespace := range allowed {
+		if strings.Contains(namespace, "*") {
+			t.Errorf("allowedNamespaces has the pattern %q, want exact names", namespace)
+		}
+	}
+
+	if len(policies) != 1 {
+		t.Fatalf("found %d NetworkPolicies", len(policies))
+	}
+	policy := policies[0]
+	selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.Namespace != operator.Namespace || selector.Empty() ||
+		!selector.Matches(labels.Set(operator.Spec.Template.Labels)) {
+		t.Errorf("the policy does not select the operator's pod: %s %s", policy.Namespace, selector)
+	}
+	if !slices.Equal(policy.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}) {
+		t.Errorf("policyTypes is %q, want egress alone", policy.Spec.PolicyTypes)
+	}
+	// DNS, the API server and the database, each to somewhere in particular.
+	if len(policy.Spec.Egress) != 3 {
+		t.Errorf("found %d egress rules, want 3", len(policy.Spec.Egress))
+	}
+	for _, rule := range policy.Spec.Egress {
+		if len(rule.To) == 0 || len(rule.Ports) == 0 {
+			t.Errorf("an egress rule is not limited to a destination and ports: %+v", rule)
+		}
+	}
+}
+
+func TestNamespacedInstall(t *testing.T) {
+	directory := filepath.Join("config", "examples", "namespaced-install")
+	operator := deployment(t, directory)
+	account := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind,
+		Name: operator.Spec.Template.Spec.ServiceAccountName, Namespace: operator.Namespace}
+
+	args := operator.Spec.Template.Spec.Containers[0].Args
+	var watched []string
+	flags := 0
+	for _, arg := range args {
+		if value, found := strings.CutPrefix(arg, "--watch-namespaces="); found {
+			flags++
+			watched = strings.Split(value, ",")
+		}
+	}
+	if flags != 1 {
+		t.Fatalf("want --watch-namespaces once: %q", args)
+	}
+	for _, kept := range []string{"--leader-elect", "--metrics-bind-address=:8443"} {
+		if !slices.Contains(args, kept) {
+			t.Errorf("the manager has lost %s: %q", kept, args)
+		}
+	}
+
+	var bound []string
+	metrics := false
+	for _, object := range render(t, directory) {
+		var binding rbacv1.RoleBinding
+		switch object.GetKind() {
+		case "ClusterRoleBinding", "RoleBinding":
+			convert(t, object, &binding)
+		default:
+			continue
+		}
+		switch binding.RoleRef.Name {
+		case "mysql-dba-operator-manager-role":
+			if object.GetKind() == "ClusterRoleBinding" {
+				t.Errorf("%s binds the operator's role cluster-wide", object.GetName())
+				continue
+			}
+			bound = append(bound, object.GetNamespace())
+			if !slices.Equal(binding.Subjects, []rbacv1.Subject{account}) {
+				t.Errorf("the binding in %s is to %+v, want %+v", object.GetNamespace(), binding.Subjects, account)
+			}
+		case "mysql-dba-operator-metrics-auth-role":
+			metrics = object.GetKind() == "ClusterRoleBinding"
+		}
+	}
+	if !metrics {
+		t.Error("the metrics endpoint's ClusterRoleBinding is missing")
+	}
+
+	// One binding in the admin namespace and in each watched one.
+	want := append([]string{operator.Namespace}, watched...)
+	slices.Sort(want)
+	slices.Sort(bound)
+	if !slices.Equal(bound, want) {
+		t.Errorf("the operator's role is bound in %q, want %q", bound, want)
+	}
+}

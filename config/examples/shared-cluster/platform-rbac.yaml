@@ -1,0 +1,71 @@
+# What platform engineers may do. The ClusterRoles are installed with the
+# operator, unbound.
+#
+# Someone who can create Secrets in the operator's own namespace can have a
+# token issued for the operator's service account. To keep platform engineers
+# from that, use another namespace for AdminConnections and name it with
+# --admin-namespace.
+
+# Manage AdminConnections, in the admin namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: platform-adminconnections
+  namespace: mysql-dba-operator-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mysql-dba-operator-adminconnection-editor-role
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: platform-engineers
+---
+# Manage the credential Secrets, in the admin namespace only. This is a Role, so
+# it cannot be bound anywhere else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: adminconnection-secrets
+  namespace: mysql-dba-operator-system
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: platform-secrets
+  namespace: mysql-dba-operator-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: adminconnection-secrets
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: platform-engineers
+---
+# See every tenant's resources and their status.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: platform-mysql-viewers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mysql-dba-operator-viewer-role
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: platform-engineers
