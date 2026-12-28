@@ -5,6 +5,7 @@ package controller
 // another cluster are invisible, and a legacy ledger migrates in place.
 
 import (
+	"strconv"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -83,6 +84,35 @@ func legacyLedger(server *gorm.DB) {
 		execSQL(server, "DROP TABLE IF EXISTS "+orm.DatabaseName+".managed_users")
 		Expect(orm.MigrateLedger(server, testClusterID)).To(Succeed())
 	})
+}
+
+// binaryLedgerNames puts the ledger name columns under a case-sensitive
+// collation, as a control database with a binary collation would, and restores
+// each column's length and collation afterwards.
+func binaryLedgerNames(server *gorm.DB) {
+	GinkgoHelper()
+	for _, column := range []struct{ table, name string }{
+		{"managed_databases", "database_name"},
+		{"managed_users", "username"},
+	} {
+		var meta struct {
+			Length  int    `gorm:"column:CHARACTER_MAXIMUM_LENGTH"`
+			Collate string `gorm:"column:COLLATION_NAME"`
+		}
+		Expect(server.Raw("SELECT CHARACTER_MAXIMUM_LENGTH, COLLATION_NAME FROM information_schema.COLUMNS "+
+			"WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?",
+			orm.DatabaseName, column.table, column.name).Scan(&meta).Error).To(Succeed())
+		Expect(meta.Collate).ToNot(BeEmpty())
+		table := orm.DatabaseName + "." + column.table
+		if err := server.Exec("ALTER TABLE " + table + " MODIFY " + column.name +
+			" VARCHAR(" + strconv.Itoa(meta.Length) + ") COLLATE utf8mb4_bin").Error; err != nil {
+			Skip("server refused the binary-collation ALTER on the test image: " + err.Error())
+		}
+		DeferCleanup(func() {
+			execSQL(server, "ALTER TABLE "+table+" MODIFY "+column.name+
+				" VARCHAR("+strconv.Itoa(meta.Length)+") COLLATE "+meta.Collate)
+		})
+	}
 }
 
 var _ = Describe("Tombstones and cluster identity", func() {
@@ -417,6 +447,46 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(upper.adminConnection.UserRecorded(server, "A", upperUser, username)).To(BeTrue())
 		reconcileAll(upper, 3, upperUser)
 		Expect(userOnServer(server, username)).To(BeTrue())
+	})
+
+	It("T11: a binary ledger collation does not hide a name the server folds", func() {
+		server := serverDB()
+		binaryLedgerNames(server)
+		const dbName = "Folded_DB"
+		const username = "Folded-User"
+		const nsA, nsB = "fold-a", "fold-b"
+		DeferCleanup(forgetOnServer, server, []string{dbName}, []string{username})
+		cluster := newIsolatedCluster()
+		allow(cluster, nsA, nsB)
+		insertReservation(cluster, nsA, dbName, false)
+		insertReservation(cluster, nsA, username, true)
+
+		// The LOWER prefilter finds the rows written for another case even
+		// though the column collation is binary.
+		Expect(orm.DatabaseRecords(server, testClusterID, "folded_db")).To(HaveLen(1))
+		Expect(orm.UserRecords(server, testClusterID, "folded-user")).To(HaveLen(1))
+
+		naming, err := orm.ReadGrantNaming(server)
+		Expect(err).ToNot(HaveOccurred())
+		if naming.LowerCaseNames {
+			asker := addDatabase(cluster, nsB, "fold-db-asker", "uid-fold-db-asker", "folded_db")
+			reconcileAll(cluster, 2, asker)
+			Expect(databaseSays(cluster, asker)).To(Equal(messageNoPermission))
+			Expect(databaseOnServer(server, "folded_db")).To(BeFalse())
+		} else {
+			// This server keeps the case of database names; only the same-case
+			// request is refused, but the SQL prefilter above still had to find
+			// the row written for another case.
+			asker := addDatabase(cluster, nsB, "fold-db-asker", "uid-fold-db-asker", dbName)
+			reconcileAll(cluster, 2, asker)
+			Expect(databaseSays(cluster, asker)).To(Equal(messageNoPermission))
+			Expect(databaseOnServer(server, dbName)).To(BeFalse())
+		}
+		// Usernames are compared exactly; the same-case name is kept for nsA.
+		userAsker := addUser(cluster, nsB, "fold-user-asker", "uid-fold-user-asker", username)
+		reconcileAll(cluster, 3, userAsker)
+		Expect(userSays(cluster, userAsker)).To(Equal(messageInvalidUsername))
+		Expect(userOnServer(server, username)).To(BeFalse())
 	})
 
 	It("T9a: an abandoned database row keeps the name for its namespace after the object is gone", func() {
