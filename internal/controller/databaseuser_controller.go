@@ -569,7 +569,7 @@ func (r *DatabaseUserReconciler) adoptUser(ctx context.Context, loop *UserLoopCo
 		return err
 	}
 	r.Log.Info("Adopted existing user", "Host", loop.adminConnection.Spec.Host, "Name", username)
-	recordAuthentication(loop, loop.plugin)
+	recordAppliedAuthentication(loop, loop.plugin)
 	loop.instance.Status.Message = "Adopted user"
 	changed, err := r.syncGrants(ctx, loop)
 	loop.grantsChanged = changed
@@ -724,6 +724,13 @@ func recordAuthentication(loop *UserLoopContext, plugin string) {
 	// or was never set.
 	loop.instance.Status.TlsOptions = loop.instance.Spec.TlsOptions.DeepCopy()
 	meta.RemoveStatusCondition(&loop.instance.Status.Conditions, mysqlv2alpha1.DatabaseUserTLSUnconfirmed)
+	recordAppliedAuthentication(loop, plugin)
+}
+
+// recordAppliedAuthentication notes the authentication settings as applied,
+// without touching TLS. Used by adoption, where nothing was applied to TLS and
+// the account's existing requirement is left as it is.
+func recordAppliedAuthentication(loop *UserLoopContext, plugin string) {
 	if loop.instance.Spec.Authentication == nil {
 		return
 	}

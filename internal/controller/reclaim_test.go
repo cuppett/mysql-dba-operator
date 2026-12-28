@@ -801,6 +801,14 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		reconcileAll(cluster, 3, database)
 		_, driftCollate := schemaShape(server, dbName)
 		Expect(driftCollate).To(Equal("latin1_swedish_ci"))
+
+		// Likewise TLS declared on the adopted user is applied by ordinary
+		// drift on a later pass, not silently recorded as already applied.
+		reconcileAll(cluster, 3, user)
+		Expect(sslType(server, userName)).To(Equal(requiresSSL))
+		Expect(cluster.fetch(user).Status.TlsOptions).To(Equal(&mysqlv2alpha1.TlsOptions{
+			Required: mysqlv2alpha1.TlsRequired,
+		}))
 	})
 
 	It("keeps grants on a Retained database and removes them on a Deleted one", func() {
