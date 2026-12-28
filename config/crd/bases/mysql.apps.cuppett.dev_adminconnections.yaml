@@ -179,8 +179,9 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: exactly one of host or endpointConfigMap must be set
-              rule: (has(self.endpointConfigMap) && self.host == "") || (!has(self.endpointConfigMap)
-                && self.host != "")
+              rule: (has(self.endpointConfigMap) && (!has(self.host) || self.host
+                == "")) || (!has(self.endpointConfigMap) && has(self.host) && self.host
+                != "")
             - message: port must not be set when endpointConfigMap is used
               rule: '!has(self.endpointConfigMap) || !has(self.port) || self.port
                 == 0'

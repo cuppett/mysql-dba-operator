@@ -71,7 +71,7 @@ type EndpointConfigMapRef struct {
 
 // AdminConnectionSpec defines the desired state of AdminConnection.
 // +kubebuilder:validation:MinProperties=1
-// +kubebuilder:validation:XValidation:rule="(has(self.endpointConfigMap) && self.host == \"\") || (!has(self.endpointConfigMap) && self.host != \"\")",message="exactly one of host or endpointConfigMap must be set"
+// +kubebuilder:validation:XValidation:rule="(has(self.endpointConfigMap) && (!has(self.host) || self.host == \"\")) || (!has(self.endpointConfigMap) && has(self.host) && self.host != \"\")",message="exactly one of host or endpointConfigMap must be set"
 // +kubebuilder:validation:XValidation:rule="!has(self.endpointConfigMap) || !has(self.port) || self.port == 0",message="port must not be set when endpointConfigMap is used"
 type AdminConnectionSpec struct {
 	// host is the hostname or address of the database server. It is used when
