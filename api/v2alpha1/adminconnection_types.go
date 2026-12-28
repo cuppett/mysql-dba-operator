@@ -21,6 +21,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"reflect"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,21 +43,58 @@ import (
 	"gorm.io/gorm"
 )
 
-// AdminConnectionSpec defines the desired state of AdminConnection.
-type AdminConnectionSpec struct {
-	// host is the hostname or address of the database server.
+// EndpointConfigMapRef locates the endpoint of the database server in a
+// ConfigMap in the same namespace as the AdminConnection.
+type EndpointConfigMapRef struct {
+	// name of the ConfigMap holding the endpoint.
 	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="name must be a valid DNS-1123 label"
+	Name string `json:"name,omitempty"`
+
+	// hostKey is the ConfigMap key holding the hostname or address of the
+	// database server. The key must exist and hold a non-empty value.
+	// +required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	HostKey string `json:"hostKey,omitempty"`
+
+	// portKey is the ConfigMap key holding the TCP port of the database server.
+	// When unset, or the key is absent from the ConfigMap, 3306 is used. A value
+	// that is present must be an integer between 1 and 65535.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	PortKey string `json:"portKey,omitempty"`
+}
+
+// AdminConnectionSpec defines the desired state of AdminConnection.
+// +kubebuilder:validation:MinProperties=1
+// +kubebuilder:validation:XValidation:rule="(has(self.endpointConfigMap) && self.host == \"\") || (!has(self.endpointConfigMap) && self.host != \"\")",message="exactly one of host or endpointConfigMap must be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.endpointConfigMap) || !has(self.port) || self.port == 0",message="port must not be set when endpointConfigMap is used"
+type AdminConnectionSpec struct {
+	// host is the hostname or address of the database server. It is used when
+	// endpointConfigMap is not set; exactly one of the two must be given.
+	// +optional
 	// +kubebuilder:validation:Format=hostname
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253
 	Host string `json:"host,omitempty"`
 
-	// port is the TCP port of the database server. Defaults to 3306.
+	// port is the TCP port of the database server. When unset, 3306 is used.
+	// It is only meaningful with host; with endpointConfigMap the port comes
+	// from the ConfigMap.
 	// +optional
-	// +default=3306
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	Port int32 `json:"port,omitempty"`
+
+	// endpointConfigMap reads host (and optionally port) from a ConfigMap in
+	// this AdminConnection's namespace, instead of spec.host/spec.port.
+	// Exactly one of endpointConfigMap and host must be set.
+	// +optional
+	EndpointConfigMap EndpointConfigMapRef `json:"endpointConfigMap,omitzero"`
 
 	// adminUser is a reference to the secret key holding the admin username.
 	// When unset, root is used.
@@ -181,6 +220,26 @@ type AdminConnectionStatus struct {
 	ServerVersion string `json:"serverVersion,omitempty"`
 }
 
+// Condition types for AdminConnection.
+const (
+	// AdminConnectionReady indicates whether the AdminConnection can be used:
+	// its endpoint resolves and the server answers.
+	AdminConnectionReady = "Ready"
+)
+
+// Condition reasons for AdminConnection.
+const (
+	// AdminConnectionReasonReady the endpoint resolves and the server answered.
+	AdminConnectionReasonReady = "Ready"
+	// AdminConnectionReasonEndpointInvalid the endpoint could not be resolved
+	// from spec.endpointConfigMap: the ConfigMap is missing, the host key is
+	// missing or empty, or the port is not an integer between 1 and 65535.
+	AdminConnectionReasonEndpointInvalid = "EndpointInvalid"
+	// AdminConnectionReasonConnectionFailed the endpoint resolved but the server
+	// could not be reached or did not answer.
+	AdminConnectionReasonConnectionFailed = "ConnectionFailed"
+)
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:storageversion
@@ -263,6 +322,52 @@ func GetAdminConnection(ctx context.Context, client client.Client, adminNamespac
 	return adminConnection, nil
 }
 
+// defaultMySQLPort is the port used when none is given.
+const defaultMySQLPort int32 = 3306
+
+// ResolveEndpoint turns the spec into a dialable endpoint. With
+// spec.endpointConfigMap the host (and optionally port) are read from that
+// ConfigMap in this AdminConnection's own namespace; otherwise spec.host and
+// spec.port are used. An unset port means 3306. Resolution errors are returned,
+// never defaulted around, so a caller never dials a fallback endpoint.
+func (in *AdminConnection) ResolveEndpoint(ctx context.Context, client client.Client) (string, int32, error) {
+	if in.Spec.EndpointConfigMap.Name == "" {
+		if in.Spec.Host == "" {
+			return "", 0, fmt.Errorf("AdminConnection %s sets neither host nor endpointConfigMap", in.Name)
+		}
+		port := in.Spec.Port
+		if port == 0 {
+			port = defaultMySQLPort
+		}
+		return in.Spec.Host, port, nil
+	}
+
+	ref := in.Spec.EndpointConfigMap
+	configMap := &v1.ConfigMap{}
+	err := client.Get(ctx, types.NamespacedName{Namespace: in.Namespace, Name: ref.Name}, configMap)
+	if err != nil {
+		return "", 0, err
+	}
+
+	host, ok := configMap.Data[ref.HostKey]
+	if !ok || host == "" {
+		return "", 0, fmt.Errorf("key %s is missing or empty in ConfigMap %s", ref.HostKey, ref.Name)
+	}
+
+	port := defaultMySQLPort
+	if ref.PortKey != "" {
+		if value, present := configMap.Data[ref.PortKey]; present {
+			parsed, err := strconv.ParseInt(value, 10, 32)
+			if err != nil || parsed < 1 || parsed > 65535 {
+				return "", 0, fmt.Errorf("key %s in ConfigMap %s is not a port between 1 and 65535: %q",
+					ref.PortKey, ref.Name, value)
+			}
+			port = int32(parsed)
+		}
+	}
+	return host, port, nil
+}
+
 func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client) (mysql.Config, error) {
 	var err error
 	var dbConfig mysql.Config
@@ -276,7 +381,11 @@ func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client
 	// Only dialing is bounded here. A read timeout would cut off long
 	// statements such as DROP DATABASE.
 	dbConfig.Timeout = connectTimeout
-	dbConfig.Addr = in.Spec.Host + ":" + strconv.Itoa(int(in.Spec.Port))
+	host, port, err := in.ResolveEndpoint(ctx, client)
+	if err != nil {
+		return dbConfig, err
+	}
+	dbConfig.Addr = net.JoinHostPort(host, strconv.Itoa(int(port)))
 	// Default the admin user to root if it was not specified by the definition
 	dbConfig.User = "root"
 	if in.Spec.AdminUser.SecretKeyRef != nil {
