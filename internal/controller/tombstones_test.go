@@ -348,6 +348,77 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(clusterB.adminConnection.DatabaseRecorded(server, "B", bAgain)).To(BeTrue())
 	})
 
+	It("T10: cluster ids differing only in case are different clusters", func() {
+		server := serverDB()
+		const dbName = "case_cluster_db"
+		const username = "case-cluster-user"
+		DeferCleanup(forgetOnServer, server, []string{dbName}, []string{username})
+
+		// Rows written by cluster "A" directly, in another namespace.
+		dbRow := orm.ManagedDatabase{
+			Uuid: "case-cluster-db-uid", ClusterId: "A", Namespace: otherTenant,
+			Name: "case-cluster-db", DatabaseName: dbName,
+		}
+		Expect(server.Create(&dbRow).Error).To(Succeed())
+		userRow := orm.ManagedUser{
+			Uuid: "case-cluster-user-uid", ClusterId: "A", Namespace: otherTenant,
+			Name: "case-cluster-user", Username: username,
+		}
+		Expect(server.Create(&userRow).Error).To(Succeed())
+		DeferCleanup(func() {
+			server.Delete(&orm.ManagedDatabase{}, "uuid = ?", dbRow.Uuid)
+			server.Delete(&orm.ManagedUser{}, "uuid = ?", userRow.Uuid)
+		})
+
+		// Cluster "a" does not see A's rows.
+		Expect(orm.DatabaseRecords(server, "a", dbName)).To(BeEmpty())
+		Expect(orm.UserRecords(server, "a", username)).To(BeEmpty())
+		Expect(orm.DatabaseRows(server, "a", dbRow.Uuid)).To(BeEmpty())
+		Expect(orm.UserRows(server, "a", userRow.Uuid)).To(BeEmpty())
+
+		// "a" takes the names, and neither recording nor deleting its rows
+		// touches A's.
+		lower := newIsolatedCluster()
+		lower.databases.ClusterID = "a"
+		lower.users.ClusterID = "a"
+		allow(lower, otherTenant)
+		lowerDB := addDatabase(lower, otherTenant, "case-db-lower", "uid-case-db-lower", dbName)
+		lowerUser := addUser(lower, otherTenant, "case-user-lower", "uid-case-user-lower", username)
+		reconcileAll(lower, 3, lowerDB, lowerUser)
+		Expect(databaseOnServer(server, dbName)).To(BeTrue())
+		Expect(userOnServer(server, username)).To(BeTrue())
+		stillDB, err := orm.DatabaseRows(server, "A", dbRow.Uuid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(stillDB).To(HaveKey(dbRow.Uuid))
+		stillUser, err := orm.UserRows(server, "A", userRow.Uuid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(stillUser).To(HaveKey(userRow.Uuid))
+		Expect(orm.DeleteDatabaseRows(server, "a", dbRow.Uuid)).To(Succeed())
+		Expect(orm.DeleteUserRows(server, "a", userRow.Uuid)).To(Succeed())
+		stillDB, err = orm.DatabaseRows(server, "A", dbRow.Uuid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(stillDB).To(HaveKey(dbRow.Uuid))
+		stillUser, err = orm.UserRows(server, "A", userRow.Uuid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(stillUser).To(HaveKey(userRow.Uuid))
+
+		// Cluster "A" sees its own rows and matches its recorded resources.
+		Expect(orm.DatabaseRecords(server, "A", dbName)).To(ContainElement(stillDB[dbRow.Uuid]))
+		Expect(orm.UserRecords(server, "A", username)).To(HaveLen(1))
+		upper := newIsolatedCluster()
+		upper.databases.ClusterID = "A"
+		upper.users.ClusterID = "A"
+		allow(upper, otherTenant)
+		upperDB := addDatabase(upper, otherTenant, "case-cluster-db", dbRow.Uuid, dbName)
+		Expect(upper.adminConnection.DatabaseRecorded(server, "A", upperDB)).To(BeTrue())
+		reconcileAll(upper, 2, upperDB)
+		Expect(databaseSays(upper, upperDB)).To(Equal(messageInSync))
+		upperUser := addUser(upper, otherTenant, "case-cluster-user", userRow.Uuid, username)
+		Expect(upper.adminConnection.UserRecorded(server, "A", upperUser, username)).To(BeTrue())
+		reconcileAll(upper, 3, upperUser)
+		Expect(userOnServer(server, username)).To(BeTrue())
+	})
+
 	It("T9a: an abandoned database row keeps the name for its namespace after the object is gone", func() {
 		server := serverDB()
 		const name = "abandoned_db"
