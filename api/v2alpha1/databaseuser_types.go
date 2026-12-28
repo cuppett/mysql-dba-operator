@@ -60,6 +60,17 @@ type DatabaseUserSpec struct {
 	// as it is.
 	// +optional
 	TlsOptions *TlsOptions `json:"tlsOptions,omitempty"`
+
+	// reclaimPolicy is what happens to the account on the server when this
+	// resource is deleted. `Delete` drops the account on the server when this
+	// resource is deleted; `Retain` leaves it in place. In both cases the name
+	// stays bound to this namespace in the ownership ledger until an
+	// administrator releases it. Defaults to the AdminConnection's
+	// `defaultReclaimPolicy`, else `Delete` (`Retain` for an adopted account).
+	// +optional
+	// +kubebuilder:validation:Enum=Retain;Delete
+	// +kubebuilder:validation:MaxLength=6
+	ReclaimPolicy string `json:"reclaimPolicy,omitempty"`
 }
 
 // DatabaseUserAuthentication configures the identification of a database
@@ -227,6 +238,13 @@ type DatabaseUserStatus struct {
 	// tlsOptions is the TLS configuration last applied.
 	// +optional
 	TlsOptions *TlsOptions `json:"tlsOptions,omitempty"`
+
+	// adopted is true when this resource adopted an object that already
+	// existed on the server (a reservation or tombstone row matched while the
+	// schema/account was present). Adopted objects default to `Retain` when
+	// neither the resource nor the AdminConnection sets a policy.
+	// +optional
+	Adopted bool `json:"adopted,omitempty"`
 }
 
 // +kubebuilder:object:root=true

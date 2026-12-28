@@ -197,4 +197,88 @@ var _ = Describe("Database validation", func() {
 			return string(condition.Status) + "/" + condition.Reason
 		}, "30s", "1s").Should(Equal(string(metav1.ConditionTrue) + "/" + mysqlv2alpha1.DatabaseReasonValidationSucceeded))
 	})
+
+	Describe("Reclaim policy rules (enforced by CEL in the CRD schema)", func() {
+		newDatabaseForPolicy := func(name, policy string) *mysqlv2alpha1.Database {
+			return &mysqlv2alpha1.Database{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: adminNamespace},
+				Spec: mysqlv2alpha1.DatabaseSpec{
+					AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: ServerAdminConnection.Name},
+					Name:            "cel-policy-db",
+					ReclaimPolicy:   policy,
+				},
+			}
+		}
+		newUserForPolicy := func(name, policy string) *mysqlv2alpha1.DatabaseUser {
+			return &mysqlv2alpha1.DatabaseUser{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: adminNamespace},
+				Spec: mysqlv2alpha1.DatabaseUserSpec{
+					AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: ServerAdminConnection.Name},
+					Username:        "cel-policy-user",
+					ReclaimPolicy:   policy,
+				},
+			}
+		}
+		newAdminForPolicy := func(name, policy string) *mysqlv2alpha1.AdminConnection {
+			return &mysqlv2alpha1.AdminConnection{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: adminNamespace},
+				Spec: mysqlv2alpha1.AdminConnectionSpec{
+					Host:                 ServerAdminConnection.Spec.Host,
+					Port:                 1,
+					DefaultReclaimPolicy: policy,
+				},
+			}
+		}
+
+		DescribeTable("Database.spec.reclaimPolicy", func(policy string, valid bool) {
+			database := newDatabaseForPolicy("cel-db-policy", policy)
+			err := k8sClient.Create(ctx, database)
+			if !valid {
+				Expect(err).To(HaveOccurred())
+				return
+			}
+			Expect(err).ToNot(HaveOccurred())
+			deleteAndWait(database)
+		},
+			Entry("is optional when omitted", "", true),
+			Entry("accepts Retain", mysqlv2alpha1.ReclaimRetain, true),
+			Entry("accepts Delete", mysqlv2alpha1.ReclaimDelete, true),
+			Entry("refuses an unknown policy", "Purge", false),
+			Entry("refuses lower case", "retain", false),
+		)
+
+		DescribeTable("DatabaseUser.spec.reclaimPolicy", func(policy string, valid bool) {
+			user := newUserForPolicy("cel-user-policy", policy)
+			err := k8sClient.Create(ctx, user)
+			if !valid {
+				Expect(err).To(HaveOccurred())
+				return
+			}
+			Expect(err).ToNot(HaveOccurred())
+			deleteAndWait(user)
+		},
+			Entry("is optional when omitted", "", true),
+			Entry("accepts Retain", mysqlv2alpha1.ReclaimRetain, true),
+			Entry("accepts Delete", mysqlv2alpha1.ReclaimDelete, true),
+			Entry("refuses an unknown policy", "Purge", false),
+			Entry("refuses lower case", "retain", false),
+		)
+
+		DescribeTable("AdminConnection.spec.defaultReclaimPolicy", func(policy string, valid bool) {
+			admin := newAdminForPolicy("cel-admin-policy", policy)
+			err := k8sClient.Create(ctx, admin)
+			if !valid {
+				Expect(err).To(HaveOccurred())
+				return
+			}
+			Expect(err).ToNot(HaveOccurred())
+			deleteAndWait(admin)
+		},
+			Entry("is optional when omitted", "", true),
+			Entry("accepts Retain", mysqlv2alpha1.ReclaimRetain, true),
+			Entry("accepts Delete", mysqlv2alpha1.ReclaimDelete, true),
+			Entry("refuses an unknown policy", "Purge", false),
+			Entry("refuses lower case", "retain", false),
+		)
+	})
 })

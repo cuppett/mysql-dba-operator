@@ -126,6 +126,20 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: atomic
+              defaultReclaimPolicy:
+                description: |-
+                  defaultReclaimPolicy is the default reclaim policy for Databases and
+                  DatabaseUsers that reference this AdminConnection and do not set their
+                  own reclaimPolicy: `Delete` drops the database or account on the server
+                  when the resource is deleted; `Retain` leaves it in place. In both cases
+                  the name stays bound to the resource's namespace in the ownership ledger
+                  until an administrator releases it. Defaults to `Delete` (`Retain` for an
+                  adopted object).
+                enum:
+                - Retain
+                - Delete
+                maxLength: 6
+                type: string
               endpointConfigMap:
                 description: |-
                   endpointConfigMap reads host (and optionally port) from a ConfigMap in
