@@ -24,6 +24,15 @@ resources:
   controller: true
   domain: apps.cuppett.dev
   group: mysql
+  kind: Connection
+  path: github.com/cuppett/mysql-dba-operator/api/v2alpha1
+  version: v2alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: apps.cuppett.dev
+  group: mysql
   kind: Database
   path: github.com/cuppett/mysql-dba-operator/api/v2alpha1
   version: v2alpha1
