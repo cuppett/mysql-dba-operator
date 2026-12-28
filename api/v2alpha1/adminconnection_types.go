@@ -79,7 +79,7 @@ type AdminConnectionSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:items:MaxLength=64
-	// +kubebuilder:validation:items:XValidation:rule="self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?\\\\*?$')",message="must be a namespace name or a prefix pattern ending in *"
+	// +kubebuilder:validation:items:XValidation:rule="self.matches('^[a-z0-9](([-a-z0-9]*[a-z0-9])?|[-a-z0-9]*\\\\*)$')",message="must be a namespace name or a prefix pattern ending in *"
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
 }
 

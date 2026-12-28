@@ -6,8 +6,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
@@ -38,6 +40,38 @@ var _ = Describe("AdminConnection_Types", func() {
 			Entry("Allow all tests (2)", []string{"test*"}, "test-fun", true),
 			Entry("Allow self with prefix", []string{"test*"}, "default", true),
 			Entry("Disallow non-match with prefix", []string{"test*"}, "kube-system", false),
+			Entry("Allow a prefix ending in a dash", []string{"team-a-*"}, "team-a-web", true),
+			Entry("Disallow what lacks the dash", []string{"team-a-*"}, "team-ab", false),
+		)
+
+		// Asked with a dry run, so that nothing is left behind.
+		DescribeTable("Entries accepted by the CRD schema",
+			func(entry string, accepted bool) {
+				adminConnection := &mysqlv2alpha1.AdminConnection{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "entries"},
+					Spec: mysqlv2alpha1.AdminConnectionSpec{
+						Host:              "db.example.invalid",
+						AllowedNamespaces: []string{entry},
+					},
+				}
+				err := k8sClient.Create(ctx, adminConnection, client.DryRunAll)
+				if accepted {
+					Expect(err).ToNot(HaveOccurred())
+				} else {
+					Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got %v", err)
+				}
+			},
+			Entry("a name", "team-a", true),
+			Entry("a one letter name", "a", true),
+			Entry("a prefix", "team*", true),
+			Entry("a prefix ending in a dash", "team-a-*", true),
+			Entry("a one letter prefix", "a*", true),
+			Entry("a name ending in a dash", "team-", false),
+			Entry("every namespace", "*", false),
+			Entry("a prefix starting with a dash", "-team*", false),
+			Entry("two stars", "team**", false),
+			Entry("a star inside", "te*am", false),
+			Entry("an upper case letter", "Team*", false),
 		)
 
 		DescribeTable("count only in the admin namespace",
