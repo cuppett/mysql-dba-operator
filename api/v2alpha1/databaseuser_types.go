@@ -271,6 +271,10 @@ const (
 	// spec.databasePermissions is granted on the server. An entry that cannot
 	// be granted yet is granted once its Database is ready.
 	DatabaseUserPermissionsGranted = "PermissionsGranted"
+	// DatabaseUserTLSUnconfirmed is True while it is not known what the account
+	// requires of TLS, because a statement changing it got no answer. It is
+	// removed once the change has been made again.
+	DatabaseUserTLSUnconfirmed = "TLSUnconfirmed"
 )
 
 // Condition reasons for DatabaseUser.
@@ -317,6 +321,9 @@ const (
 	// server is this resource's. Nothing is changed until an administrator
 	// has resolved it.
 	DatabaseUserReasonAccountUnclear = "AccountUnclear"
+	// DatabaseUserReasonAlterUnanswered the server did not answer the
+	// statement in time.
+	DatabaseUserReasonAlterUnanswered = "AlterUnanswered"
 )
 
 func init() {

@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -276,24 +277,38 @@ var _ = Describe("A server that goes quiet", func() {
 		},
 		fates)
 
-	DescribeTable("applies the TLS option again when it changes back",
-		func(fate unanswered, overtaken bool) {
-			user, secret := isolatedUserWithPassword("late-tls", testPassword)
-			user.Spec.TlsOptions = &mysqlv2alpha1.TlsOptions{Required: mysqlv2alpha1.TlsRequired}
-			c := behindProxy(short, user, secret)
-			DeferCleanup(forgetOnServer, c.server, []string{}, []string{"late-tls"})
-			c.settle(user)
-			c.requireTLS(user, mysqlv2alpha1.TlsNone)
-			c.timesOut(user, "ALTER USER", fate)
-			c.requireTLS(user, mysqlv2alpha1.TlsRequired)
+	// The option is one of required, none, or "" for no tlsOptions at all. ended
+	// is mysql.user's ssl_type once the option is back as it began.
+	for _, change := range []struct{ name, began, changed, ended string }{
+		{"from required to none", mysqlv2alpha1.TlsRequired, mysqlv2alpha1.TlsNone, "ANY"},
+		{"removed", mysqlv2alpha1.TlsRequired, "", "ANY"},
+		{"added", "", mysqlv2alpha1.TlsRequired, ""},
+	} {
+		DescribeTable("applies the TLS option again when it changes back, having been "+change.name,
+			func(fate unanswered, overtaken bool) {
+				user, secret := isolatedUserWithPassword("late-tls", testPassword)
+				user.Spec.TlsOptions = tlsOptions(change.began)
+				c := behindProxy(short, user, secret)
+				DeferCleanup(forgetOnServer, c.server, []string{}, []string{"late-tls"})
+				c.settle(user)
+				c.requireTLS(user, change.changed)
+				c.timesOut(user, "ALTER USER", fate)
+				// Neither is known to be what the account requires.
+				Expect(meta.IsStatusConditionTrue(c.fetch(user).Status.Conditions,
+					mysqlv2alpha1.DatabaseUserTLSUnconfirmed)).To(BeTrue())
+				c.requireTLS(user, change.began)
 
-			c.resume("ALTER USER", overtaken)
-			c.settle(user)
+				c.resume("ALTER USER", overtaken)
+				c.settle(user)
 
-			c.proxy.recover()
-			Expect(sslType(c.server, "late-tls")).To(Equal("ANY"))
-		},
-		fates)
+				c.proxy.recover()
+				Expect(sslType(c.server, "late-tls")).To(Equal(change.ended))
+				Expect(c.fetch(user).Status.TlsOptions).To(Equal(tlsOptions(change.began)))
+				Expect(meta.FindStatusCondition(c.fetch(user).Status.Conditions,
+					mysqlv2alpha1.DatabaseUserTLSUnconfirmed)).To(BeNil())
+			},
+			fates)
+	}
 
 	DescribeTable("keeps the old name when a rename is taken back",
 		func(fate unanswered, overtaken bool) {
@@ -587,9 +602,17 @@ func (c *behind) useKey(user *mysqlv2alpha1.DatabaseUser, key string) {
 	Expect(c.client.Update(ctx, user)).To(Succeed())
 }
 
+// tlsOptions is spec.tlsOptions for the requirement, or none for "".
+func tlsOptions(requirement string) *mysqlv2alpha1.TlsOptions {
+	if requirement == "" {
+		return nil
+	}
+	return &mysqlv2alpha1.TlsOptions{Required: requirement}
+}
+
 func (c *behind) requireTLS(user *mysqlv2alpha1.DatabaseUser, requirement string) {
 	GinkgoHelper()
-	c.fetch(user).Spec.TlsOptions = &mysqlv2alpha1.TlsOptions{Required: requirement}
+	c.fetch(user).Spec.TlsOptions = tlsOptions(requirement)
 	Expect(c.client.Update(ctx, user)).To(Succeed())
 }
 
