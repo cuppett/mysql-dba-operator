@@ -624,15 +624,20 @@ func (r *DatabaseReconciler) adoptDatabase(ctx context.Context, loop *DatabaseLo
 	if err := r.nameFree(ctx, loop); err != nil {
 		return err
 	}
+	// Mark adopted before writing the owner row, so a crash in between cannot
+	// leave an adopted database whose default policy is Delete.
+	loop.instance.Status.Adopted = true
+	loop.instance.Status.Message = "Adopted database"
+	if err := r.saveStatus(ctx, loop); err != nil {
+		return err
+	}
 	if err := r.recordDatabase(loop); err != nil {
 		return err
 	}
-	loop.instance.Status.Adopted = true
-	loop.instance.Status.Message = "Adopted database"
 	r.Log.Info("Adopted existing database", "Host", loop.adminConnection.Spec.Host,
 		"Name", loop.instance.Spec.Name)
 	_, err := r.databaseExists(loop)
-	return err
+	return goerrors.Join(err, orm.DeleteDatabaseRows(loop.db, loop.clusterID, orm.CreateKey(string(loop.instance.UID))))
 }
 
 // creationNoted reports whether this resource's creation of the database is
