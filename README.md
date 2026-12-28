@@ -217,8 +217,11 @@ next namespace that asks for it.
 A name stays with the resource it is recorded for while that resource exists,
 even if the database or account is dropped on the server by hand: only its
 owner makes it again, and another resource cannot create or rename to it. It is
-reported as any database or account of another owner is, and gets the name
-once the owner is gone. Owners are looked for in the operator's own cluster
+reported as any database or account of another owner is. A leftover row —
+including one left by an abandoned deletion — keeps the name for the namespace
+recorded in it: only a resource of that namespace may resume it, or an
+administrator may release the row (see <a href="#ownership-ledger-administration">Ownership
+ledger administration</a>). Owners are looked for in the operator's own cluster
 only, so this does not keep a name from the operator of another cluster using
 the same server.
 
@@ -244,18 +247,25 @@ operator can look; or, knowing the owner is gone, remove the rows for the name
 from the server:
 
 <pre>
-SELECT * FROM zz_dba_operator.managed_databases WHERE database_name = 'mydb';
-DELETE FROM zz_dba_operator.managed_databases WHERE database_name = 'mydb';
+SELECT * FROM zz_dba_operator.managed_databases WHERE database_name = 'mydb' AND cluster_id = '&lt;cluster_id&gt;';
+DELETE FROM zz_dba_operator.managed_databases WHERE database_name = 'mydb' AND cluster_id = '&lt;cluster_id&gt;';
 
-SELECT * FROM zz_dba_operator.managed_users WHERE username = 'myuser';
-DELETE FROM zz_dba_operator.managed_users WHERE username = 'myuser';
+SELECT * FROM zz_dba_operator.managed_users WHERE username = 'myuser' AND cluster_id = '&lt;cluster_id&gt;';
+DELETE FROM zz_dba_operator.managed_users WHERE username = 'myuser' AND cluster_id = '&lt;cluster_id&gt;';
 </pre>
+
+Always include <code>cluster_id</code>: on a server shared by several operators, a
+statement without it can match and remove another cluster's rows for the same
+name.
 
 #### Ownership ledger administration
 
 Three procedures let an administrator adopt existing schemas/accounts, move a
 name to another namespace, or release a name. Each runs SQL against
-<code>zz_dba_operator</code> with the server's administrative credentials.
+<code>zz_dba_operator</code> with the server's administrative credentials. Scope
+every statement that targets a name by <code>cluster_id</code> as well as the row
+key: on a server shared by several operators, an unscoped statement can match or
+remove another cluster's rows for the same name.
 
 <code>cluster_id</code> is the operator's cluster identity: the value of the
 <code>--cluster-id</code> flag when set, and otherwise the UID of the
@@ -402,6 +412,23 @@ tenant object alone still cannot adopt it — insert a reservation row again
 operator flag for releasing names or for restoring the old "delete the ledger
 row on finalize" behaviour: that behaviour is what let a second namespace claim
 a deleted tenant's name.
+
+An abandoned resource — one deleted while its <code>AdminConnection</code> was
+missing or not permitted — leaves its <strong>owner row</strong> behind (its
+<code>uuid</code> is the resource's UID, not a <code>ts:</code> key), and that row
+keeps the name for its namespace just as a tombstone does. Release it the same
+way, by deleting that row with its <code>uuid</code> and <code>cluster_id</code>:
+
+<pre>
+DELETE FROM zz_dba_operator.managed_databases
+WHERE uuid = '&lt;leftover resource UID&gt;' AND cluster_id = '&lt;cluster_id&gt;';
+
+DELETE FROM zz_dba_operator.managed_users
+WHERE uuid = '&lt;leftover resource UID&gt;' AND cluster_id = '&lt;cluster_id&gt;';
+</pre>
+
+This only unbinds the name; it does not drop a schema or account still on the
+server.
 
 ### Database
 
