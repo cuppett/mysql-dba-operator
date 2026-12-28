@@ -124,6 +124,16 @@ grant namespace-wide access by listing each namespace or by pinning
 down the set of prefixes that need it. A prefix pattern is only as strong as
 control over creating namespaces with that prefix.
 
+<code>defaultReclaimPolicy</code> (<code>Retain</code> or <code>Delete</code>,
+optional) sets the reclaim policy for <code>Database</code> and
+<code>DatabaseUser</code> resources that reference this
+<code>AdminConnection</code> and do not set their own
+<code>spec.reclaimPolicy</code>. When unset (or <code>Delete</code>), deletion
+drops operator-created databases/accounts; <code>Retain</code> leaves them on
+the server. Either way a tombstone keeps the name bound to the resource's
+namespace. Objects adopted by the resource default to <code>Retain</code> when
+neither this field nor the resource sets a policy.
+
 With each <code>AdminConnection</code> an administrative database is created and
 updated to track the objects provisioned with this operator. This
 database helps ensure that unique UID, name and namespace databases
@@ -174,13 +184,35 @@ about to exist, so that an interrupted step is finished on a later pass. An
 account is taken over this way only while it has no privileges, and a
 database only while it is empty.
 
-When a resource that owned a database or account is deleted, the operator drops
-it on the server and leaves a <strong>tombstone</strong> row in its place, with a
-<code>uuid</code> beginning <code>ts:</code>, keeping the namespace and name of the
-owner and its <code>created_at</code>. The name stays bound to that namespace: a
-resource in the same namespace may take it again (claiming the tombstone, keeping
-its <code>created_at</code>), and a resource in any other namespace is refused. To
-release a name entirely, an administrator deletes its tombstone row.
+When a resource that owned a database or account is deleted, the operator
+leaves a <strong>tombstone</strong> row in its place, with a <code>uuid</code>
+beginning <code>ts:</code>, keeping the namespace and name of the owner and its
+<code>created_at</code>. Under the default <code>Delete</code> reclaim policy it
+also drops the database or account on the server; under <code>Retain</code> it
+leaves the schema or account (and its data, password and grants) in place. Under
+either policy the name stays bound to that namespace: a resource in the same
+namespace may take it again (claiming the tombstone, keeping its
+<code>created_at</code>), and a resource in any other namespace is refused.
+
+A resource in the same namespace that finds the <strong>schema or account still
+present</strong> alongside the tombstone <strong>adopts</strong> it (observe-first):
+it runs neither <code>CREATE</code> nor <code>ALTER</code> for the database, nor
+<code>CREATE USER</code>/<code>ALTER USER</code> for the account, records what is on
+the server in status and sets <code>status.adopted: true</code>. For a
+<code>DatabaseUser</code>, grants are then reconciled to
+<code>spec.databasePermissions</code> as usual (declared grants applied, undeclared
+database-level grants revoked), and the password is not changed until the
+password Secret's version changes. A tombstone row inserted ahead of time by an
+administrator for an existing object works the same way: it is a
+<strong>reservation</strong> that authorizes exactly one namespace to adopt or
+create that name.
+
+To release a name entirely, move it to another namespace, or authorize brownfield
+adoption of an existing schema or account, an administrator edits these rows
+directly: see <a href="#ownership-ledger-administration">Ownership ledger
+administration</a>. There is deliberately no operator flag to release names on
+finalize — removing the tombstone on delete would hand the name straight to the
+next namespace that asks for it.
 
 A name stays with the resource it is recorded for while that resource exists,
 even if the database or account is dropped on the server by hand: only its
@@ -219,6 +251,158 @@ SELECT * FROM zz_dba_operator.managed_users WHERE username = 'myuser';
 DELETE FROM zz_dba_operator.managed_users WHERE username = 'myuser';
 </pre>
 
+#### Ownership ledger administration
+
+Three procedures let an administrator adopt existing schemas/accounts, move a
+name to another namespace, or release a name. Each runs SQL against
+<code>zz_dba_operator</code> with the server's administrative credentials.
+
+<code>cluster_id</code> is the operator's cluster identity: the value of the
+<code>--cluster-id</code> flag when set, and otherwise the UID of the
+<code>kube-system</code> namespace. Confirm it by looking at any row the operator
+wrote:
+
+<pre>
+SELECT DISTINCT cluster_id FROM zz_dba_operator.managed_databases;
+</pre>
+
+Every tombstone and reservation row has the deterministic primary key
+<code>orm.TombstoneKey(cluster_id, name)</code> — <code>"ts:"</code> followed by the
+first 33 hex characters of the SHA-256 of <code>cluster_id + "/" + name</code>
+(<code>database_name</code> for <code>managed_databases</code>, <code>username</code>
+for <code>managed_users</code>). You can compute it directly in MySQL/MariaDB with
+<code>CONCAT('ts:', LEFT(SHA2('&lt;cluster_id&gt;/&lt;name&gt;', 256), 33))</code>.
+
+All three procedures act on rows keyed by <code>uuid</code> <strong>and</strong>
+<code>cluster_id</code>. Only rows whose <code>uuid</code> begins with
+<code>ts:</code> are tombstones/reservations: a row whose <code>uuid</code> is a
+Kubernetes resource UID is a <strong>claimed owner row</strong> and must never be
+re-pointed or deleted by hand.
+
+##### 1. Brownfield adoption (#226)
+
+To let a tenant adopt an existing database or account, insert a reservation row
+bound to the target namespace <strong>before</strong> creating its
+<code>Database</code> or <code>DatabaseUser</code>:
+
+<pre>
+-- For a Database named appdb (database_name is the name on the server):
+INSERT INTO zz_dba_operator.managed_databases
+  (uuid, cluster_id, namespace, name, database_name, created_at, updated_at)
+VALUES
+  (CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appdb'), 256), 33)),
+   '&lt;cluster_id&gt;', 'tenant-c', 'appdb', 'appdb', NOW(3), NOW(3));
+
+-- For a DatabaseUser named appuser (username is the account name on the server):
+INSERT INTO zz_dba_operator.managed_users
+  (uuid, cluster_id, namespace, name, username, created_at, updated_at)
+VALUES
+  (CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appuser'), 256), 33)),
+   '&lt;cluster_id&gt;', 'tenant-c', 'appuser', 'appuser', NOW(3), NOW(3));
+</pre>
+
+(<code>name</code> is the expected Kubernetes resource name; once claimed, the
+owner row carries the real resource's name.)
+
+Then create the <code>Database</code> or <code>DatabaseUser</code> in that
+namespace (<code>tenant-c</code>), naming that database or account. Until the row
+exists for its namespace, an existing object is refused and left untouched
+(R1) — nothing in the tenant's own manifest can authorize adoption.
+
+What happens on adoption:
+
+* <strong>Observe-first:</strong> if the schema or account already exists, the
+  operator runs no <code>CREATE</code> and no <code>ALTER</code> on it. A
+  database keeps its current character set and collation, which are read into
+  <code>status</code>; an account keeps its password and authentication plugin.
+  If the schema or account does not exist yet, it is created normally.
+* <strong>Default <code>Retain</code>:</strong> an adopted object has
+  <code>status.adopted: true</code> and defaults to <code>reclaimPolicy:
+  Retain</code> when neither its <code>spec.reclaimPolicy</code> nor the
+  <code>AdminConnection</code>'s <code>spec.defaultReclaimPolicy</code> is set.
+* <strong>Grants:</strong> for an adopted <code>DatabaseUser</code>, the first
+  <code>syncGrants</code> runs as it does for a created user: grants in
+  <code>spec.databasePermissions</code> are applied, and database-level grants
+  not declared there are revoked. Declare the grants you want the account to
+  have in the spec when adopting. (Grants on a <code>Database</code> it adopts
+  are not touched; only dropping a database removes its grants.)
+* <strong>Password:</strong> an adopted account's password is not changed until
+  the referenced Secret's <code>resourceVersion</code> changes after adoption
+  (editing the Secret's data changes its <code>resourceVersion</code>).
+* <strong>Character set and collation drift:</strong> after adoption the usual
+  drift rules apply. A database whose <code>spec.characterSet</code> and
+  <code>spec.collate</code> are both unset is left alone; setting either puts the
+  declared pair in place.
+
+A <code>Database</code> or <code>DatabaseUser</code> in any other namespace for
+the same server name is refused.
+
+##### 2. Moving a name to another namespace (R5)
+
+Names never move on their own. Move a name from <code>ns-a</code> to
+<code>ns-b</code> in three steps:
+
+1. Delete the source <code>Database</code> (or <code>DatabaseUser</code>) in
+   <code>ns-a</code> and wait for its finalizer to finish (the object
+   disappears). The finalizer leaves a tombstone row bound to
+   <code>ns-a</code>. Under <code>Delete</code> the schema/account was also
+   dropped; under <code>Retain</code> it survives on the server.
+2. Re-point <strong>only the tombstone row</strong> to the target namespace.
+   Match both <code>uuid</code> (the <code>ts:</code> key) and
+   <code>cluster_id</code>:
+
+<pre>
+UPDATE zz_dba_operator.managed_databases
+SET namespace = 'ns-b', name = 'appdb', updated_at = NOW(3)
+WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appdb'), 256), 33))
+  AND cluster_id = '&lt;cluster_id&gt;';
+
+UPDATE zz_dba_operator.managed_users
+SET namespace = 'ns-b', name = 'appuser', updated_at = NOW(3)
+WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appuser'), 256), 33))
+  AND cluster_id = '&lt;cluster_id&gt;';
+</pre>
+
+(<code>Rows matched: 1</code> is the expected count; run only the statement
+matching the kind being moved.) The <code>WHERE uuid = ...</code> clause above
+matches only a <code>ts:</code> tombstone key, never a claimed row's UID
+<code>uuid</code>. Re-pointing a <strong>claimed</strong> row is invalid and
+unsupported: its <code>uuid</code> stays the source resource's UID, so even if
+its <code>namespace</code> column is changed, a new object in the target
+namespace has a different UID and is refused over an existing object. Never
+edit <code>uuid</code> on any row; complete step 1 (delete the source object
+and wait for its finalizer) so a tombstone exists first.
+
+3. Create the <code>Database</code> (or <code>DatabaseUser</code>) in
+   <code>ns-b</code> with that name. It claims the re-pointed tombstone (a
+   resource in <code>ns-a</code> can no longer take it). If the schema/account
+   survived (<code>Retain</code>), the new object adopts it as described above;
+   if it was dropped (<code>Delete</code>), the new object creates it fresh.
+
+##### 3. Releasing a name
+
+To unbind a tombstoned name from its namespace so that no namespace owns it in
+the ledger, delete <strong>the tombstone row only</strong>:
+
+<pre>
+DELETE FROM zz_dba_operator.managed_databases
+WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appdb'), 256), 33))
+  AND cluster_id = '&lt;cluster_id&gt;';
+
+DELETE FROM zz_dba_operator.managed_users
+WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appuser'), 256), 33))
+  AND cluster_id = '&lt;cluster_id&gt;';
+</pre>
+
+Run only the statement for the kind you are releasing. This removes the ledger's
+binding on the name; it does not drop a schema or account still on the server. If
+one did survive (a <code>Retain</code> delete) and the tombstone is removed, a
+tenant object alone still cannot adopt it — insert a reservation row again
+(procedure 1) for whichever namespace is to have it. There is deliberately no
+operator flag for releasing names or for restoring the old "delete the ledger
+row on finalize" behaviour: that behaviour is what let a second namespace claim
+a deleted tenant's name.
+
 ### Database
 
 Once you have an <code>AdminConnection</code> resource, you can create a
@@ -241,6 +425,7 @@ spec:
   name: mydb
   characterSet: utf8mb4       /* Optional, see below */
   collate: utf8mb4_general_ci /* Optional, see below */
+  reclaimPolicy: Delete       /* Optional: Retain or Delete */
 </pre>
 
 Either of <code>characterSet</code> and <code>collate</code> may be given
@@ -260,6 +445,17 @@ operator against the capabilities reported by the admin connection and
 surfaced as the <code>Valid</code> status condition, with reasons such as
 <code>CharsetNotSupported</code>, <code>CollationNotSupported</code> and
 <code>CollationNotDefault</code>.
+
+<code>reclaimPolicy</code> (<code>Retain</code> or <code>Delete</code>, optional)
+says what happens to the database on the server when this resource is deleted:
+<code>Delete</code> drops it, <code>Retain</code> leaves it (and its grants) in
+place. In both cases a tombstone keeps the name bound to this namespace.
+When unset it defaults to the <code>AdminConnection</code>'s
+<code>defaultReclaimPolicy</code>, and then to <code>Delete</code> — except for
+a database this resource adopted (see
+<a href="#ownership-ledger-administration">Ownership ledger administration</a>),
+where it defaults to <code>Retain</code>. The policy is mutable and only takes
+effect at deletion time.
 
 ### DatabaseUser
 
@@ -331,6 +527,16 @@ plus its number of <code>&#95;</code> characters is more than 64 cannot be grant
 for it alone on a server without <code>partial_revokes</code>, and reports
 <code>DatabaseNameTooLong</code>.
 
+<code>reclaimPolicy</code> (<code>Retain</code> or <code>Delete</code>, optional)
+works as it does on <code>Database</code>: <code>Delete</code> drops the account
+on deletion, <code>Retain</code> leaves the account (with its password and
+grants) in place, and both leave a tombstone bound to this namespace. It
+defaults to the <code>AdminConnection</code>'s <code>defaultReclaimPolicy</code>,
+else <code>Delete</code> (<code>Retain</code> for an adopted account). On an
+adopted account, the password is not reset until the referenced Secret changes
+after adoption, and <code>databasePermissions</code> are reconciled on adoption
+as usual (undeclared database-level grants are revoked).
+
 <code>tlsOptions.required</code> applies with or without
 <code>authentication</code>. Removing <code>tlsOptions</code> sets an account
 that was required to use TLS through it back to <code>none</code>. An account
@@ -401,14 +607,19 @@ number up in the server's error reference, or in the server's own log.
 
 ### Deletion
 
-Deleting a Database drops its database; deleting a DatabaseUser drops the
-account named in <code>status.username</code>. Both rules below apply to each:
+Deleting a Database drops its database under the <code>Delete</code> reclaim
+policy (the default unless set to <code>Retain</code>, including via the
+AdminConnection) and leaves it in place under <code>Retain</code>; deleting a
+DatabaseUser likewise drops the account named in <code>status.username</code>
+only under <code>Delete</code>. Under either policy a tombstone row is left
+behind binding the name to this namespace. These rules apply to each:
 
 | At deletion | Result |
 |-------------|--------|
-| The AdminConnection does not exist, or the namespace is not permitted to use it | The resource is removed; nothing is dropped |
-| The database or user is not recorded as belonging to this resource | The resource is removed; nothing is dropped |
-| The server is unreachable, its credentials cannot be read, or a query fails (including the DROP) | The resource stays, and the operator retries |
+| The AdminConnection does not exist, or the namespace is not permitted to use it | The resource is removed; nothing is dropped, and no tombstone is written |
+| The database or user is not recorded as belonging to this resource | The resource is removed; nothing is dropped and no tombstone is written (a name only noted by an interrupted create/rename is cleaned up under Delete) |
+| Under <code>Retain</code>, the schema or account survives on the server | The resource is removed after writing the tombstone; its data, password and grants are left as they are |
+| The server is unreachable, its credentials cannot be read, or a query fails (including the DROP or the ledger write) | The resource stays, and the operator retries |
 
 If a server is gone for good, delete its AdminConnection to release the
 resources that refer to it. A DatabaseUser reporting <code>AccountUnclear</code>
