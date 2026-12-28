@@ -18,7 +18,9 @@ package controller
 
 // How the manager reads the API. Secrets are never cached whole: each one is
 // read from the API server when it is needed, and the watch on them carries
-// metadata only, so no password is held between reconciles.
+// metadata only, so no password is held between reconciles. ConfigMaps are
+// watched by metadata only as well, and read by name when an endpoint is
+// resolved, so the read always sees the current data.
 
 import (
 	v1 "k8s.io/api/core/v1"
@@ -27,9 +29,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ClientOptions makes the manager's client read Secrets from the API server.
+// ClientOptions makes the manager's client read Secrets and ConfigMaps from the
+// API server. Both are watched by metadata only, so a typed read of either must
+// go to the API server rather than the cache.
 func ClientOptions() client.Options {
-	return client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&v1.Secret{}}}}
+	return client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&v1.Secret{}, &v1.ConfigMap{}}}}
 }
 
 // CacheOptions is what the manager's cache is built with. With no

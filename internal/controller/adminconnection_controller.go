@@ -26,6 +26,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -63,6 +64,9 @@ type AdminConnectionReconciler struct {
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections,verbs=get;list;watch
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections/status,verbs=update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// ConfigMaps hold the endpoint when spec.endpointConfigMap is used; they are
+// watched by metadata and read by name.
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -107,6 +111,20 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		err = goerrors.Join(err, r.Status().Update(ctx, instance))
 	}()
 
+	// Resolve the endpoint before dialing, so a ConfigMap that cannot be read
+	// is reported as such and never dialed with a fallback address.
+	if _, _, resolveErr := instance.ResolveEndpoint(ctx, r.Client); resolveErr != nil {
+		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+			Type:               mysqlv2alpha1.AdminConnectionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             mysqlv2alpha1.AdminConnectionReasonEndpointInvalid,
+			Message:            resolveErr.Error(),
+			ObservedGeneration: instance.Generation,
+		})
+		instance.Status.Message = "Failed to resolve endpoint from ConfigMap"
+		return ctrl.Result{}, resolveErr
+	}
+
 	// Establish the database connection
 	db, err := instance.GetDatabaseConnectionWithin(ctx, r.Client, r.Connections, r.Limits)
 	if err != nil {
@@ -115,6 +133,13 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		if goerrors.As(err, &refused) {
 			instance.Status.Message = refused.Error()
 		}
+		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+			Type:               mysqlv2alpha1.AdminConnectionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             mysqlv2alpha1.AdminConnectionReasonConnectionFailed,
+			Message:            instance.Status.Message,
+			ObservedGeneration: instance.Generation,
+		})
 		return ctrl.Result{}, err
 	}
 
@@ -152,6 +177,13 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	instance.Status.Message = "Successfully pinged database"
 	instance.Status.ControlDatabase = orm.DatabaseName
+	meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+		Type:               mysqlv2alpha1.AdminConnectionReady,
+		Status:             metav1.ConditionTrue,
+		Reason:             mysqlv2alpha1.AdminConnectionReasonReady,
+		Message:            instance.Status.Message,
+		ObservedGeneration: instance.Generation,
+	})
 	return ctrl.Result{}, nil
 }
 
@@ -275,6 +307,8 @@ func (r *AdminConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&mysqlv2alpha1.AdminConnection{}).
 		// New credentials are used as soon as they are in the Secret.
 		Watches(&v1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.findObjectsForSecret), builder.OnlyMetadata).
+		// A changed endpoint ConfigMap is used as soon as it is written.
+		Watches(&v1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.findObjectsForConfigMap), builder.OnlyMetadata).
 		WithOptions(controllerOptions(r.RateLimiter)).
 		Complete(r)
 }
@@ -295,6 +329,29 @@ func (r *AdminConnectionReconciler) findObjectsForSecret(ctx context.Context, se
 	var requests []reconcile.Request
 	for _, adminConnection := range adminConnections.Items {
 		if names(adminConnection.Spec.AdminUser) || names(adminConnection.Spec.AdminPassword) {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKeyFromObject(&adminConnection),
+			})
+		}
+	}
+	return requests
+}
+
+// findObjectsForConfigMap returns the AdminConnections that read their endpoint
+// from the ConfigMap. Only a ConfigMap in the AdminConnection's own namespace
+// can be its endpoint source.
+func (r *AdminConnectionReconciler) findObjectsForConfigMap(ctx context.Context, configMap client.Object) []reconcile.Request {
+
+	adminConnections := &mysqlv2alpha1.AdminConnectionList{}
+	if err := r.Client.List(ctx, adminConnections); err != nil {
+		r.Log.Error(err, "Failed to list AdminConnections for a ConfigMap.", "ConfigMap", client.ObjectKeyFromObject(configMap))
+		return nil
+	}
+
+	var requests []reconcile.Request
+	for _, adminConnection := range adminConnections.Items {
+		ref := adminConnection.Spec.EndpointConfigMap
+		if ref.Name != "" && ref.Name == configMap.GetName() && adminConnection.Namespace == configMap.GetNamespace() {
 			requests = append(requests, reconcile.Request{
 				NamespacedName: client.ObjectKeyFromObject(&adminConnection),
 			})
