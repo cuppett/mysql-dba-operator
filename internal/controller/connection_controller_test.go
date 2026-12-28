@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
@@ -1197,6 +1199,48 @@ var _ = Describe("Connection ConfigMap mapping (fake client)", func() {
 		requests := reconciler.findConnectionsForConfigMap(ctx,
 			configMapMetadata(fakeConnectionNamespace, "orders"))
 		Expect(requests).To(ConsistOf(requestFor(connection)))
+	})
+
+	It("lists Connections cluster-wide only when an AdminConnection reads the ConfigMap", func(ctx SpecContext) {
+		connection := fakeConnection("orders-connection", "server")
+		elsewhere := fakeConnection("elsewhere-connection", "server")
+		elsewhere.Namespace = "other"
+		elsewhere.Spec.AdminConnection.Namespace = fakeConnectionNamespace
+		var connectionListNamespaces []string
+		c := fake.NewClientBuilder().WithScheme(scheme.Scheme).
+			WithObjects(connection, elsewhere).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, inner client.WithWatch, list client.ObjectList,
+					options ...client.ListOption) error {
+					if _, ok := list.(*mysqlv2alpha1.ConnectionList); ok {
+						applied := &client.ListOptions{}
+						applied.ApplyOptions(options)
+						connectionListNamespaces = append(connectionListNamespaces, applied.Namespace)
+					}
+					return inner.List(ctx, list, options...)
+				},
+			}).Build()
+		reconciler := &ConnectionReconciler{Client: c, Scheme: scheme.Scheme, AdminNamespace: "admin"}
+
+		// No AdminConnection reads this ConfigMap, so only the ConfigMap's own
+		// namespace is listed and only the projection match is returned.
+		requests := reconciler.findConnectionsForConfigMap(ctx,
+			configMapMetadata(fakeConnectionNamespace, "orders"))
+		Expect(requests).To(ConsistOf(requestFor(connection)))
+		Expect(connectionListNamespaces).To(Equal([]string{fakeConnectionNamespace}))
+
+		// An endpoint ConfigMap still brings the cluster-wide list, for the
+		// Connections in other namespaces it serves.
+		admin := fakeAdminConnection("server")
+		admin.Spec.EndpointConfigMap = mysqlv2alpha1.EndpointConfigMapRef{
+			Name: "endpoints", HostKey: "db-host", PortKey: "db-port",
+		}
+		Expect(c.Create(ctx, admin)).To(Succeed())
+		connectionListNamespaces = nil
+		requests = reconciler.findConnectionsForConfigMap(ctx,
+			configMapMetadata(fakeConnectionNamespace, "endpoints"))
+		Expect(requests).To(ConsistOf(requestFor(connection), requestFor(elsewhere)))
+		Expect(connectionListNamespaces).To(Equal([]string{""}))
 	})
 })
 
