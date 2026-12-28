@@ -1,0 +1,28 @@
+# For platform teams and read-only teammates: read AdminConnection, Database and
+# DatabaseUser, with their status. Bind it with a ClusterRoleBinding to see
+# every namespace, or with a RoleBinding to see one.
+# It changes nothing and gives no access to Secrets: a ClusterRole with Secret
+# access exposes every Secret in the cluster if someone binds it cluster-wide.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: viewer-role
+rules:
+- apiGroups:
+  - mysql.apps.cuppett.dev
+  resources:
+  - adminconnections
+  - databases
+  - databaseusers
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - mysql.apps.cuppett.dev
+  resources:
+  - adminconnections/status
+  - databases/status
+  - databaseusers/status
+  verbs:
+  - get

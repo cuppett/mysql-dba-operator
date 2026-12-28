@@ -1,4 +1,11 @@
-# permissions for end users to edit adminconnections.
+# For platform engineers: full management of AdminConnection. An AdminConnection
+# chooses which server receives the credentials it names, so grant this only to
+# people who may read the Secrets of that namespace. Bind it with a RoleBinding
+# in the admin namespace, or in a team's own namespace as a deliberate grant when
+# that team may run a local AdminConnection.
+# It gives no access to Database or DatabaseUser, and none to Secrets: a
+# ClusterRole with Secret access exposes every Secret in the cluster if someone
+# binds it cluster-wide. Grant the admin namespace's Secrets with a Role there.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
