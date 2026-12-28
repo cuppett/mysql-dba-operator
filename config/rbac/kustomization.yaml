@@ -13,11 +13,8 @@ resources:
 # Metrics reader role for the /metrics endpoint, which is served
 # with built-in authentication/authorization.
 - metrics_reader_role.yaml
-# Comment the following lines if you want to disable
-# the editor/viewer roles for the custom resources.
+# Roles for people, which nothing here binds: installing the operator grants
+# nobody anything. Comment the following lines if you do not want them.
 - adminconnection_editor_role.yaml
-- adminconnection_viewer_role.yaml
-- database_editor_role.yaml
-- database_viewer_role.yaml
-- databaseuser_editor_role.yaml
-- databaseuser_viewer_role.yaml
+- app_team_role.yaml
+- viewer_role.yaml

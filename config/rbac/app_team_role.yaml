@@ -1,0 +1,30 @@
+# For application teams: full management of Database and DatabaseUser, and read
+# on their status. Bind it with a RoleBinding in the team's own namespace.
+# It gives no access to AdminConnection, not even to read one, and none to
+# Secrets: a ClusterRole with Secret access exposes every Secret in the cluster
+# if someone binds it cluster-wide.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: app-team-role
+rules:
+- apiGroups:
+  - mysql.apps.cuppett.dev
+  resources:
+  - databases
+  - databaseusers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - mysql.apps.cuppett.dev
+  resources:
+  - databases/status
+  - databaseusers/status
+  verbs:
+  - get
