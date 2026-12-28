@@ -31,6 +31,11 @@ linters:
       - text: 'optionalfields: field .*[.]Status has a valid zero value'
         linters:
           - kubeapilinter
+      # includeJdbcUri is a pointer bool with +default=true so an explicit
+      # false survives serialization and omits the jdbc-uri key (#223).
+      - text: 'nobools: field ConnectionSpec[.]IncludeJdbcUri pointer should not use a bool'
+        linters:
+          - kubeapilinter
   settings:
     custom:
       kubeapilinter:
