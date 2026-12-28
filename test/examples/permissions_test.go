@@ -243,6 +243,17 @@ func TestPlatformEngineers(t *testing.T) {
 	forbidden(t, secret, reads(c, secrets, secret))
 	forbidden(t, secret, writes(c, secrets, secret))
 	forbidden(t, secret, map[string]error{"list everywhere": c.List(ctx, secrets.list())})
+
+	// Nothing to change in the operator's own namespace, and no Secrets there.
+	operators := sharedManager.namespace
+	if operators == central {
+		t.Fatalf("the admin namespace is the operator's, %s", operators)
+	}
+	operatorSecret := created(t, secretIn(operators, "the-operators"))
+	forbidden(t, operatorSecret, reads(c, secrets, operatorSecret))
+	forbidden(t, operatorSecret, writes(c, secrets, operatorSecret))
+	operatorConnection := local(t, operators)
+	forbidden(t, operatorConnection, writes(c, adminConnections, operatorConnection))
 }
 
 func TestViewerInOneNamespace(t *testing.T) {

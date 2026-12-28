@@ -6,15 +6,18 @@ package examples
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -47,9 +50,50 @@ var (
 	// admin is a cluster administrator, and adminConfig its configuration.
 	admin       client.WithWatch
 	adminConfig *rest.Config
-	// shared is config/examples/shared-cluster, rendered.
+	// shared is what config/examples/shared-cluster adds to config/default,
+	// rendered.
 	shared []unstructured.Unstructured
+	// sharedManager is the operator as that example runs it.
+	sharedManager manager
 )
+
+// manager is the operator as a rendered Deployment runs it.
+type manager struct {
+	// namespace is the operator's own.
+	namespace string
+	// admin is the admin namespace: --admin-namespace, or without it the
+	// operator's own.
+	admin   string
+	account string
+	watched []string
+	elect   bool
+}
+
+// managerIn reads what the Deployment among the objects tells the operator.
+func managerIn(objects []unstructured.Unstructured) (manager, error) {
+	for _, object := range objects {
+		if object.GetKind() != "Deployment" {
+			continue
+		}
+		var deployment appsv1.Deployment
+		if err := render.Into(object, &deployment); err != nil {
+			return manager{}, err
+		}
+		pod := deployment.Spec.Template.Spec
+		result := manager{namespace: deployment.Namespace, admin: deployment.Namespace, account: pod.ServiceAccountName}
+		for _, arg := range pod.Containers[0].Args {
+			if value, found := strings.CutPrefix(arg, "--admin-namespace="); found {
+				result.admin = value
+			}
+			if value, found := strings.CutPrefix(arg, "--watch-namespaces="); found {
+				result.watched = strings.Split(value, ",")
+			}
+			result.elect = result.elect || arg == "--leader-elect"
+		}
+		return result, nil
+	}
+	return manager{}, errors.New("there is no Deployment")
+}
 
 func TestMain(m *testing.M) {
 	ctrl.SetLogger(logr.Discard())
@@ -81,10 +125,10 @@ func run(m *testing.M) (code int) {
 	return m.Run()
 }
 
-// apply creates what an installed operator and the shared-cluster example
-// leave in a cluster, except the tenant's Database and DatabaseUser, which the
-// specs create. Of the install only the namespace and the ClusterRoles are
-// needed, so that nothing is bound but what the example binds.
+// apply creates what the shared-cluster example leaves in a cluster, except the
+// tenant's Database and DatabaseUser, which the specs create. Of the install
+// the example includes, only the namespace and the ClusterRoles are needed, so
+// that nothing is bound but what the example itself binds.
 func apply() error {
 	var err error
 	if admin, err = client.NewWithWatch(adminConfig, client.Options{Scheme: scheme}); err != nil {
@@ -94,14 +138,25 @@ func apply() error {
 	if err != nil {
 		return err
 	}
-	if shared, err = render.Kustomize(filepath.Join("config", "examples", "shared-cluster")); err != nil {
+	example, err := render.Kustomize(filepath.Join("config", "examples", "shared-cluster"))
+	if err != nil {
+		return err
+	}
+	if sharedManager, err = managerIn(example); err != nil {
 		return err
 	}
 
 	var objects []unstructured.Unstructured
+	included := map[string]bool{}
 	for _, object := range installed {
+		included[identity(object)] = true
 		if kind := object.GetKind(); kind == "Namespace" || kind == "ClusterRole" {
 			objects = append(objects, object)
+		}
+	}
+	for _, object := range example {
+		if !included[identity(object)] {
+			shared = append(shared, object)
 		}
 	}
 	for _, object := range shared {
@@ -128,6 +183,10 @@ func apply() error {
 		}
 	}
 	return nil
+}
+
+func identity(object unstructured.Unstructured) string {
+	return object.GetKind() + " " + object.GetNamespace() + "/" + object.GetName()
 }
 
 // sample reads the example's one object of the kind into the given object.

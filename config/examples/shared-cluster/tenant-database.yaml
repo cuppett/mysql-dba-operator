@@ -6,6 +6,6 @@ metadata:
 spec:
   # The central AdminConnection, in the admin namespace.
   adminConnection:
-    namespace: mysql-dba-operator-system
+    namespace: mysql-admin
     name: shared
   name: tenant_a_orders

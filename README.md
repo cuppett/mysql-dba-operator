@@ -50,6 +50,12 @@ right.</strong> It chooses which server receives the credentials it references,
 so anyone who can create one can send the value of any Secret in that namespace
 to a server they control. Grant it only to people who may read those Secrets.
 
+<strong>Permission to create Secrets in the operator's namespace is permission to
+act as the operator.</strong> The default install makes that namespace the admin
+namespace, so choose who may create objects there with that in mind. The
+examples <a href="docs/shared-clusters.md#the-operators-own-namespace">keep the
+two apart</a>.
+
 Sample:
 
 <pre>
@@ -57,7 +63,7 @@ apiVersion: mysql.apps.cuppett.dev/v2alpha1
 kind: AdminConnection
 metadata:
   name: db1
-  namespace: mysql-dba-operator-system   # the admin namespace
+  namespace: mysql-dba-operator-system   # the default install's admin namespace
 spec:
   host: 172.25.234.155.nip.io
   port: 3306            # optional, defaults to 3306
@@ -438,6 +444,8 @@ able to do what, prefix patterns, restricting the operator's egress, and two
 installable examples:
 [a shared cluster](config/examples/shared-cluster/) and
 [permissions bound namespace by namespace](config/examples/namespaced-install/).
+Both keep the admin namespace, <code>mysql-admin</code>, apart from the
+operator's.
 
 ## Secrets and permissions
 
