@@ -400,6 +400,29 @@ var _ = Describe("A server that goes quiet", func() {
 		Expect(userOnServer(c.server, "late-gone-user")).To(BeFalse())
 	})
 
+	// The status never came to name the account, so only the note says that there
+	// is one, or is about to be.
+	DescribeTable("leaves no account behind when deleted with no name in the status",
+		func(fate unanswered, overtaken bool) {
+			user, secret := isolatedUserWithPassword("late-unnamed", testPassword)
+			c := behindProxy(short, user, secret)
+			DeferCleanup(forgetOnServer, c.server, []string{}, []string{"late-unnamed"})
+			c.timesOut(user, "CREATE USER", fate)
+			c.fetch(user).Status.Username = ""
+			Expect(c.client.Status().Update(ctx, user)).To(Succeed())
+			c.deleteResource(c.fetch(user))
+
+			c.resume("DROP USER", overtaken)
+			Eventually(func() error { return c.reconcile(user) }, waitFor, pollEvery).Should(Succeed())
+
+			Expect(c.gone(user)).To(BeTrue())
+			// Nothing held is left to make it afterwards.
+			c.proxy.recover()
+			Expect(userOnServer(c.server, "late-unnamed")).To(BeFalse())
+			Expect(userLedgerRows(c.server, user)).To(BeEmpty())
+		},
+		fates)
+
 	DescribeTable("leaves neither name's account behind when deleted during a rename",
 		func(fate unanswered, overtaken bool) {
 			database := isolatedDatabase("late-moved-db", "late_moved")

@@ -782,18 +782,6 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 	uid := string(loop.instance.UID)
 	keys := []string{orm.CreateKey(uid), orm.RenameKey(uid)}
 
-	username := loop.instance.Status.Username
-	if username == "" {
-		return orm.DeleteUserRows(loop.db, keys...)
-	}
-	exists, err := orm.UserExists(loop.db, username)
-	if err != nil {
-		return err
-	}
-	recorded, err := loop.adminConnection.UserRecorded(loop.db, loop.instance, username)
-	if err != nil {
-		return err
-	}
 	drop := func(name string) error {
 		if err := r.runStmt(loop, "DROP USER IF EXISTS '"+mysqlv2alpha1.Escape(name)+"'"); err != nil {
 			return err
@@ -801,14 +789,27 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 		r.Log.Info("Successfully, deleted user", "Host", loop.adminConnection.Spec.Host, "Name", name)
 		return nil
 	}
-	if !recorded {
-		r.Log.Info("User does not belong to this resource, finalizing without dropping",
-			"Host", loop.adminConnection.Spec.Host, "Name", username)
-	} else {
-		keys = append(keys, uid)
-		if exists != nil {
-			if err := drop(username); err != nil {
-				return err
+
+	username := loop.instance.Status.Username
+	recorded := false
+	if username != "" {
+		exists, err := orm.UserExists(loop.db, username)
+		if err != nil {
+			return err
+		}
+		recorded, err = loop.adminConnection.UserRecorded(loop.db, loop.instance, username)
+		if err != nil {
+			return err
+		}
+		if !recorded {
+			r.Log.Info("User does not belong to this resource, finalizing without dropping",
+				"Host", loop.adminConnection.Spec.Host, "Name", username)
+		} else {
+			keys = append(keys, uid)
+			if exists != nil {
+				if err := drop(username); err != nil {
+					return err
+				}
 			}
 		}
 	}
