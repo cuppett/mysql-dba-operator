@@ -160,19 +160,32 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 }
 
 // databaseGone reports whether the Kubernetes resource recorded by a database
-// row is gone or has been replaced, so a resource of the row's namespace may
-// resume the name.
+// row is gone, so a resource of the row's namespace may resume the name. A
+// claimed row whose UID still exists anywhere is not gone, even when an
+// administrator re-pointed its namespace away from the live owner.
 func (r *DatabaseReconciler) databaseGone(ctx context.Context) orm.DatabaseRowGone {
 	return func(record orm.ManagedDatabase) (bool, error) {
 		owner := &mysqlv2alpha1.Database{}
 		err := r.Client.Get(ctx, types.NamespacedName{Namespace: record.Namespace, Name: record.Name}, owner)
-		if apierrors.IsNotFound(err) {
-			return true, nil
+		if err == nil && string(owner.UID) == record.Uuid {
+			return false, nil
 		}
-		if err != nil {
+		if err != nil && !apierrors.IsNotFound(err) {
 			return false, err
 		}
-		return record.Uuid != string(owner.UID), nil
+		// The recorded place is empty or holds another object: the row's UID
+		// may still exist elsewhere (a re-pointed claimed row). Only a UID that
+		// no longer exists anywhere is a leftover row.
+		list := &mysqlv2alpha1.DatabaseList{}
+		if err := r.Client.List(ctx, list); err != nil {
+			return false, err
+		}
+		for i := range list.Items {
+			if string(list.Items[i].UID) == record.Uuid {
+				return false, nil
+			}
+		}
+		return true, nil
 	}
 }
 
@@ -214,26 +227,28 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 }
 
 // userGone reports whether the Kubernetes resource recorded by a user row is
-// gone or has been replaced, so a resource of the row's namespace may resume
-// the name.
-func (r *DatabaseUserReconciler) userGone(ctx context.Context, loop *UserLoopContext,
-	username string) orm.UserRowGone {
-
+// gone, so a resource of the row's namespace may resume the name. As
+// databaseGone, a claimed row whose UID still exists anywhere is not gone.
+func (r *DatabaseUserReconciler) userGone(ctx context.Context) orm.UserRowGone {
 	return func(record orm.ManagedUser) (bool, error) {
 		owner := &mysqlv2alpha1.DatabaseUser{}
 		err := r.Client.Get(ctx, types.NamespacedName{Namespace: record.Namespace, Name: record.Name}, owner)
-		if apierrors.IsNotFound(err) {
-			return true, nil
+		if err == nil && string(owner.UID) == record.Uuid {
+			return false, nil
 		}
-		if err != nil {
+		if err != nil && !apierrors.IsNotFound(err) {
 			return false, err
 		}
-		row := ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name}
-		kept, err := accountMayBe(loop, row, string(owner.UID), username)
-		if err != nil {
+		list := &mysqlv2alpha1.DatabaseUserList{}
+		if err := r.Client.List(ctx, list); err != nil {
 			return false, err
 		}
-		return !kept, nil
+		for i := range list.Items {
+			if string(list.Items[i].UID) == record.Uuid {
+				return false, nil
+			}
+		}
+		return true, nil
 	}
 }
 
