@@ -79,7 +79,7 @@ var _ = Describe("A server that does not answer", func() {
 		cache := map[types.UID]*orm.ConnectionDefinition{}
 		connect := func() (error, time.Duration) {
 			started := time.Now()
-			_, err := adminConnection.GetDatabaseConnection(ctx, k8sClient, cache)
+			_, err := adminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 			return err, time.Since(started)
 		}
 
@@ -126,7 +126,7 @@ var _ = Describe("A server that does not answer", func() {
 		DeferCleanup(mysqlv2alpha1.DropDatabaseConnections, cache,
 			types.NamespacedName{Namespace: adminNamespace, Name: adminConnection.Name})
 		connect := func() error {
-			_, err := adminConnection.GetDatabaseConnection(ctx, client, cache)
+			_, err := adminConnection.GetDatabaseConnection(ctx, client, testClusterID, cache)
 			return err
 		}
 
@@ -153,7 +153,7 @@ var _ = Describe("A server that does not answer", func() {
 		DeferCleanup(mysqlv2alpha1.DropDatabaseConnections, cache,
 			types.NamespacedName{Namespace: adminNamespace, Name: adminConnection.Name})
 		connect := func() error {
-			_, err := adminConnection.GetDatabaseConnectionWithin(ctx, k8sClient, cache,
+			_, err := adminConnection.GetDatabaseConnectionWithin(ctx, k8sClient, testClusterID, cache,
 				orm.ConnectionLimits{FailureHold: hold})
 			return err
 		}
@@ -172,11 +172,11 @@ var _ = Describe("A server that does not answer", func() {
 		unreachable := front.adminConnection("forgotten-unreachable")
 		unreachable.Spec.Port = 1
 		cache := map[types.UID]*orm.ConnectionDefinition{}
-		db, err := open.GetDatabaseConnection(ctx, k8sClient, cache)
+		db, err := open.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 		Expect(err).ToNot(HaveOccurred())
 		pool, err := db.DB()
 		Expect(err).ToNot(HaveOccurred())
-		_, err = unreachable.GetDatabaseConnection(ctx, k8sClient, cache)
+		_, err = unreachable.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 		Expect(err).To(HaveOccurred())
 		Expect(cache).To(HaveLen(2))
 
@@ -198,7 +198,7 @@ var _ = Describe("A server that does not answer", func() {
 		for i := range 5 {
 			adminConnection := silent.adminConnection("made-again")
 			adminConnection.UID = types.UID(fmt.Sprintf("made-again-%d", i))
-			_, err := adminConnection.GetDatabaseConnection(ctx, k8sClient, cache)
+			_, err := adminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 			Expect(err).To(HaveOccurred())
 		}
 		Expect(cache).To(HaveLen(1))

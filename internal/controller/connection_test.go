@@ -123,7 +123,7 @@ var _ = Describe("Server connections", func() {
 		adminConnection := silent.adminConnection("silent-server")
 		result := make(chan error, 1)
 		go func() {
-			_, err := adminConnection.GetDatabaseConnection(ctx, k8sClient,
+			_, err := adminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID,
 				map[types.UID]*orm.ConnectionDefinition{})
 			result <- err
 		}()
@@ -137,7 +137,7 @@ var _ = Describe("Server connections", func() {
 
 		before := openPools()
 		for range 20 {
-			_, err := adminConnection.GetDatabaseConnection(ctx, k8sClient,
+			_, err := adminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID,
 				map[types.UID]*orm.ConnectionDefinition{})
 			Expect(err).To(HaveOccurred())
 		}
@@ -149,14 +149,14 @@ var _ = Describe("Server connections", func() {
 			strconv.Itoa(int(ServerAdminConnection.Spec.Port))))
 		adminConnection := front.adminConnection("lost-server")
 		cache := map[types.UID]*orm.ConnectionDefinition{}
-		db, err := adminConnection.GetDatabaseConnection(ctx, k8sClient, cache)
+		db, err := adminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 		Expect(err).ToNot(HaveOccurred())
 		var pool *sql.DB
 		pool, err = db.DB()
 		Expect(err).ToNot(HaveOccurred())
 
 		front.stop()
-		_, err = adminConnection.GetDatabaseConnection(ctx, k8sClient, cache)
+		_, err = adminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 		Expect(err).To(HaveOccurred())
 		// What is kept is the failure, and no connection.
 		Expect(cache).To(HaveLen(1))
@@ -191,7 +191,7 @@ var _ = Describe("Server connections", func() {
 		DeferCleanup(mysqlv2alpha1.DropDatabaseConnections, cache,
 			types.NamespacedName{Namespace: adminConnection.Namespace, Name: adminConnection.Name})
 
-		db, err := adminConnection.GetDatabaseConnection(ctx, c, cache)
+		db, err := adminConnection.GetDatabaseConnection(ctx, c, testClusterID, cache)
 		Expect(err).ToNot(HaveOccurred())
 		pool, err := db.DB()
 		Expect(err).ToNot(HaveOccurred())
@@ -202,7 +202,7 @@ var _ = Describe("Server connections", func() {
 		// must dial it and close the old pool.
 		cm.Data["db-port"] = strconv.Itoa(int(frontPort(next)))
 		Expect(c.Update(ctx, cm)).To(Succeed())
-		updated, err := adminConnection.GetDatabaseConnection(ctx, c, cache)
+		updated, err := adminConnection.GetDatabaseConnection(ctx, c, testClusterID, cache)
 		Expect(err).ToNot(HaveOccurred())
 		newPool, err := updated.DB()
 		Expect(err).ToNot(HaveOccurred())

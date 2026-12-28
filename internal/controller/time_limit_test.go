@@ -190,7 +190,7 @@ var _ = Describe("A server that goes quiet", func() {
 
 			Expect(databaseOnServer(c.server, "late_made")).To(BeTrue())
 			Expect(c.fetchDatabase(database).Status.Message).To(Equal(messageInSync))
-			Expect(c.adminConnection.DatabaseRecorded(c.server, database)).To(BeTrue())
+			Expect(c.adminConnection.DatabaseRecorded(c.server, testClusterID, database)).To(BeTrue())
 		},
 		fates)
 
@@ -206,7 +206,7 @@ var _ = Describe("A server that goes quiet", func() {
 			c.settle(user)
 
 			Expect(canLogIn("late-user-made", testPassword)).To(Succeed())
-			Expect(c.adminConnection.UserRecorded(c.server, user, "late-user-made")).To(BeTrue())
+			Expect(c.adminConnection.UserRecorded(c.server, testClusterID, user, "late-user-made")).To(BeTrue())
 		},
 		fates)
 
@@ -458,7 +458,7 @@ func (c *behind) connection(within context.Context) (*gorm.DB, error) {
 	GinkgoHelper()
 	adminConnection := &mysqlv2alpha1.AdminConnection{}
 	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(c.adminConnection), adminConnection)).To(Succeed())
-	return adminConnection.GetDatabaseConnectionWithin(within, c.client, c.databases.Connections, patient)
+	return adminConnection.GetDatabaseConnectionWithin(within, c.client, testClusterID, c.databases.Connections, patient)
 }
 
 // inTransaction runs the two statements as one transaction.
@@ -586,7 +586,7 @@ var _ = Describe("Everything asked of a server", func() {
 		})
 
 		started := time.Now()
-		_, err := adminConnection.GetDatabaseConnectionWithin(ctx, c.client, c.databases.Connections, slow)
+		_, err := adminConnection.GetDatabaseConnectionWithin(ctx, c.client, testClusterID, c.databases.Connections, slow)
 
 		Expect(err).To(HaveOccurred())
 		Expect(time.Since(started)).To(BeNumerically("<", 6*time.Second))
@@ -598,7 +598,7 @@ var _ = Describe("Everything asked of a server", func() {
 			_, err := c.connection(ctx)
 			Expect(err).ToNot(HaveOccurred())
 			reconciler := &AdminConnectionReconciler{Client: c.client, Scheme: scheme.Scheme,
-				Connections: c.databases.Connections, Limits: patient}
+				Connections: c.databases.Connections, Limits: patient, ClusterID: testClusterID}
 			Expect(c.client.Get(ctx, requestFor(c.adminConnection).NamespacedName, c.adminConnection)).To(Succeed())
 			c.adminConnection.Status = mysqlv2alpha1.AdminConnectionStatus{}
 			Expect(c.client.Status().Update(ctx, c.adminConnection)).To(Succeed())

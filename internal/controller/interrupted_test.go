@@ -143,7 +143,7 @@ func (c *isolatedCluster) rename(user *mysqlv2alpha1.DatabaseUser, name string) 
 func userLedgerRows(server *gorm.DB, user *mysqlv2alpha1.DatabaseUser) map[string]string {
 	GinkgoHelper()
 	uid := string(user.UID)
-	rows, err := orm.UserRows(server, uid, orm.CreateKey(uid), orm.RenameKey(uid))
+	rows, err := orm.UserRows(server, testClusterID, uid, orm.CreateKey(uid), orm.RenameKey(uid))
 	Expect(err).ToNot(HaveOccurred())
 	names := map[string]string{}
 	for key, row := range rows {
@@ -502,7 +502,7 @@ var _ = Describe("An interrupted database creation", func() {
 	ledgerKeys := func(server *gorm.DB, database *mysqlv2alpha1.Database) []string {
 		GinkgoHelper()
 		uid := string(database.UID)
-		rows, err := orm.DatabaseRows(server, uid, orm.CreateKey(uid))
+		rows, err := orm.DatabaseRows(server, testClusterID, uid, orm.CreateKey(uid))
 		Expect(err).ToNot(HaveOccurred())
 		keys := []string{}
 		for key := range rows {
