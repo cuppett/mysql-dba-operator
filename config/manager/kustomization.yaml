@@ -9,4 +9,4 @@ kind: Kustomization
 images:
 - name: controller
   newName: ghcr.io/cuppett/mysql-dba-operator
-  newTag: main
+  newTag: v0.3.0
