@@ -11,7 +11,8 @@ original v1alpha1 API, conformant to the OpenShift API conventions
 for the full rationale). There is **no conversion path** from v1alpha1:
 existing resources must be recreated from manifests.
 
-See [Changes in v0.3.0](#changes-in-v030), and
+See [Changes since v0.3.0](#changes-since-v030) and
+[Changes in v0.3.0](#changes-in-v030), and
 [running on a shared cluster](docs/shared-clusters.md) for who should be able to
 do what, with installable examples.
 
@@ -440,7 +441,7 @@ other namespace is refused.
 
 | Flag | Meaning |
 |------|---------|
-| <code>--admin-namespace</code> | The admin namespace. <code>config/default</code> passes <code>mysql-dba-operator-admin</code>. Without the flag it is the operator's own namespace, from the <code>NAMESPACE</code> variable the deployment sets through the Downward API, else from the service account. |
+| <code>--admin-namespace</code> | The admin namespace. Required: startup fails without it, or if it names the operator's own namespace. The operator's own namespace comes only from the <code>NAMESPACE</code> variable the deployment sets through the Downward API; the service account namespace file is no longer read. <code>config/default</code> passes <code>mysql-dba-operator-admin</code>. |
 | <code>--watch-namespaces</code> | Comma separated namespaces to serve. Empty (the default) means all. The admin namespace is always included. |
 
 [Running on a shared cluster](docs/shared-clusters.md) covers who should be
@@ -502,6 +503,14 @@ events.
 For people there are <code>adminconnection-editor-role</code>,
 <code>app-team-role</code> and <code>viewer-role</code>, none of which is
 <a href="docs/shared-clusters.md#roles-for-people">bound by the install</a>.
+
+## Changes since v0.3.0
+
+* <code>--admin-namespace</code> is required, and must not be the operator's own
+  namespace.
+* The operator refuses to start when it names the operator's own namespace, or
+  when <code>NAMESPACE</code>, the operator's own namespace, is missing.
+* The service account namespace file is no longer read.
 
 ## Changes in v0.3.0
 

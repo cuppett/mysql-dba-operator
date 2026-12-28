@@ -50,6 +50,8 @@ endif
 IMG ?= $(IMAGE_TAG_BASE):v$(VERSION)
 # Namespace assumed for the deployment
 POD_NAMESPACE ?= mysql-dba-operator-system
+# The admin namespace, which must differ from the operator's own
+ADMIN_NAMESPACE ?= mysql-dba-operator-admin
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 ENVTEST_K8S_VERSION ?= 1.37
 
@@ -133,7 +135,7 @@ build: manifests generate fmt vet ## Build manager binary.
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
-	NAMESPACE=$(POD_NAMESPACE) go run ./cmd
+	NAMESPACE=$(POD_NAMESPACE) go run ./cmd --admin-namespace=$(ADMIN_NAMESPACE)
 
 .PHONY: docker-build
 docker-build:  ## Build docker image with the manager.

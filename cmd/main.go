@@ -23,6 +23,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"k8s.io/apimachinery/pkg/types"
 	"os"
+	"strings"
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -69,7 +70,8 @@ func main() {
 
 	flag.StringVar(&adminNamespaceFlag, "admin-namespace", "",
 		"The namespace whose AdminConnections may be used from other namespaces, as their allowedNamespaces says. "+
-			"Defaults to the operator's own namespace.")
+			"Required, and must not be the operator's own namespace (NAMESPACE, set through the Downward API). "+
+			"config/default passes mysql-dba-operator-admin.")
 	flag.StringVar(&watchNamespacesFlag, "watch-namespaces", "",
 		"Comma separated namespaces to serve; empty means all. The admin namespace is always included.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
@@ -88,7 +90,7 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
-	adminNamespace, err := resolveAdminNamespace(adminNamespaceFlag, os.Getenv, os.ReadFile)
+	adminNamespace, err := resolveAdminNamespace(adminNamespaceFlag, os.Getenv)
 	if err != nil {
 		setupLog.Error(err, "unable to determine the admin namespace")
 		os.Exit(1)
@@ -98,7 +100,8 @@ func main() {
 		setupLog.Error(err, "unable to determine the namespaces to watch")
 		os.Exit(1)
 	}
-	setupLog.Info("using namespaces", "admin", adminNamespace, "watched", watchNamespaces)
+	setupLog.Info("using namespaces", "admin", adminNamespace,
+		"operator", strings.TrimSpace(os.Getenv(namespaceVariable)), "watched", watchNamespaces)
 
 	disableHTTP2 := func(c *tls.Config) {
 		if enableHTTP2 {

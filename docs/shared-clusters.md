@@ -18,7 +18,7 @@ are in the `AdminConnection`'s namespace.
 
 | Flag | Meaning |
 |------|---------|
-| `--admin-namespace` | The admin namespace. `config/default` passes `mysql-dba-operator-admin`. Without the flag it is the operator's own namespace, from the `NAMESPACE` variable the deployment sets, else from the service account. |
+| `--admin-namespace` | The admin namespace. Required, and must differ from the operator's own namespace. `config/default` passes `mysql-dba-operator-admin`. |
 | `--watch-namespaces` | Comma separated namespaces to serve. Empty, the default, means all. The admin namespace is always included. |
 
 ## Who can define or change endpoints
@@ -55,10 +55,12 @@ namespace to that server. Grant these rights only to people trusted to define
 database servers for others. Run nothing in the admin namespace, and give no
 service account there permissions.
 
-The operator takes the admin namespace from `--admin-namespace`, else from the
-`NAMESPACE` environment variable, else from its service account. The last two
-give its own namespace, so **an install without the flag puts the two
-together:** choose who may create objects there with that in mind.
+The operator takes the admin namespace only from `--admin-namespace`, and its
+own namespace only from the `NAMESPACE` environment variable the deployment sets
+through the Downward API. The service account namespace file is no longer read.
+Both are required and must differ: **the operator refuses to start** when
+`--admin-namespace` is missing or names its own namespace, or when `NAMESPACE`
+is missing.
 
 **Upgrading:** an `AdminConnection` in the operator's namespace is no longer
 central with `config/default`. Create each central one, with its Secrets, in
