@@ -246,6 +246,10 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 		AdminNamespace: setup.adminNamespace, RateLimiter: limiter(), RecheckInterval: setup.recheck,
 		Limits: setup.limits,
 	}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&ConnectionReconciler{
+		Client: given("Connection"), Scheme: mgr.GetScheme(),
+		AdminNamespace: setup.adminNamespace, RateLimiter: limiter(), RecheckInterval: setup.recheck,
+	}).SetupWithManager(mgr)).To(Succeed())
 
 	running, cancelManager := context.WithCancel(ctx)
 	finished := make(chan struct{})

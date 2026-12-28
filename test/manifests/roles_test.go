@@ -46,11 +46,12 @@ func TestRolesForPeople(t *testing.T) {
 			allow(manage, "adminconnections"),
 			allow([]string{"get"}, "adminconnections/status"))},
 		{"app_team_role.yaml", "app-team-role", slices.Concat(
-			allow(manage, "databases", "databaseusers"),
-			allow([]string{"get"}, "databases/status", "databaseusers/status"))},
+			allow(manage, "connections", "databases", "databaseusers"),
+			allow([]string{"get"}, "connections/status", "databases/status", "databaseusers/status"))},
 		{"viewer_role.yaml", "viewer-role", slices.Concat(
-			allow(read, "adminconnections", "databases", "databaseusers"),
-			allow([]string{"get"}, "adminconnections/status", "databases/status", "databaseusers/status"))},
+			allow(read, "adminconnections", "connections", "databases", "databaseusers"),
+			allow([]string{"get"}, "adminconnections/status", "connections/status", "databases/status",
+				"databaseusers/status"))},
 	}
 
 	for _, expected := range roles {

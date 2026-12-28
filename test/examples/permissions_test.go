@@ -36,6 +36,10 @@ var (
 		func() client.Object { return &mysqlv2alpha1.DatabaseUser{} },
 		func() client.ObjectList { return &mysqlv2alpha1.DatabaseUserList{} },
 	}
+	connections = kind{
+		func() client.Object { return &mysqlv2alpha1.Connection{} },
+		func() client.ObjectList { return &mysqlv2alpha1.ConnectionList{} },
+	}
 	secrets = kind{
 		func() client.Object { return &v1.Secret{} },
 		func() client.ObjectList { return &v1.SecretList{} },
@@ -162,19 +166,36 @@ func elsewhere(t *testing.T, name string) (database, user client.Object) {
 	return database, user
 }
 
+// connectionIn is a Connection in the given namespace.
+func connectionIn(namespace, name string) client.Object {
+	return &mysqlv2alpha1.Connection{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: mysqlv2alpha1.ConnectionSpec{
+			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "shared"},
+			DatabaseUser:    "orders-app",
+			Database:        "orders",
+		},
+	}
+}
+
 func TestTenantAdministrator(t *testing.T) {
 	tenant := tenantNamespace(t)
 	c := userClient(t, "tenant-administrator", groupBoundTo(t, appTeamRole, tenant))
 	// The bindings take a moment to be seen.
 	eventually(t, func() error { return c.List(ctx, databases.list(), client.InNamespace(tenant)) })
 	eventually(t, func() error { return c.List(ctx, databaseUsers.list(), client.InNamespace(tenant)) })
+	eventually(t, func() error { return c.List(ctx, connections.list(), client.InNamespace(tenant)) })
 
 	// The example's own Database and DatabaseUser, and their status.
 	database := sample(t, "Database", &mysqlv2alpha1.Database{})
 	user := sample(t, "DatabaseUser", &mysqlv2alpha1.DatabaseUser{})
 	manages(t, c, databases, database.DeepCopy())
 	manages(t, c, databaseUsers, user.DeepCopy())
-	for name, object := range map[string]client.Object{"database": database, "user": user} {
+	// A tenant creates Connections without gaining any Secret access.
+	manages(t, c, connections, connectionIn(tenant, "tenant-connection"))
+	for name, object := range map[string]client.Object{
+		"database": database, "user": user, "connection": connectionIn(tenant, "tenant-connection"),
+	} {
 		theirs := created(t, another(object, tenant, "status-"+name))
 		allowed(t, theirs, map[string]error{
 			"get status": c.SubResource("status").Get(ctx, theirs, theirs.DeepCopyObject().(client.Object)),
@@ -228,15 +249,19 @@ func TestPlatformEngineers(t *testing.T) {
 	// Every tenant's resources, to read.
 	database := created(t, another(sample(t, "Database", &mysqlv2alpha1.Database{}), tenant, "watched"))
 	user := created(t, another(sample(t, "DatabaseUser", &mysqlv2alpha1.DatabaseUser{}), tenant, "watched"))
+	tenantConnection := created(t, connectionIn(tenant, "watched"))
 	allowed(t, database, reads(c, databases, database))
 	allowed(t, user, reads(c, databaseUsers, user))
+	allowed(t, tenantConnection, reads(c, connections, tenantConnection))
 	allowed(t, database, map[string]error{"list everywhere": c.List(ctx, databases.list())})
 	allowed(t, user, map[string]error{"list everywhere": c.List(ctx, databaseUsers.list())})
+	allowed(t, tenantConnection, map[string]error{"list everywhere": c.List(ctx, connections.list())})
 	allowed(t, connection, map[string]error{"list everywhere": c.List(ctx, adminConnections.list())})
 
 	// But not to change, and no tenant's Secrets at all.
 	forbidden(t, database, writes(c, databases, database))
 	forbidden(t, user, writes(c, databaseUsers, user))
+	forbidden(t, tenantConnection, writes(c, connections, tenantConnection))
 	theirs := local(t, tenant)
 	forbidden(t, theirs, writes(c, adminConnections, theirs))
 	secret := created(t, secretIn(tenant, "private"))
@@ -274,6 +299,7 @@ func TestViewerInOneNamespace(t *testing.T) {
 		{adminConnections, local(t, tenant)},
 		{databases, created(t, another(sample(t, "Database", &mysqlv2alpha1.Database{}), tenant, "seen"))},
 		{databaseUsers, created(t, another(sample(t, "DatabaseUser", &mysqlv2alpha1.DatabaseUser{}), tenant, "seen"))},
+		{connections, created(t, connectionIn(tenant, "seen"))},
 	} {
 		allowed(t, check.object, reads(c, check.of, check.object))
 		allowed(t, check.object, map[string]error{
@@ -290,6 +316,8 @@ func TestViewerInOneNamespace(t *testing.T) {
 	otherDatabase, otherUser := elsewhere(t, "not-theirs")
 	forbidden(t, otherDatabase, reads(c, databases, otherDatabase))
 	forbidden(t, otherUser, reads(c, databaseUsers, otherUser))
+	otherConnection := created(t, connectionIn("not-theirs", "theirs"))
+	forbidden(t, otherConnection, reads(c, connections, otherConnection))
 	secret := created(t, secretIn(tenant, "unseen"))
 	forbidden(t, secret, reads(c, secrets, secret))
 }
