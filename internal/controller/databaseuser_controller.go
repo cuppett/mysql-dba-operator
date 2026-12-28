@@ -573,7 +573,8 @@ func (r *DatabaseUserReconciler) adoptUser(ctx context.Context, loop *UserLoopCo
 	loop.instance.Status.Message = "Adopted user"
 	changed, err := r.syncGrants(ctx, loop)
 	loop.grantsChanged = changed
-	return err
+	uid := string(loop.instance.UID)
+	return goerrors.Join(err, orm.DeleteUserRows(loop.db, loop.clusterID, orm.CreateKey(uid), orm.RenameKey(uid)))
 }
 
 func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopContext) (bool, error) {
