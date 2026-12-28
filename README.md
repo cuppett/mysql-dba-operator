@@ -467,6 +467,22 @@ it is. Updates to <code>name</code> are rejected at admission by a CEL
 immutability rule in the CustomResourceDefinition schema; the name is
 also pattern-constrained (no <code>? % * : | &lt; &gt; . \\</code>, no backtick).
 
+As an alternative to <code>name</code>, set <code>baseName</code> (at most 53
+characters, the same pattern rules) instead. The operator derives the full
+database name as <code>baseName</code>, a dash, and a 10-character suffix from
+the resource's UID, and reports it in <code>status.name</code> and in the
+output ConfigMap. Exactly one of <code>name</code> and <code>baseName</code>
+must be set, and the choice cannot change. The suffix is derived, not
+stored, so the name is the same after an operator restart or a failed status
+write, and two resources with the same <code>baseName</code> — in the same
+or different namespaces, on the same server — get different names.
+<code>baseName</code> is immutable: there is no rename. Deleting and
+recreating the resource derives a new name from its new UID; the old name's
+tombstone is not claimed by the new resource. If the derived name already
+exists on the server and is not this resource's, reconciliation refuses and
+leaves the existing database alone. Explicit <code>name</code> behaves exactly
+as before.
+
 The character set/collation combination itself is validated by the
 operator against the capabilities reported by the admin connection and
 surfaced as the <code>Valid</code> status condition, with reasons such as
@@ -528,6 +544,18 @@ spec:
     - UPDATE
     - DELETE
 </pre>
+
+As an alternative to <code>username</code>, set <code>baseName</code> (at
+most 21 characters, letters, numbers, underscore and dash). The operator
+derives the full username as <code>baseName</code>, a dash, and a
+10-character suffix from the resource's UID, and reports it in
+<code>status.username</code>. Exactly one of <code>username</code> and
+<code>baseName</code> must be set, and the choice cannot change.
+<code>baseName</code> is immutable: changing it is rejected, not a rename,
+and deleting and recreating the resource derives a new name. The derived
+name is used for grants and deletion exactly as an explicit
+<code>username</code> is, and a derived name already taken by an account the
+operator does not own is refused without touching it.
 
 <code>databasePermissions</code> is a list of <code>Database</code> object names in the
 cluster (not names in the database server). This allows for maintaining

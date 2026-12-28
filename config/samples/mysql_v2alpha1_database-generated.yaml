@@ -1,0 +1,15 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: Database
+metadata:
+  name: database-generated
+spec:
+  adminConnection:
+    name: admin-connection-sample
+  # baseName instead of name: the operator appends a dash and a suffix
+  # derived from this resource's UID, and reports the full name in
+  # status.name and in the output ConfigMap. Two resources with the same
+  # baseName get different names. baseName is immutable; deleting and
+  # recreating the resource derives a different name.
+  baseName: sample
+  characterSet: utf8mb4
+  reclaimPolicy: Retain

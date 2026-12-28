@@ -66,6 +66,22 @@ spec:
                 required:
                 - name
                 type: object
+              baseName:
+                description: |-
+                  baseName is the start of the database name inside the server. The
+                  operator appends a dash and a suffix derived from the resource's UID,
+                  and reports the full name in status.name. It is immutable, and is the
+                  alternative to name: exactly one of the two is set. Deleting and
+                  recreating the resource derives a different name.
+                maxLength: 53
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: 'baseName must not contain any of: question mark, percent,
+                    asterisk, colon, pipe, backtick, angle brackets, or period'
+                  rule: self.matches('^[^?%*:|<>.\x60]{1,53}$')
+                - message: baseName must not contain a backslash
+                  rule: '!self.contains(''\\'')'
               characterSet:
                 description: |-
                   characterSet is the character set for the database. When empty, it is
@@ -85,7 +101,8 @@ spec:
               name:
                 description: |-
                   name is the database name inside the server. It is immutable and must
-                  not contain the characters `? % * : | < > . \` or a backtick.
+                  not contain the characters `? % * : | < > . \` or a backtick. It and
+                  baseName are alternatives: exactly one of the two is set.
                 maxLength: 64
                 minLength: 1
                 type: string
@@ -112,8 +129,15 @@ spec:
                 type: string
             required:
             - adminConnection
-            - name
             type: object
+            x-kubernetes-validations:
+            - message: exactly one of name and baseName must be set
+              rule: has(self.name) != has(self.baseName)
+            - message: name and baseName cannot be interchanged
+              rule: has(self.name) == has(oldSelf.name)
+            - message: baseName is immutable
+              rule: (!has(self.baseName) && !has(oldSelf.baseName)) || (has(self.baseName)
+                && has(oldSelf.baseName) && self.baseName == oldSelf.baseName)
           status:
             description: status of the Database.
             properties:

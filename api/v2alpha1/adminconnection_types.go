@@ -712,7 +712,7 @@ func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, datab
 	// If it doesn't exist, go ahead and take it — unless a tombstone of another
 	// namespace keeps the name. nameFree is asked before every create and
 	// rename and carries that rule; this is belt and braces.
-	schema, err := orm.DatabaseExists(gormDB, database.Spec.Name)
+	schema, err := orm.DatabaseExists(gormDB, database.EffectiveName())
 	if err != nil {
 		return false, err
 	}
@@ -721,12 +721,12 @@ func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, datab
 		if err != nil {
 			return false, err
 		}
-		records, err := orm.DatabaseRecords(gormDB, clusterID, database.Spec.Name)
+		records, err := orm.DatabaseRecords(gormDB, clusterID, database.EffectiveName())
 		if err != nil {
 			return false, err
 		}
 		for _, record := range records {
-			if orm.IsTombstoneKey(record.Uuid) && naming.SameName(record.DatabaseName, database.Spec.Name) &&
+			if orm.IsTombstoneKey(record.Uuid) && naming.SameName(record.DatabaseName, database.EffectiveName()) &&
 				record.Namespace != database.Namespace {
 				return false, nil
 			}
@@ -755,7 +755,7 @@ func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, 
 	if database.UID == "" {
 		return false, nil
 	}
-	schema, err := orm.DatabaseExists(gormDB, database.Spec.Name)
+	schema, err := orm.DatabaseExists(gormDB, database.EffectiveName())
 	if err != nil || schema == nil {
 		return false, err
 	}
@@ -767,7 +767,7 @@ func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, 
 	if err != nil {
 		return false, err
 	}
-	records, err := orm.DatabaseRecords(gormDB, clusterID, database.Spec.Name)
+	records, err := orm.DatabaseRecords(gormDB, clusterID, database.EffectiveName())
 	if err != nil {
 		return false, err
 	}
@@ -779,7 +779,7 @@ func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, 
 	uid := string(database.UID)
 	authorized := false
 	for _, record := range records {
-		if !naming.SameName(record.DatabaseName, database.Spec.Name) {
+		if !naming.SameName(record.DatabaseName, database.EffectiveName()) {
 			continue
 		}
 		if orm.IsTombstoneKey(record.Uuid) {
@@ -819,7 +819,7 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, d
 	if err != nil {
 		return false, err
 	}
-	records, err := orm.DatabaseRecords(gormDB, clusterID, database.Spec.Name)
+	records, err := orm.DatabaseRecords(gormDB, clusterID, database.EffectiveName())
 	if err != nil {
 		return false, err
 	}
@@ -828,14 +828,14 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, d
 	for _, record := range records {
 		// The resource's own note of a step in hand is not yet a record, and a
 		// tombstone is a record of no resource.
-		if !naming.SameName(record.DatabaseName, database.Spec.Name) ||
+		if !naming.SameName(record.DatabaseName, database.EffectiveName()) ||
 			record.Uuid == orm.CreateKey(string(database.UID)) || orm.IsTombstoneKey(record.Uuid) {
 			continue
 		}
 		if record.Uuid != string(database.UID) {
 			return false, nil
 		}
-		mine = record.DatabaseName == database.Spec.Name &&
+		mine = record.DatabaseName == database.EffectiveName() &&
 			record.Name == database.Name &&
 			record.Namespace == database.Namespace
 	}
@@ -850,8 +850,8 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *Dat
 	rowGone ...orm.UserRowGone) (bool, error) {
 
 	names := make([]string, 0, 2)
-	names = append(names, user.Spec.Username)
-	if user.Spec.Username != user.Status.Username && user.Status.Username != "" {
+	names = append(names, user.EffectiveUsername())
+	if user.EffectiveUsername() != user.Status.Username && user.Status.Username != "" {
 		names = append(names, user.Status.Username)
 	}
 

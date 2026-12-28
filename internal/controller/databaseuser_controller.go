@@ -97,6 +97,9 @@ type UserLoopContext struct {
 	grantsErr     error
 	// stored is the status as the API server has it.
 	stored *mysqlv2alpha1.DatabaseUserStatus
+	// username is the account name this resource manages: spec.username,
+	// or the name generated from spec.baseName and the resource's UID.
+	username string
 }
 
 // saveStatus writes the status, unless it is what is stored already.
@@ -154,6 +157,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 	loop.stored = loop.instance.Status.DeepCopy()
+	loop.username = loop.instance.EffectiveUsername()
 	// However the pass ends from here on.
 	defer func() { result = recheck(result, err, loop.instance, r.RecheckInterval) }()
 
@@ -312,8 +316,8 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 			return err
 		}
 		if claimable {
-			err = r.nameFree(ctx, loop, loop.instance.Spec.Username)
-			if refusal := r.refusedName(loop, loop.instance.Spec.Username, err, messageInvalidUsername); refusal != "" {
+			err = r.nameFree(ctx, loop, loop.username)
+			if refusal := r.refusedName(loop, loop.username, err, messageInvalidUsername); refusal != "" {
 				claimable, invalid, err = false, refusal, nil
 			} else if err != nil {
 				return err
@@ -323,7 +327,7 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 
 	if claimable {
 		// Ensuring old/new username is always set.
-		loop.instance.Status.Username = loop.instance.Spec.Username
+		loop.instance.Status.Username = loop.username
 		err = r.saveStatus(ctx, loop)
 	} else if !controllerutil.ContainsFinalizer(loop.instance, userFinalizer) {
 		// Add finalizer for this CR
@@ -393,7 +397,7 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 	} else if mine {
 		var updated bool
 		updated, err = r.userUpdate(ctx, loop)
-		if refusal := r.refusedName(loop, loop.instance.Spec.Username, err, messageNoOwnership); refusal != "" {
+		if refusal := r.refusedName(loop, loop.username, err, messageNoOwnership); refusal != "" {
 			loop.instance.Status.Message, err = refusal, nil
 		}
 		if updated && err == nil && loop.grantsErr == nil {
@@ -584,11 +588,11 @@ func (r *DatabaseUserReconciler) adoptUser(ctx context.Context, loop *UserLoopCo
 func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopContext) (bool, error) {
 
 	// Tolerate a user rename
-	if loop.instance.Spec.Username != loop.instance.Status.Username {
+	if loop.username != "" && loop.username != loop.instance.Status.Username {
 		renameQuery := "RENAME USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "' TO '" +
-			mysqlv2alpha1.Escape(loop.instance.Spec.Username) + "'"
+			mysqlv2alpha1.Escape(loop.username) + "'"
 		// No account having the name does not make it free to take.
-		if err := r.nameFree(ctx, loop, loop.instance.Spec.Username); err != nil {
+		if err := r.nameFree(ctx, loop, loop.username); err != nil {
 			return false, err
 		}
 		// Renaming and recording it are two steps, so the new name is noted
@@ -598,13 +602,13 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 		if err != nil {
 			return false, err
 		}
-		noted := ledger.renaming == loop.instance.Spec.Username
-		if err := noteStep(loop, note, loop.instance.Spec.Username); err != nil {
+		noted := ledger.renaming == loop.username
+		if err := noteStep(loop, note, loop.username); err != nil {
 			return false, err
 		}
 		err = r.runStmt(loop, renameQuery)
 		if err != nil {
-			moved := noted && mayHaveBeenMade(loop, loop.instance.Spec.Username) &&
+			moved := noted && mayHaveBeenMade(loop, loop.username) &&
 				!mayHaveBeenMade(loop, loop.instance.Status.Username)
 			if serverRefused(err) && !moved {
 				err = goerrors.Join(err, orm.DeleteUserRows(loop.db, loop.clusterID, note))
@@ -612,21 +616,21 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 			return false, err
 		}
 		r.Log.Info("Successfully renamed user", "Host", loop.adminConnection.Spec.Host,
-			"Old", loop.instance.Status.Username, "New", loop.instance.Spec.Username)
+			"Old", loop.instance.Status.Username, "New", loop.username)
 
-		if err := recordUser(loop, loop.instance.Spec.Username); err != nil {
+		if err := recordUser(loop, loop.username); err != nil {
 			r.Log.Error(err, "Failed to update managed user record.", "Host", loop.adminConnection.Spec.Host, "Name",
-				loop.instance.Spec.Username)
+				loop.username)
 			// Without a record the renamed user would not be ours. Put the
 			// old name back and try again.
-			revertErr := r.runStmt(loop, "RENAME USER '"+mysqlv2alpha1.Escape(loop.instance.Spec.Username)+
+			revertErr := r.runStmt(loop, "RENAME USER '"+mysqlv2alpha1.Escape(loop.username)+
 				"' TO '"+mysqlv2alpha1.Escape(loop.instance.Status.Username)+"'")
 			if revertErr == nil {
 				revertErr = orm.DeleteUserRows(loop.db, loop.clusterID, note)
 			}
 			return false, goerrors.Join(err, revertErr)
 		}
-		loop.instance.Status.Username = loop.instance.Spec.Username
+		loop.instance.Status.Username = loop.username
 		loop.instance.Status.Message = "User renamed"
 
 		return true, orm.DeleteUserRows(loop.db, loop.clusterID, note)
