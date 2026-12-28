@@ -194,7 +194,7 @@ DELETE FROM zz_dba_operator.managed_users WHERE username = 'myuser';
 
 Once you have an <code>AdminConnection</code> resource, you can create a
 <code>Database</code> resource. Creating a new <code>Database</code> resource effectively
-triggers a <sql>CREATE DATABASE</sql> against the server to match the
+triggers a <code>CREATE DATABASE</code> against the server to match the
 specification in your custom resource.
 
 Sample:
@@ -224,7 +224,7 @@ database defaults. Removing both from a <code>Database</code> that had one
 applied puts the server's defaults back; one that never had either is left as
 it is. Updates to <code>name</code> are rejected at admission by a CEL
 immutability rule in the CustomResourceDefinition schema; the name is
-also pattern-constrained (no <code>? % * : | < > . \</code>, no backtick).
+also pattern-constrained (no <code>? % * : | &lt; &gt; . \\</code>, no backtick).
 
 The character set/collation combination itself is validated by the
 operator against the capabilities reported by the admin connection and
@@ -236,8 +236,8 @@ surfaced as the <code>Valid</code> status condition, with reasons such as
 
 Finally, you can create a <code>DatabaseUser</code> resource to programmatically
 create users and control a few attributes and permissions for the user.
-This object drives <sql>CREATE USER</sql>, <sql>ALTER USER</sql> and
-<sql>RENAME USER</sql> operations within the database — renaming the user
+This object drives <code>CREATE USER</code>, <code>ALTER USER</code> and
+<code>RENAME USER</code> operations within the database — renaming the user
 in the spec renames it on the server.
 
 If it cannot be told which account on the server is the resource's, the
@@ -294,11 +294,11 @@ and the database belongs to that <code>Database</code> object. Otherwise the
 reason, and the grant is made once it can be. A change made on the server
 itself is put right at the next <a href="#changes-made-on-the-server">check</a>.
 
-Database-level <code>GRANT</code> treats <code>_</code> and <code>%</code> as
-wildcards, so the operator escapes them (and <code>\</code>), except on MySQL
+Database-level <code>GRANT</code> treats <code>&#95;</code> and <code>%</code> as
+wildcards, so the operator escapes them (and <code>\\</code>), except on MySQL
 servers with <code>partial_revokes=ON</code>, which read names literally. The
 server limits the escaped name to 64 characters. A database whose name length
-plus its number of <code>_</code> characters is more than 64 cannot be granted
+plus its number of <code>&#95;</code> characters is more than 64 cannot be granted
 for it alone on a server without <code>partial_revokes</code>, and reports
 <code>DatabaseNameTooLong</code>.
 
@@ -563,7 +563,7 @@ For people there are <code>adminconnection-editor-role</code>,
   replaced by <code>app-team-role</code>; <code>adminconnection-viewer-role</code>,
   <code>database-viewer-role</code> and <code>databaseuser-viewer-role</code> by
   <code>viewer-role</code>.
-* <code>\</code> is no longer accepted in database names.
+* <code>\\</code> is no longer accepted in database names.
 
 ## Development & Testing
 
