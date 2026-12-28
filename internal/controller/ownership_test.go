@@ -100,7 +100,7 @@ var _ = Describe("Ownership records", func() {
 
 		Expect(userOnServer(server, "handover-user")).To(BeTrue())
 		Expect(cluster.adminConnection.UserRecorded(server, testClusterID, second, "handover-user")).To(BeTrue())
-		Expect(orm.UserRecords(server, testClusterID, "handover-user")).To(HaveLen(1))
+		Expect(orm.UserRecords(server, testClusterID, "handover-user", "%")).To(HaveLen(1))
 	})
 
 	It("are written, or the new database is dropped again", func(ctx SpecContext) {

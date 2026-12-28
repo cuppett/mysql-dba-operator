@@ -387,13 +387,13 @@ func (r *DatabaseUserReconciler) syncGrants(ctx context.Context, loop *UserLoopC
 	if err != nil {
 		return false, err
 	}
-	held, err := orm.AccountDatabaseGrants(loop.db, loop.instance.Status.Username, "%")
+	held, err := orm.AccountDatabaseGrants(loop.db, loop.instance.Status.Username, loop.host)
 	if err != nil {
 		return false, err
 	}
 
 	changes, stale := diffGrants(naming, wanted, held)
-	account := "'" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'@'%'"
+	account := mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host)
 	changed := len(changes) > 0 || len(stale) > 0
 	if changed {
 		r.Log.Info("Permissions difference.", "Host", loop.adminConnection.Spec.Host,
@@ -494,7 +494,7 @@ func (r *DatabaseUserReconciler) confirmGrant(loop *UserLoopContext, account str
 func (r *DatabaseUserReconciler) showGrants(loop *UserLoopContext) ([]string, error) {
 
 	var results []map[string]interface{}
-	showQuery := "SHOW GRANTS FOR '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'"
+	showQuery := "SHOW GRANTS FOR " + mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host)
 
 	tx := loop.db.Raw(showQuery).Scan(&results)
 	if tx.Error != nil {

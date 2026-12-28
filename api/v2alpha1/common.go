@@ -194,6 +194,12 @@ func shuffleString(s string) string {
 	return string(runes)
 }
 
+// QuotedAccount renders the account 'username'@'host' for a statement
+// that cannot be prepared with parameters. Both parts are escaped.
+func QuotedAccount(username, host string) string {
+	return "'" + Escape(username) + "'@'" + Escape(host) + "'"
+}
+
 // Escape provides MySQL string escaping for statements that cannot be
 // prepared with parameters (usernames/passwords). It is for connections from
 // orm.OpenDB, whose sessions read backslash escapes in utf8mb4.

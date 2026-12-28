@@ -55,6 +55,11 @@ type ManagedUser struct {
 	Namespace string `gorm:"size:64"`
 	Name      string `gorm:"size:64"`
 	Username  string `gorm:"size:32;index:idx_cluster_user,priority:2"`
+	// Host is the host part of the account, as in 'username'@'host'.
+	// The pair (Username, Host) is the account's identity; '%' is the
+	// default, and legacy rows (written before this column existed) all
+	// were '%' accounts, so MigrateLedger backfills them with it.
+	Host      string `gorm:"size:255;not null;default:'%';index:idx_cluster_user,priority:3"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -224,12 +229,14 @@ func DatabaseRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedD
 	return records, nil
 }
 
-// UserRecords returns this cluster's ledger rows for a user name. As
-// DatabaseRecords: the LOWER prefilter is broad whatever the column collation,
-// and the exact Username comparison stays in Go.
-func UserRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedUser, error) {
+// UserRecords returns this cluster's ledger rows for one account: a user
+// name at one host. As DatabaseRecords: the LOWER prefilter is broad
+// whatever the column collation, and the exact Username comparison stays
+// in Go. The host prefilter is LOWER too, as host matching is
+// case-insensitive on the server.
+func UserRecords(gormDB *gorm.DB, clusterID string, name string, host string) ([]ManagedUser, error) {
 	var records []ManagedUser
-	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND LOWER(username) = LOWER(?)", clusterID, name).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND LOWER(username) = LOWER(?) AND LOWER(host) = LOWER(?)", clusterID, name, host).Error; err != nil {
 		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
 	}
 	return records, nil
@@ -258,6 +265,14 @@ func RenameKey(uid string) string { return intentKey("rn:", uid) }
 func TombstoneKey(clusterID, name string) string {
 	sum := sha256.Sum256([]byte(clusterID + "/" + name))
 	// The size of the uuid column: "ts:" and 33 hex characters.
+	return "ts:" + hex.EncodeToString(sum[:])[:33]
+}
+
+// TombstoneUserKey is the tombstone key for one account: the username at
+// one host. Two hosts of the same username have different tombstones, and
+// a user tombstone never collides with a database tombstone.
+func TombstoneUserKey(clusterID, name string, host string) string {
+	sum := sha256.Sum256([]byte(clusterID + "/" + name + "@" + host))
 	return "ts:" + hex.EncodeToString(sum[:])[:33]
 }
 
@@ -389,7 +404,10 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 // free: just after creating or renaming the user, or while it does not exist.
 // own lists further keys of the same resource, whose rows are kept.
 func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...string) error {
-	others, err := UserRecords(gormDB, clusterID, record.Username)
+	if record.Host == "" {
+		record.Host = "%"
+	}
+	others, err := UserRecords(gormDB, clusterID, record.Username, record.Host)
 	if err != nil {
 		return err
 	}
@@ -403,11 +421,11 @@ func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...st
 		}
 	}
 	for _, other := range others {
-		if other.Uuid == record.Uuid || other.Username != record.Username {
+		if other.Uuid == record.Uuid || other.Username != record.Username || !strings.EqualFold(other.Host, record.Host) {
 			continue
 		}
 		if other.Namespace != record.Namespace {
-			// Another namespace's row keeps the name for its namespace.
+			// Another namespace's row keeps the account for its namespace.
 			continue
 		}
 		if IsTombstoneKey(other.Uuid) {
@@ -474,7 +492,10 @@ func TombstoneDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase
 
 // TombstoneUser is TombstoneDatabase for an account name.
 func TombstoneUser(gormDB *gorm.DB, clusterID string, record ManagedUser) error {
-	key := TombstoneKey(clusterID, record.Username)
+	if record.Host == "" {
+		record.Host = "%"
+	}
+	key := TombstoneUserKey(clusterID, record.Username, record.Host)
 	createdAt := record.CreatedAt
 	if createdAt.IsZero() {
 		rows, err := UserRows(gormDB, clusterID, key)
@@ -494,6 +515,7 @@ func TombstoneUser(gormDB *gorm.DB, clusterID string, record ManagedUser) error 
 		Namespace: record.Namespace,
 		Name:      record.Name,
 		Username:  record.Username,
+		Host:      record.Host,
 		CreatedAt: createdAt,
 		UpdatedAt: time.Now(),
 	}
@@ -517,6 +539,11 @@ func MigrateLedger(gormDB *gorm.DB, clusterID string) error {
 		if err := gormDB.Exec(query, clusterID).Error; err != nil {
 			return fmt.Errorf("stamping the cluster id on %s: %w", table, err)
 		}
+	}
+	// Rows written before the host column existed were all '%' accounts:
+	// every statement was emitted without a host part.
+	if err := gormDB.Exec("UPDATE " + DatabaseName + ".managed_users SET host = '%' WHERE host = '' OR host IS NULL").Error; err != nil {
+		return fmt.Errorf("backfilling the host on managed_users: %w", err)
 	}
 	return nil
 }
@@ -549,12 +576,12 @@ func DatabaseEmpty(gormDB *gorm.DB, name string) (bool, error) {
 	return objects == 0, nil
 }
 
-// UserExists looks up a user on the server. It returns the user when found,
-// (nil, nil) when the server confirms it is absent, and an error when the
-// server could not be asked.
-func UserExists(gormDB *gorm.DB, name string) (*MySqlUser, error) {
+// UserExists looks up one account on the server: a user name at one host.
+// It returns the account when found, (nil, nil) when the server confirms
+// it is absent, and an error when the server could not be asked.
+func UserExists(gormDB *gorm.DB, name string, host string) (*MySqlUser, error) {
 	var user MySqlUser
-	if err := gormDB.Limit(1).Find(&user, "user = ?", name).Error; err != nil {
+	if err := gormDB.Limit(1).Find(&user, "user = ? AND host = ?", name, host).Error; err != nil {
 		return nil, fmt.Errorf("looking up user %q: %w", name, err)
 	}
 

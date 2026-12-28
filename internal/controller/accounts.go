@@ -68,7 +68,8 @@ func readUserLedger(loop *UserLoopContext) (userLedger, error) {
 	}
 	name := func(key string) string {
 		row, ok := rows[key]
-		if !ok || row.Name != loop.instance.Name || row.Namespace != loop.instance.Namespace {
+		if !ok || row.Name != loop.instance.Name || row.Namespace != loop.instance.Namespace ||
+			!strings.EqualFold(row.Host, loop.host) {
 			return ""
 		}
 		return row.Username
@@ -85,6 +86,7 @@ func userRow(loop *UserLoopContext, key string, username string) orm.ManagedUser
 		Namespace: loop.instance.Namespace,
 		Name:      loop.instance.Name,
 		Username:  username,
+		Host:      loop.host,
 	}
 }
 
@@ -104,13 +106,13 @@ func noteStep(loop *UserLoopContext, key string, username string) error {
 
 // otherUserClaim reports whether another resource's row names the account.
 func otherUserClaim(loop *UserLoopContext, username string) (bool, error) {
-	records, err := orm.UserRecords(loop.db, loop.clusterID, username)
+	records, err := orm.UserRecords(loop.db, loop.clusterID, username, loop.host)
 	if err != nil {
 		return false, err
 	}
 	uid := string(loop.instance.UID)
 	for _, record := range records {
-		if record.Username == username && record.Uuid != uid &&
+		if record.Username == username && strings.EqualFold(record.Host, loop.host) && record.Uuid != uid &&
 			record.Uuid != orm.CreateKey(uid) && record.Uuid != orm.RenameKey(uid) {
 			return true, nil
 		}
@@ -124,7 +126,7 @@ func couldBeOwn(loop *UserLoopContext, username string) (bool, error) {
 	if username == "" {
 		return false, nil
 	}
-	user, err := orm.UserExists(loop.db, username)
+	user, err := orm.UserExists(loop.db, username, loop.host)
 	if err != nil || user == nil {
 		return false, err
 	}
@@ -137,7 +139,7 @@ func couldBeOwn(loop *UserLoopContext, username string) (bool, error) {
 // answer has made since. The note then stays for a later pass to settle. A
 // failed lookup keeps it too.
 func mayHaveBeenMade(loop *UserLoopContext, name string) bool {
-	user, err := orm.UserExists(loop.db, name)
+	user, err := orm.UserExists(loop.db, name, loop.host)
 	return err != nil || user != nil
 }
 
@@ -202,12 +204,12 @@ func (r *DatabaseUserReconciler) ownAccount(loop *UserLoopContext) (string, erro
 // after any statement still running, and which so either undoes that rename or
 // finds no account to move.
 func endRename(loop *UserLoopContext, from string, to string) error {
-	user, err := orm.UserExists(loop.db, to)
+	user, err := orm.UserExists(loop.db, to, loop.host)
 	// Where the new name has an account, nothing can be renamed to it.
 	if err != nil || user != nil {
 		return err
 	}
-	err = loop.db.Exec("RENAME USER '" + mysqlv2alpha1.Escape(to) + "' TO '" + mysqlv2alpha1.Escape(from) + "'").Error
+	err = loop.db.Exec("RENAME USER " + mysqlv2alpha1.QuotedAccount(to, loop.host) + " TO " + mysqlv2alpha1.QuotedAccount(from, loop.host)).Error
 	if serverRefused(err) {
 		return nil
 	}
@@ -260,7 +262,7 @@ func (r *DatabaseUserReconciler) settleCreate(loop *UserLoopContext, ledger user
 
 	recorded, created := ledger.recorded, ledger.creating
 	if recorded == "" {
-		user, err := orm.UserExists(loop.db, created)
+		user, err := orm.UserExists(loop.db, created, loop.host)
 		if err != nil || user == nil {
 			return "", err
 		}
@@ -293,7 +295,7 @@ func (r *DatabaseUserReconciler) checkRecorded(loop *UserLoopContext, recorded s
 	if recorded == "" || wanted == recorded || loop.instance.GetDeletionTimestamp() != nil {
 		return nil
 	}
-	user, err := orm.UserExists(loop.db, recorded)
+	user, err := orm.UserExists(loop.db, recorded, loop.host)
 	if err != nil || user != nil {
 		return err
 	}
@@ -305,11 +307,11 @@ func (r *DatabaseUserReconciler) checkRecorded(loop *UserLoopContext, recorded s
 		"it to have it made again. If not, change spec.username.", recorded, wanted, wanted)}
 }
 
-// userUnprivileged reports whether the account name@'%' exists and has been
-// granted nothing, as is so just after CREATE USER.
+// userUnprivileged reports whether the account name@host exists and has
+// been granted nothing, as is so just after CREATE USER.
 func userUnprivileged(loop *UserLoopContext, name string) (bool, error) {
 	var statements []string
-	err := loop.db.Raw("SHOW GRANTS FOR '" + mysqlv2alpha1.Escape(name) + "'@'%'").Scan(&statements).Error
+	err := loop.db.Raw("SHOW GRANTS FOR " + mysqlv2alpha1.QuotedAccount(name, loop.host)).Scan(&statements).Error
 	// The error for no such grant is also the one for no such account.
 	if err = ignoreNoSuchGrant(err); err != nil {
 		return false, fmt.Errorf("reading the grants of %q: %w", name, err)

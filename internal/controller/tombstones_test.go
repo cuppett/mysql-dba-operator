@@ -182,7 +182,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(cluster.gone(owner)).To(BeTrue())
 		Expect(userOnServer(server, name)).To(BeFalse())
 
-		key := orm.TombstoneKey(testClusterID, name)
+		key := orm.TombstoneUserKey(testClusterID, name, "%")
 		rows, err := orm.UserRows(server, testClusterID, key)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows[key].Namespace).To(Equal(isolatedNamespace))
@@ -402,7 +402,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 
 		// Cluster "a" does not see A's rows.
 		Expect(orm.DatabaseRecords(server, "a", dbName)).To(BeEmpty())
-		Expect(orm.UserRecords(server, "a", username)).To(BeEmpty())
+		Expect(orm.UserRecords(server, "a", username, "%")).To(BeEmpty())
 		Expect(orm.DatabaseRows(server, "a", dbRow.Uuid)).To(BeEmpty())
 		Expect(orm.UserRows(server, "a", userRow.Uuid)).To(BeEmpty())
 
@@ -434,7 +434,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 
 		// Cluster "A" sees its own rows and matches its recorded resources.
 		Expect(orm.DatabaseRecords(server, "A", dbName)).To(ContainElement(stillDB[dbRow.Uuid]))
-		Expect(orm.UserRecords(server, "A", username)).To(HaveLen(1))
+		Expect(orm.UserRecords(server, "A", username, "%")).To(HaveLen(1))
 		upper := newIsolatedCluster()
 		upper.databases.ClusterID = "A"
 		upper.users.ClusterID = "A"
@@ -464,7 +464,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		// The LOWER prefilter finds the rows written for another case even
 		// though the column collation is binary.
 		Expect(orm.DatabaseRecords(server, testClusterID, "folded_db")).To(HaveLen(1))
-		Expect(orm.UserRecords(server, testClusterID, "folded-user")).To(HaveLen(1))
+		Expect(orm.UserRecords(server, testClusterID, "folded-user", "%")).To(HaveLen(1))
 
 		naming, err := orm.ReadGrantNaming(server)
 		Expect(err).ToNot(HaveOccurred())
@@ -569,7 +569,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(cluster.reconcile(owner)).To(Succeed())
 		Expect(cluster.gone(owner)).To(BeTrue())
 		Expect(userOnServer(server, name)).To(BeTrue())
-		key := orm.TombstoneKey(testClusterID, name)
+		key := orm.TombstoneUserKey(testClusterID, name, "%")
 		rows, err := orm.UserRows(server, testClusterID, string(owner.UID), key)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows).To(HaveKey(string(owner.UID)))
@@ -679,7 +679,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(cluster.reconcile(owner)).To(Succeed())
 		Expect(cluster.gone(owner)).To(BeTrue())
 		Expect(userOnServer(server, name)).To(BeTrue())
-		key := orm.TombstoneKey(testClusterID, name)
+		key := orm.TombstoneUserKey(testClusterID, name, "%")
 		rows, err := orm.UserRows(server, testClusterID, string(owner.UID), key)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows).To(HaveKey(string(owner.UID)))

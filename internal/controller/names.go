@@ -28,6 +28,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -192,7 +193,7 @@ func (r *DatabaseReconciler) databaseGone(ctx context.Context) orm.DatabaseRowGo
 // nameFree is, for the user name, as DatabaseReconciler.nameFree.
 func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopContext, username string) error {
 
-	records, err := orm.UserRecords(loop.db, loop.clusterID, username)
+	records, err := orm.UserRecords(loop.db, loop.clusterID, username, loop.host)
 	if err != nil {
 		return err
 	}
@@ -201,7 +202,7 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 	own := false
 	var others []ledgerRow
 	for _, record := range records {
-		if record.Username != username || orm.IsCreateKey(record.Uuid) || record.Uuid == orm.RenameKey(uid) {
+		if record.Username != username || !strings.EqualFold(record.Host, loop.host) || orm.IsCreateKey(record.Uuid) || record.Uuid == orm.RenameKey(uid) {
 			continue
 		}
 		if orm.IsTombstoneKey(record.Uuid) {
@@ -274,7 +275,7 @@ func accountMayBe(loop *UserLoopContext, row ledgerRow, uid string, username str
 		return true, nil
 	}
 
-	there, err := orm.UserExists(loop.db, other)
+	there, err := orm.UserExists(loop.db, other, loop.host)
 	if err != nil || there == nil {
 		return true, err
 	}
@@ -284,6 +285,6 @@ func accountMayBe(loop *UserLoopContext, row ledgerRow, uid string, username str
 	if row.key != uid {
 		return false, nil
 	}
-	here, err := orm.UserExists(loop.db, username)
+	here, err := orm.UserExists(loop.db, username, loop.host)
 	return here != nil, err
 }

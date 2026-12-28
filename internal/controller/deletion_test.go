@@ -408,6 +408,9 @@ var _ = Describe("Deleting resources", func() {
 			cluster, object, remains := provisioned(kind, name)
 			server := serverDB()
 			key := orm.TombstoneKey(testClusterID, ledgerNameFor(kind, name))
+			if kind == "user" {
+				key = orm.TombstoneUserKey(testClusterID, ledgerNameFor(kind, name), "%")
+			}
 			cluster.deleteResource(object)
 
 			cluster.failRecord(key)
@@ -435,6 +438,9 @@ var _ = Describe("Deleting resources", func() {
 			cluster, object, remains := provisioned(kind, name)
 			server := serverDB()
 			key := orm.TombstoneKey(testClusterID, ledgerNameFor(kind, name))
+			if kind == "user" {
+				key = orm.TombstoneUserKey(testClusterID, ledgerNameFor(kind, name), "%")
+			}
 			cluster.deleteResource(object)
 
 			// Stop as the tombstone row is about to be written, after the drop.

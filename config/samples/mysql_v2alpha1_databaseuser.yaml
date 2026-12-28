@@ -6,6 +6,9 @@ spec:
   adminConnection:
     name: admin-connection-sample
   username: sample-user
+  # host is the host part of the account ('username'@'host'); it defaults to
+  # '%' (any host). host: 10.244.% would restrict the account to that
+  # pattern. It is immutable; delete and recreate to change it.
   authentication:
     secretRef:
       name: sample-user-password

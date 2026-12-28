@@ -545,6 +545,16 @@ spec:
     - DELETE
 </pre>
 
+<code>host</code> is the host part of the account, as in
+<code>'username'@'host'</code>. It defaults to <code>%</code> (any host), and
+may be a pattern using the server's wildcards, e.g. <code>10.244.%</code> for
+a pod CIDR. It is immutable: changing it is rejected, and deleting and
+recreating the resource is the way to change it. The account's identity is
+the <code>(username, host)</code> pair — two resources may use the same
+username at different hosts, and grants, ownership and deletion are all
+scoped to the pair. The ledger's <code>managed_users</code> table records
+<code>host</code> alongside <code>username</code>.
+
 As an alternative to <code>username</code>, set <code>baseName</code> (at
 most 21 characters, letters, numbers, underscore and dash). The operator
 derives the full username as <code>baseName</code>, a dash, and a

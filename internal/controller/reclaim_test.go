@@ -23,14 +23,14 @@ import (
 // authorize namespace to adopt or claim name, exactly as in the README.
 func insertReservation(c *isolatedCluster, namespace, name string, user bool) {
 	GinkgoHelper()
-	key := orm.TombstoneKey(testClusterID, name)
 	if user {
 		execSQL(c.db, "INSERT INTO "+orm.DatabaseName+".managed_users "+
-			"(uuid, cluster_id, namespace, name, username, created_at, updated_at) VALUES ("+
-			quoteSQL(key)+", "+quoteSQL(testClusterID)+", "+quoteSQL(namespace)+", "+quoteSQL(name)+", "+
-			quoteSQL(name)+", NOW(3), NOW(3))")
+			"(uuid, cluster_id, namespace, name, username, host, created_at, updated_at) VALUES ("+
+			quoteSQL(orm.TombstoneUserKey(testClusterID, name, "%"))+", "+quoteSQL(testClusterID)+", "+quoteSQL(namespace)+", "+quoteSQL(name)+", "+
+			quoteSQL(name)+", '%', NOW(3), NOW(3))")
 		return
 	}
+	key := orm.TombstoneKey(testClusterID, name)
 	execSQL(c.db, "INSERT INTO "+orm.DatabaseName+".managed_databases "+
 		"(uuid, cluster_id, namespace, name, database_name, created_at, updated_at) VALUES ("+
 		quoteSQL(key)+", "+quoteSQL(testClusterID)+", "+quoteSQL(namespace)+", "+quoteSQL(name)+", "+
@@ -321,7 +321,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(patterns).ToNot(ContainElement("undeclared_grant_db"))
 
 		// Tombstone/reservation claimed by C's UID.
-		key := orm.TombstoneKey(testClusterID, name)
+		key := orm.TombstoneUserKey(testClusterID, name, "%")
 		rows, err := orm.UserRows(server, testClusterID, key, string(inC.UID))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows).ToNot(HaveKey(key))
@@ -443,7 +443,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(cluster.gone(source)).To(BeTrue())
 		Expect(userOnServer(server, name)).To(BeFalse())
 
-		key := orm.TombstoneKey(testClusterID, name)
+		key := orm.TombstoneUserKey(testClusterID, name, "%")
 		rows, err := orm.UserRows(server, testClusterID, key)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows[key].Namespace).To(Equal(namespaceA))
@@ -562,7 +562,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(userOnServer(server, name)).To(BeTrue())
 		Expect(canLogIn(name, password)).To(Succeed())
 
-		key := orm.TombstoneKey(testClusterID, name)
+		key := orm.TombstoneUserKey(testClusterID, name, "%")
 		rows, err := orm.UserRows(server, testClusterID, key)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows[key].Namespace).To(Equal(isolatedNamespace))
@@ -675,16 +675,16 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 			cluster.deleteResource(cluster.fetch(user))
 			uid := string(user.UID)
 			execSQL(server, "INSERT INTO "+orm.DatabaseName+".managed_users "+
-				"(uuid, cluster_id, namespace, name, username, created_at, updated_at) VALUES ("+
-				quoteSQL(orm.TombstoneKey(testClusterID, name))+","+quoteSQL(testClusterID)+","+
-				quoteSQL(isolatedNamespace)+","+quoteSQL(user.Name)+","+quoteSQL(name)+", NOW(3), NOW(3))")
+				"(uuid, cluster_id, namespace, name, username, host, created_at, updated_at) VALUES ("+
+				quoteSQL(orm.TombstoneUserKey(testClusterID, name, "%"))+", "+quoteSQL(testClusterID)+","+
+				quoteSQL(isolatedNamespace)+", "+quoteSQL(user.Name)+", "+quoteSQL(name)+", '%', NOW(3), NOW(3))")
 			Expect(cluster.reconcile(user)).To(Succeed())
 			Expect(cluster.gone(user)).To(BeTrue())
 			Expect(userOnServer(server, name)).To(BeTrue())
-			rows, err := orm.UserRows(server, testClusterID, uid, orm.TombstoneKey(testClusterID, name))
+			rows, err := orm.UserRows(server, testClusterID, uid, orm.TombstoneUserKey(testClusterID, name, "%"))
 			Expect(err).ToNot(HaveOccurred())
 			Expect(rows).ToNot(HaveKey(uid))
-			Expect(rows).To(HaveKey(orm.TombstoneKey(testClusterID, name)))
+			Expect(rows).To(HaveKey(orm.TombstoneUserKey(testClusterID, name, "%")))
 		},
 		Entry("database", "database"),
 		Entry("user", "user"),
@@ -739,7 +739,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		execSQL(server, "CREATE DATABASE `"+dbName+"` CHARACTER SET utf8mb4 COLLATE "+collation)
 		execSQL(server, "CREATE TABLE `"+dbName+"`.t1 (v int)")
 		execSQL(server, "CREATE USER '"+userName+"'@'%' IDENTIFIED BY '"+password+"'")
-		existingUser, err := orm.UserExists(server, userName)
+		existingUser, err := orm.UserExists(server, userName, "%")
 		Expect(err).ToNot(HaveOccurred())
 
 		cluster := newIsolatedCluster()
@@ -780,7 +780,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		_, gotCollate := schemaShape(server, dbName)
 		Expect(gotCollate).To(Equal(collation))
 		Expect(tableCount(server, dbName)).To(Equal(int64(1)))
-		afterUser, err := orm.UserExists(server, userName)
+		afterUser, err := orm.UserExists(server, userName, "%")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(afterUser.Plugin).To(Equal(existingUser.Plugin))
 		Expect(canLogIn(userName, password)).To(Succeed())

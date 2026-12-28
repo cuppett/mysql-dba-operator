@@ -63,12 +63,13 @@ func (c *contested) drop() {
 // "" when there is no tombstone.
 func (c *contested) tombstoneNamespace() string {
 	GinkgoHelper()
-	key := orm.TombstoneKey(testClusterID, c.name)
 	if _, ok := c.owner.(*mysqlv2alpha1.Database); ok {
+		key := orm.TombstoneKey(testClusterID, c.name)
 		rows, err := orm.DatabaseRows(c.server, testClusterID, key)
 		Expect(err).ToNot(HaveOccurred())
 		return rows[key].Namespace
 	}
+	key := orm.TombstoneUserKey(testClusterID, c.name, "%")
 	rows, err := orm.UserRows(c.server, testClusterID, key)
 	Expect(err).ToNot(HaveOccurred())
 	return rows[key].Namespace

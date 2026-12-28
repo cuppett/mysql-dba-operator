@@ -73,6 +73,15 @@ func (d *Database) EffectiveName() string {
 	return GeneratedDatabaseName(d.Spec.BaseName, string(d.UID))
 }
 
+// EffectiveHost returns the host part of the account this resource
+// manages: spec.host when set, otherwise '%' (any host).
+func (u *DatabaseUser) EffectiveHost() string {
+	if u.Spec.Host != "" {
+		return u.Spec.Host
+	}
+	return "%"
+}
+
 // EffectiveUsername returns the username this resource manages: spec.username
 // when set, otherwise the name generated from spec.baseName and the
 // resource's UID.
