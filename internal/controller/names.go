@@ -125,7 +125,7 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 	if err != nil {
 		return err
 	}
-	records, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.instance.Spec.Name)
+	records, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.name)
 	if err != nil {
 		return err
 	}
@@ -134,7 +134,7 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 	own := false
 	var others []ledgerRow
 	for _, record := range records {
-		if !naming.SameName(record.DatabaseName, loop.instance.Spec.Name) || orm.IsCreateKey(record.Uuid) {
+		if !naming.SameName(record.DatabaseName, loop.name) || orm.IsCreateKey(record.Uuid) {
 			continue
 		}
 		if orm.IsTombstoneKey(record.Uuid) {

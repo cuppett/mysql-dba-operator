@@ -21,6 +21,11 @@ import (
 )
 
 // DatabaseSpec defines the desired state of Database.
+//
+// Exactly one of name and baseName is set, and which one it is cannot change.
+// +kubebuilder:validation:XValidation:rule="has(self.name) != has(self.baseName)",message="exactly one of name and baseName must be set"
+// +kubebuilder:validation:XValidation:rule="has(self.name) == has(oldSelf.name)",message="name and baseName cannot be interchanged"
+// +kubebuilder:validation:XValidation:rule="(!has(self.baseName) && !has(oldSelf.baseName)) || (has(self.baseName) && has(oldSelf.baseName) && self.baseName == oldSelf.baseName)",message="baseName is immutable"
 type DatabaseSpec struct {
 	// adminConnection identifies the AdminConnection managing the server
 	// this database lives on.
@@ -28,14 +33,27 @@ type DatabaseSpec struct {
 	AdminConnection AdminConnectionRef `json:"adminConnection,omitzero"`
 
 	// name is the database name inside the server. It is immutable and must
-	// not contain the characters `? % * : | < > . \` or a backtick.
+	// not contain the characters `? % * : | < > . \` or a backtick. It and
+	// baseName are alternatives: exactly one of the two is set.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:XValidation:rule="self.matches('^[^?%*:|<>.\\x60]{1,64}$')",message="name must not contain any of: question mark, percent, asterisk, colon, pipe, backtick, angle brackets, or period"
 	// +kubebuilder:validation:XValidation:rule="!self.contains('\\\\')",message="name must not contain a backslash"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="name is immutable"
-	// +required
+	// +optional
 	Name string `json:"name,omitempty"`
+
+	// baseName is the start of the database name inside the server. The
+	// operator appends a dash and a suffix derived from the resource's UID,
+	// and reports the full name in status.name. It is immutable, and is the
+	// alternative to name: exactly one of the two is set. Deleting and
+	// recreating the resource derives a different name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=53
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[^?%*:|<>.\\x60]{1,53}$')",message="baseName must not contain any of: question mark, percent, asterisk, colon, pipe, backtick, angle brackets, or period"
+	// +kubebuilder:validation:XValidation:rule="!self.contains('\\\\')",message="baseName must not contain a backslash"
+	// +optional
+	BaseName string `json:"baseName,omitempty"`
 
 	// characterSet is the character set for the database. When empty, it is
 	// the one collate belongs to, or the server default when that is empty too.

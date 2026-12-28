@@ -1,0 +1,26 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: DatabaseUser
+metadata:
+  name: databaseuser-generated
+spec:
+  adminConnection:
+    name: admin-connection-sample
+  # baseName instead of username: the operator appends a dash and a suffix
+  # derived from this resource's UID, and reports the full name in
+  # status.username. baseName is immutable; changing it is rejected, not a
+  # rename, and deleting and recreating the resource derives a different
+  # name.
+  baseName: sample
+  authentication:
+    secretRef:
+      name: sample-password
+      key: password
+    generate:
+      length: 20
+  databasePermissions:
+    - name: database-generated
+      grants:
+        - SELECT
+        - INSERT
+        - UPDATE
+        - DELETE

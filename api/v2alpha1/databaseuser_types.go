@@ -24,6 +24,12 @@ import (
 )
 
 // DatabaseUserSpec defines the desired state of DatabaseUser.
+//
+// Exactly one of username and baseName is set, and which one it is cannot
+// change.
+// +kubebuilder:validation:XValidation:rule="has(self.username) != has(self.baseName)",message="exactly one of username and baseName must be set"
+// +kubebuilder:validation:XValidation:rule="has(self.username) == has(oldSelf.username)",message="username and baseName cannot be interchanged"
+// +kubebuilder:validation:XValidation:rule="(!has(self.baseName) && !has(oldSelf.baseName)) || (has(self.baseName) && has(oldSelf.baseName) && self.baseName == oldSelf.baseName)",message="baseName is immutable"
 type DatabaseUserSpec struct {
 	// adminConnection identifies the AdminConnection managing the server
 	// this user lives on.
@@ -31,12 +37,25 @@ type DatabaseUserSpec struct {
 	AdminConnection AdminConnectionRef `json:"adminConnection,omitzero"`
 
 	// username is the user name inside the server. Changes are applied by
-	// renaming the user on the server.
+	// renaming the user on the server. It and baseName are alternatives:
+	// exactly one of the two is set.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="self.matches('^[A-Za-z0-9_-]+$')",message="username must contain only letters, numbers, underscore and dash"
-	// +required
+	// +optional
 	Username string `json:"username,omitempty"`
+
+	// baseName is the start of the user name inside the server. The operator
+	// appends a dash and a suffix derived from the resource's UID, and
+	// reports the full name in status.username. It is immutable, and is the
+	// alternative to username: exactly one of the two is set. Changing it
+	// is rejected, not a rename, and deleting and recreating the resource
+	// derives a different name.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=21
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[A-Za-z0-9_-]{1,21}$')",message="baseName must contain only letters, numbers, underscore and dash"
+	// +optional
+	BaseName string `json:"baseName,omitempty"`
 
 	// authentication configures how the user authenticates. An account is
 	// created only with a secretRef, or with a plugin which needs no password.

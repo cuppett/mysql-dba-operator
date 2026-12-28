@@ -189,12 +189,14 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// Wait for both dependent objects to have applied what the Secret needs.
-	if databaseUser.Status.Username == "" ||
+	// The status names must be the effective ones: a status written before
+	// the effective name was resolved must never be published.
+	if databaseUser.Status.Username == "" || databaseUser.Status.Username != databaseUser.EffectiveUsername() ||
 		meta.IsStatusConditionFalse(databaseUser.Status.Conditions, mysqlv2alpha1.DatabaseUserValid) {
 		return fail(mysqlv2alpha1.ConnectionReasonDatabaseUserNotReady,
 			"The DatabaseUser has not applied a usable account yet.")
 	}
-	if database.Status.Name == "" ||
+	if database.Status.Name == "" || database.Status.Name != database.EffectiveName() ||
 		meta.IsStatusConditionFalse(database.Status.Conditions, mysqlv2alpha1.DatabaseValid) {
 		return fail(mysqlv2alpha1.ConnectionReasonDatabaseNotReady,
 			"The Database has not applied its database name yet.")

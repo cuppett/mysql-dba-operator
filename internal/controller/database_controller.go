@@ -82,6 +82,9 @@ type DatabaseLoopContext struct {
 	clusterID string
 	// stored is the status as the API server has it.
 	stored *mysqlv2alpha1.DatabaseStatus
+	// name is the server name this resource manages: spec.name, or the
+	// name generated from spec.baseName and the resource's UID.
+	name string
 }
 
 // saveStatus writes the status, unless it is what is stored already.
@@ -138,6 +141,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		return ctrl.Result{}, err
 	}
 	loop.stored = loop.instance.Status.DeepCopy()
+	loop.name = loop.instance.EffectiveName()
 	// However the pass ends from here on.
 	defer func() { result = recheck(result, err, loop.instance, r.RecheckInterval) }()
 
@@ -188,7 +192,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 			// that we can retry during the next reconciliation.
 			if abandon {
 				r.Log.Info("AdminConnection is missing or not permitted, finalizing without dropping database",
-					"Name", loop.instance.Spec.Name)
+					"Name", loop.name)
 			} else {
 				finalizeErr := adminErr
 				if finalizeErr == nil {
@@ -294,7 +298,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 			}
 		}
 
-		loop.instance.Status.Name = loop.instance.Spec.Name
+		loop.instance.Status.Name = loop.name
 
 		var serverErr error
 		created := false
@@ -447,7 +451,7 @@ func (r *DatabaseReconciler) syncEndpointConfigMap(ctx context.Context, loop *Da
 
 	name := loop.instance.Status.Name
 	if name == "" {
-		name = loop.instance.Spec.Name
+		name = loop.name
 	}
 	configMap := &v1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: loop.instance.Namespace, Name: loop.instance.Name},
@@ -468,13 +472,13 @@ func (r *DatabaseReconciler) syncEndpointConfigMap(ctx context.Context, loop *Da
 
 func (r *DatabaseReconciler) databaseExists(loop *DatabaseLoopContext) (bool, error) {
 
-	schema, err := orm.DatabaseExists(loop.db, loop.instance.Spec.Name)
+	schema, err := orm.DatabaseExists(loop.db, loop.name)
 	if err != nil {
 		return false, err
 	}
 	if schema == nil {
 		r.Log.Info("Database does not exist", "Host", loop.adminConnection.Spec.Host,
-			"Name", loop.instance.Spec.Name)
+			"Name", loop.name)
 		return false, nil
 	}
 
@@ -510,16 +514,16 @@ func (r *DatabaseReconciler) databaseUpdate(loop *DatabaseLoopContext) (bool, er
 
 	if requireAlter {
 		r.Log.Info("Required to alter database", "Host", loop.adminConnection.Spec.Host, "Name",
-			loop.instance.Spec.Name)
-		alterQuery := "ALTER DATABASE `" + loop.instance.Spec.Name + "`" + charsetClauses(charset, collation)
+			loop.name)
+		alterQuery := "ALTER DATABASE `" + loop.name + "`" + charsetClauses(charset, collation)
 		tx := loop.db.Exec(alterQuery)
 		if tx.Error != nil {
 			r.Log.Error(tx.Error, "Failed to alter database.", "Host", loop.adminConnection.Spec.Host,
-				"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.instance.Spec.Name)
+				"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.name)
 			return false, tx.Error
 		}
 		r.Log.Info("Successfully altered database", "Host", loop.adminConnection.Spec.Host,
-			"Name", loop.instance.Spec.Name)
+			"Name", loop.name)
 	}
 	recordApplied(loop.instance)
 	_, err := r.databaseExists(loop)
@@ -544,13 +548,13 @@ func (r *DatabaseReconciler) refusedName(loop *DatabaseLoopContext, err error) s
 		return ""
 	}
 	r.Log.Info("Database name not taken.", "Database", client.ObjectKeyFromObject(loop.instance),
-		"Name", loop.instance.Spec.Name, "reason", err.Error())
+		"Name", loop.name, "reason", err.Error())
 	return message
 }
 
 func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseLoopContext) (bool, error) {
 
-	createQuery := "CREATE DATABASE `" + loop.instance.Spec.Name + "`" +
+	createQuery := "CREATE DATABASE `" + loop.name + "`" +
 		charsetClauses(loop.instance.Spec.CharacterSet, loop.instance.Spec.Collate)
 
 	// Asked here, as creating writes over every other row for the name.
@@ -578,13 +582,13 @@ func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseL
 	tx := loop.db.Exec(createQuery)
 	if tx.Error != nil {
 		r.Log.Error(tx.Error, "Failed to create database.", "Host", loop.adminConnection.Spec.Host,
-			"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.instance.Spec.Name)
+			"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.name)
 		if serverRefused(tx.Error) {
 			// Under a note already there, the database may be the work of an
 			// earlier attempt which got no answer. The note then stays for a
 			// later pass to settle.
 			if noted {
-				if schema, err := orm.DatabaseExists(loop.db, loop.instance.Spec.Name); err != nil || schema != nil {
+				if schema, err := orm.DatabaseExists(loop.db, loop.name); err != nil || schema != nil {
 					return false, goerrors.Join(tx.Error, err)
 				}
 			}
@@ -595,10 +599,10 @@ func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseL
 
 	if err := r.recordDatabase(loop); err != nil {
 		r.Log.Error(err, "Failed to insert managed record.", "Host", loop.adminConnection.Spec.Host, "Name",
-			loop.instance.Spec.Name)
+			loop.name)
 		// Without a record the database would never be ours. It was created
 		// just now, so drop it and start over.
-		dropErr := loop.db.Exec("DROP DATABASE " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error
+		dropErr := loop.db.Exec("DROP DATABASE " + mysqlv2alpha1.QuoteIdentifier(loop.name)).Error
 		if dropErr == nil {
 			dropErr = orm.DeleteDatabaseRows(loop.db, loop.clusterID, note)
 		}
@@ -642,7 +646,7 @@ func (r *DatabaseReconciler) adoptDatabase(ctx context.Context, loop *DatabaseLo
 		return err
 	}
 	r.Log.Info("Adopted existing database", "Host", loop.adminConnection.Spec.Host,
-		"Name", loop.instance.Spec.Name)
+		"Name", loop.name)
 	_, err := r.databaseExists(loop)
 	return goerrors.Join(err, orm.DeleteDatabaseRows(loop.db, loop.clusterID, orm.CreateKey(string(loop.instance.UID))))
 }
@@ -656,7 +660,7 @@ func creationNoted(loop *DatabaseLoopContext) (bool, error) {
 		return false, err
 	}
 	note, ok := rows[key]
-	return ok && note.DatabaseName == loop.instance.Spec.Name && note.Name == loop.instance.Name &&
+	return ok && note.DatabaseName == loop.name && note.Name == loop.instance.Name &&
 		note.Namespace == loop.instance.Namespace, nil
 }
 
@@ -668,7 +672,7 @@ func (r *DatabaseReconciler) dropPending(loop *DatabaseLoopContext) error {
 	if err != nil || !noted {
 		return err
 	}
-	schema, err := orm.DatabaseExists(loop.db, loop.instance.Spec.Name)
+	schema, err := orm.DatabaseExists(loop.db, loop.name)
 	if err != nil || schema != nil {
 		return err
 	}
@@ -676,17 +680,17 @@ func (r *DatabaseReconciler) dropPending(loop *DatabaseLoopContext) error {
 	if err != nil {
 		return err
 	}
-	claims, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.instance.Spec.Name)
+	claims, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.name)
 	if err != nil {
 		return err
 	}
 	for _, claim := range claims {
 		if claim.Uuid != orm.CreateKey(string(loop.instance.UID)) &&
-			naming.SameName(claim.DatabaseName, loop.instance.Spec.Name) {
+			naming.SameName(claim.DatabaseName, loop.name) {
 			return nil
 		}
 	}
-	return loop.db.Exec("DROP DATABASE IF EXISTS " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error
+	return loop.db.Exec("DROP DATABASE IF EXISTS " + mysqlv2alpha1.QuoteIdentifier(loop.name)).Error
 }
 
 // recordDatabase notes in the ledger that the database belongs to this
@@ -712,9 +716,9 @@ func (r *DatabaseReconciler) writeDatabaseRow(loop *DatabaseLoopContext, key str
 		Uuid:         key,
 		Namespace:    loop.instance.Namespace,
 		Name:         loop.instance.Name,
-		DatabaseName: loop.instance.Spec.Name,
+		DatabaseName: loop.name,
 	}, func(name string) bool {
-		return naming.SameName(name, loop.instance.Spec.Name)
+		return naming.SameName(name, loop.name)
 	}, own)
 }
 
@@ -738,28 +742,28 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 			return err
 		}
 		r.Log.Info("Database does not belong to this resource, finalizing without dropping",
-			"Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
+			"Host", loop.adminConnection.Spec.Host, "Name", loop.name)
 		return orm.DeleteDatabaseRows(loop.db, loop.clusterID, note)
 	}
 
 	if loop.instance.EffectiveReclaimPolicy(loop.adminConnection) == mysqlv2alpha1.ReclaimDelete {
 		// Grants go first, so a failure leaves nothing for a later database of
 		// the same name, and again after the drop for any made in between.
-		if err := removeDatabaseGrants(loop.db, loop.instance.Spec.Name); err != nil {
+		if err := removeDatabaseGrants(loop.db, loop.name); err != nil {
 			return err
 		}
-		if err := loop.db.Exec("DROP DATABASE IF EXISTS " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error; err != nil {
+		if err := loop.db.Exec("DROP DATABASE IF EXISTS " + mysqlv2alpha1.QuoteIdentifier(loop.name)).Error; err != nil {
 			r.Log.Error(err, "Failed to drop database.", "Host", loop.adminConnection.Spec.Host,
-				"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.instance.Spec.Name)
+				"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.name)
 			return err
 		}
-		r.Log.Info("Successfully, deleted database", "Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
-		if err := removeDatabaseGrants(loop.db, loop.instance.Spec.Name); err != nil {
+		r.Log.Info("Successfully, deleted database", "Host", loop.adminConnection.Spec.Host, "Name", loop.name)
+		if err := removeDatabaseGrants(loop.db, loop.name); err != nil {
 			return err
 		}
 	} else {
 		r.Log.Info("Retaining database on the server", "Host", loop.adminConnection.Spec.Host,
-			"Name", loop.instance.Spec.Name)
+			"Name", loop.name)
 	}
 
 	// The tombstone keeps the name for this namespace. The owner row's
@@ -773,7 +777,7 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 	owner.Uuid = uid
 	owner.Namespace = loop.instance.Namespace
 	owner.Name = loop.instance.Name
-	owner.DatabaseName = loop.instance.Spec.Name
+	owner.DatabaseName = loop.name
 	if err := orm.TombstoneDatabase(loop.db, loop.clusterID, owner); err != nil {
 		return err
 	}

@@ -157,6 +157,21 @@ spec:
                     type: object
                     x-kubernetes-map-type: atomic
                 type: object
+              baseName:
+                description: |-
+                  baseName is the start of the user name inside the server. The operator
+                  appends a dash and a suffix derived from the resource's UID, and
+                  reports the full name in status.username. It is immutable, and is the
+                  alternative to username: exactly one of the two is set. Changing it
+                  is rejected, not a rename, and deleting and recreating the resource
+                  derives a different name.
+                maxLength: 21
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: baseName must contain only letters, numbers, underscore
+                    and dash
+                  rule: self.matches('^[A-Za-z0-9_-]{1,21}$')
               databasePermissions:
                 description: |-
                   databasePermissions lists the Database resources this user receives
@@ -231,7 +246,8 @@ spec:
               username:
                 description: |-
                   username is the user name inside the server. Changes are applied by
-                  renaming the user on the server.
+                  renaming the user on the server. It and baseName are alternatives:
+                  exactly one of the two is set.
                 maxLength: 32
                 minLength: 1
                 type: string
@@ -241,8 +257,15 @@ spec:
                   rule: self.matches('^[A-Za-z0-9_-]+$')
             required:
             - adminConnection
-            - username
             type: object
+            x-kubernetes-validations:
+            - message: exactly one of username and baseName must be set
+              rule: has(self.username) != has(self.baseName)
+            - message: username and baseName cannot be interchanged
+              rule: has(self.username) == has(oldSelf.username)
+            - message: baseName is immutable
+              rule: (!has(self.baseName) && !has(oldSelf.baseName)) || (has(self.baseName)
+                && has(oldSelf.baseName) && self.baseName == oldSelf.baseName)
           status:
             description: status of the DatabaseUser.
             properties:

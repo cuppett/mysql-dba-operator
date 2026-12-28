@@ -335,7 +335,7 @@ func (r *DatabaseUserReconciler) planGrants(ctx context.Context, loop *UserLoopC
 			continue
 		}
 
-		schema, err := orm.DatabaseExists(loop.db, database.Spec.Name)
+		schema, err := orm.DatabaseExists(loop.db, database.EffectiveName())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -354,7 +354,7 @@ func (r *DatabaseUserReconciler) planGrants(ctx context.Context, loop *UserLoopC
 			continue
 		}
 
-		pattern := mysqlv2alpha1.DatabaseGrantPattern(database.Spec.Name, naming.PartialRevokes)
+		pattern := mysqlv2alpha1.DatabaseGrantPattern(database.EffectiveName(), naming.PartialRevokes)
 		if utf8.RuneCountInString(pattern) > mysqlv2alpha1.MaxGrantPatternLength {
 			withhold(mysqlv2alpha1.DatabaseUserReasonDatabaseNameTooLong, fmt.Sprintf(
 				"a grant for only this database needs more than %d characters once `_` and `\\` are escaped",
@@ -468,7 +468,7 @@ func (r *DatabaseUserReconciler) syncGrants(ctx context.Context, loop *UserLoopC
 // still belongs to its Database resource, and takes the grant back if not.
 func (r *DatabaseUserReconciler) confirmGrant(loop *UserLoopContext, account string, want *wantedGrant) error {
 
-	schema, err := orm.DatabaseExists(loop.db, want.database.Spec.Name)
+	schema, err := orm.DatabaseExists(loop.db, want.database.EffectiveName())
 	if err != nil {
 		return err
 	}
@@ -486,7 +486,7 @@ func (r *DatabaseUserReconciler) confirmGrant(loop *UserLoopContext, account str
 	if err := revokeDatabaseGrant(loop.db, account, orm.DatabaseGrant{Db: want.pattern}); err != nil {
 		return err
 	}
-	return fmt.Errorf("database %q changed while it was being granted", want.database.Spec.Name)
+	return fmt.Errorf("database %q changed while it was being granted", want.database.EffectiveName())
 }
 
 // showGrants returns what SHOW GRANTS reports for the user, sorted and within

@@ -242,7 +242,7 @@ func (r *DatabaseUserReconciler) settleRename(loop *UserLoopContext, ledger user
 			}
 			from = to
 		} else if atFrom {
-			if loop.instance.Spec.Username == to || loop.instance.GetDeletionTimestamp() != nil {
+			if loop.username == to || loop.instance.GetDeletionTimestamp() != nil {
 				return from, nil
 			}
 			if err := endRename(loop, from, to); err != nil {
@@ -289,7 +289,7 @@ func (r *DatabaseUserReconciler) settleCreate(loop *UserLoopContext, ledger user
 // account nothing claims. Creating the recorded one again could leave two.
 func (r *DatabaseUserReconciler) checkRecorded(loop *UserLoopContext, recorded string) error {
 
-	wanted := loop.instance.Spec.Username
+	wanted := loop.username
 	if recorded == "" || wanted == recorded || loop.instance.GetDeletionTimestamp() != nil {
 		return nil
 	}
@@ -340,11 +340,11 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 		return false, err
 	}
 	note, ok := rows[orm.CreateKey(uid)]
-	if !ok || note.DatabaseName != loop.instance.Spec.Name ||
+	if !ok || note.DatabaseName != loop.name ||
 		note.Name != loop.instance.Name || note.Namespace != loop.instance.Namespace {
 		return false, nil
 	}
-	schema, err := orm.DatabaseExists(loop.db, loop.instance.Spec.Name)
+	schema, err := orm.DatabaseExists(loop.db, loop.name)
 	if err != nil || schema == nil {
 		return false, err
 	}
@@ -353,21 +353,21 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 	if err != nil {
 		return false, err
 	}
-	claims, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.instance.Spec.Name)
+	claims, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.name)
 	if err != nil {
 		return false, err
 	}
-	own, err := orm.DatabaseEmpty(loop.db, loop.instance.Spec.Name)
+	own, err := orm.DatabaseEmpty(loop.db, loop.name)
 	if err != nil {
 		return false, err
 	}
 	for _, claim := range claims {
-		if claim.Uuid != orm.CreateKey(uid) && naming.SameName(claim.DatabaseName, loop.instance.Spec.Name) {
+		if claim.Uuid != orm.CreateKey(uid) && naming.SameName(claim.DatabaseName, loop.name) {
 			own = false
 		}
 	}
 	if own {
-		r.Log.Info("Recording an interrupted creation.", "Name", loop.instance.Spec.Name)
+		r.Log.Info("Recording an interrupted creation.", "Name", loop.name)
 		if err := r.recordDatabase(loop); err != nil {
 			return false, err
 		}
