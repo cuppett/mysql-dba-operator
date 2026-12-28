@@ -198,6 +198,39 @@ func TestResolveNamespaceScope(t *testing.T) {
 	}
 }
 
+func TestResolveClusterID(t *testing.T) {
+	tests := []struct {
+		name    string
+		flag    string
+		want    string
+		wantErr string
+	}{
+		{name: "unset means read kube-system", flag: "", want: ""},
+		{name: "a uuid", flag: "11111111-2222-3333-4444-555555555555", want: "11111111-2222-3333-4444-555555555555"},
+		{name: "trimmed", flag: "  my-cluster\n", want: "my-cluster"},
+		{name: "36 characters is the limit", flag: strings.Repeat("a", 36), want: strings.Repeat("a", 36)},
+		{name: "set but blank is not unset", flag: "   ", wantErr: "--cluster-id"},
+		{name: "too long", flag: strings.Repeat("a", 37), wantErr: "36"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := resolveClusterID(test.flag)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("error = %v, want one mentioning %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("error = %v, want none", err)
+			}
+			if got != test.want {
+				t.Errorf("got %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestNamespaceConfigCheckerAndHealthHandlers(t *testing.T) {
 	_, configErr := resolveNamespaceScope("same", "", func(string) string { return "same" })
 	if configErr == nil {
