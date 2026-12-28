@@ -63,8 +63,9 @@ func TestOperatorRolesHaveNoWildcard(t *testing.T) {
 	}
 }
 
-// The operator reads Secrets and creates the ones it generates, and does
-// nothing else with them.
+// The operator reads Secrets, creates the password Secrets it generates, and
+// creates and keeps its Connection output Secrets in sync. It never deletes one
+// (the owner's garbage collection removes it).
 func TestOperatorSecretVerbs(t *testing.T) {
 	var verbs []string
 	for _, role := range generatedRoles(t) {
@@ -79,7 +80,7 @@ func TestOperatorSecretVerbs(t *testing.T) {
 		}
 	}
 	slices.Sort(verbs)
-	if want := []string{"create", "get", "list", "watch"}; !slices.Equal(verbs, want) {
+	if want := []string{"create", "get", "list", "patch", "update", "watch"}; !slices.Equal(verbs, want) {
 		t.Errorf("verbs on Secrets are %q, want %q", verbs, want)
 	}
 }
@@ -113,11 +114,15 @@ func TestOperatorRolesAreExactlyWhatItUses(t *testing.T) {
 	const own = "mysql.apps.cuppett.dev/"
 	want := map[string][]string{
 		"manager-role": {
-			"/secrets create", "/secrets get", "/secrets list", "/secrets watch",
+			"/secrets create", "/secrets get", "/secrets list", "/secrets patch", "/secrets update",
+			"/secrets watch",
 			"/configmaps create", "/configmaps get", "/configmaps list", "/configmaps patch",
 			"/configmaps update", "/configmaps watch",
 			own + "adminconnections get", own + "adminconnections list", own + "adminconnections watch",
 			own + "adminconnections/status update",
+			own + "connections get", own + "connections list", own + "connections watch",
+			own + "connections/finalizers update",
+			own + "connections/status update",
 			own + "databases get", own + "databases list", own + "databases update", own + "databases watch",
 			own + "databases/finalizers update",
 			own + "databases/status update",

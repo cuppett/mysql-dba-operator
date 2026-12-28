@@ -107,7 +107,10 @@ var _ = Describe("The operator's role", func() {
 			Eventually(func() error {
 				return limited.Get(ctx, client.ObjectKeyFromObject(probe), probe.DeepCopy())
 			}, waitFor, pollEvery).Should(Succeed())
-			Expect(apierrors.IsForbidden(limited.Update(ctx, probe.DeepCopy()))).To(BeTrue())
+			// Connection output Secrets are updated and patched, but never
+			// deleted: deletion belongs to the owner's garbage collection.
+			probe.SetLabels(map[string]string{"touched": "yes"})
+			Expect(limited.Update(ctx, probe.DeepCopy())).To(Succeed())
 			Expect(apierrors.IsForbidden(limited.Delete(ctx, probe.DeepCopy()))).To(BeTrue())
 
 			manager := cluster.start(setup)
