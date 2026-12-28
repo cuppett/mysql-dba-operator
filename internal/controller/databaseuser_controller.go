@@ -625,11 +625,21 @@ func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopCo
 // have changed, so that the spec is applied again, whatever it says by then.
 func forgetApplied(loop *UserLoopContext) {
 	loop.instance.Status.AuthenticationResourceVersion = ""
-	// With the options removed, what was applied is what says to take the
-	// requirement off again.
+	if tlsClause(loop.instance, false) == "" {
+		return
+	}
+	// With the options removed, what was applied stays: it is what says there
+	// was a requirement to take off.
 	if loop.instance.Spec.TlsOptions != nil {
 		loop.instance.Status.TlsOptions = nil
 	}
+	meta.SetStatusCondition(&loop.instance.Status.Conditions, metav1.Condition{
+		Type:               mysqlv2alpha1.DatabaseUserTLSUnconfirmed,
+		Status:             metav1.ConditionTrue,
+		Reason:             mysqlv2alpha1.DatabaseUserReasonAlterUnanswered,
+		Message:            "It is not known what the account requires of TLS. It will be set again.",
+		ObservedGeneration: loop.instance.Generation,
+	})
 }
 
 // recordNewAuthentication is recordAuthentication just after the account has
@@ -652,6 +662,7 @@ func recordAuthentication(loop *UserLoopContext, plugin string) {
 	// Nil once removed from the spec, when the account has the default again
 	// or was never set.
 	loop.instance.Status.TlsOptions = loop.instance.Spec.TlsOptions.DeepCopy()
+	meta.RemoveStatusCondition(&loop.instance.Status.Conditions, mysqlv2alpha1.DatabaseUserTLSUnconfirmed)
 	if loop.instance.Spec.Authentication == nil {
 		return
 	}
@@ -729,18 +740,19 @@ func (r *DatabaseUserReconciler) userDetailString(loop *UserLoopContext, createU
 // tlsClause is what CREATE or ALTER USER needs for the account to require what
 // spec.tlsOptions says, or nothing when it already does. With the options
 // removed, an account the operator required TLS of goes back to the default,
-// and any other is left as it is.
+// as does one where a change got no answer, and any other is left as it is.
 func tlsClause(instance *mysqlv2alpha1.DatabaseUser, createUser bool) string {
 	wanted, applied := instance.Spec.TlsOptions, instance.Status.TlsOptions
+	unconfirmed := meta.IsStatusConditionTrue(instance.Status.Conditions, mysqlv2alpha1.DatabaseUserTLSUnconfirmed)
 	switch {
 	case wanted == nil:
 		// A new account has the default already.
-		if !createUser && applied != nil && applied.Required == mysqlv2alpha1.TlsRequired {
+		if !createUser && (unconfirmed || applied != nil && applied.Required == mysqlv2alpha1.TlsRequired) {
 			return " REQUIRE NONE"
 		}
 		return ""
 	// A new account has none of it, whatever was applied to one before.
-	case !createUser && reflect.DeepEqual(wanted, applied):
+	case !createUser && !unconfirmed && reflect.DeepEqual(wanted, applied):
 		return ""
 	case wanted.Required == mysqlv2alpha1.TlsRequired:
 		return " REQUIRE SSL"
