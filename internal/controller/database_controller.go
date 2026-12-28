@@ -274,11 +274,21 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		}
 
 		mine := false
+		adopt := false
+		adopted := false
 		if exists {
-			// An existing database is only ours if the ledger says so.
-			mine, err = r.ownDatabase(&loop)
+			// An existing database is ours when the ledger records it for us,
+			// or when a tombstone/reservation of this namespace authorizes us
+			// to adopt it.
+			adopt, err = loop.adminConnection.DatabaseAdoptable(loop.db, loop.clusterID, loop.instance)
 			if err != nil {
 				return ctrl.Result{}, err
+			}
+			if !adopt {
+				mine, err = r.ownDatabase(&loop)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
 			}
 		}
 
@@ -298,6 +308,19 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 				createdAt := metav1.Now()
 				loop.instance.Status.CreationTime = &createdAt
 				loop.instance.Status.Message = "Created database"
+			}
+		} else if adopt {
+			// Observe-first: record what the database has, never CREATE or
+			// ALTER it on this pass.
+			if adoptErr := r.adoptDatabase(ctx, &loop); adoptErr != nil {
+				if refusal := r.refusedName(&loop, adoptErr); refusal != "" {
+					loop.instance.Status.Message = refusal
+				} else {
+					serverErr = adoptErr
+					loop.instance.Status.Message = "Failed to adopt database"
+				}
+			} else {
+				adopted = true
 			}
 		} else if mine {
 			updated, updateErr := r.databaseUpdate(&loop)
@@ -329,7 +352,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		// Database owns, once the database is created or verified. A failed
 		// endpoint resolution leaves any ConfigMap already written as it is.
 		var configMapErr error
-		if serverErr == nil && (created || (exists && mine)) {
+		if serverErr == nil && (created || adopted || (exists && mine)) {
 			configMapErr = r.syncEndpointConfigMap(ctx, &loop)
 		}
 		return ctrl.Result{}, goerrors.Join(serverErr, statusErr, configMapErr)
@@ -588,6 +611,28 @@ func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseL
 func recordApplied(database *mysqlv2alpha1.Database) {
 	database.Status.AppliedCharacterSet = database.Spec.CharacterSet
 	database.Status.AppliedCollate = database.Spec.Collate
+}
+
+// adoptDatabase takes ownership of a database that already exists on the server
+// and is reserved for this resource's namespace by a tombstone row, without
+// creating or altering it. The character set and collation read into status by
+// databaseExists are the server's, and Applied* stay unset: from the next pass
+// the ordinary drift logic applies, which leaves a database alone while
+// characterSet and collate are unset. The claim replaces the tombstone with
+// this resource's owner row, keeping its created_at.
+func (r *DatabaseReconciler) adoptDatabase(ctx context.Context, loop *DatabaseLoopContext) error {
+	if err := r.nameFree(ctx, loop); err != nil {
+		return err
+	}
+	if err := r.recordDatabase(loop); err != nil {
+		return err
+	}
+	loop.instance.Status.Adopted = true
+	loop.instance.Status.Message = "Adopted database"
+	r.Log.Info("Adopted existing database", "Host", loop.adminConnection.Spec.Host,
+		"Name", loop.instance.Spec.Name)
+	_, err := r.databaseExists(loop)
+	return err
 }
 
 // creationNoted reports whether this resource's creation of the database is

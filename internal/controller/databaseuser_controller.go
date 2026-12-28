@@ -348,8 +348,15 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 	if err != nil {
 		return err
 	}
+	adopt := false
 	mine := false
 	if exists {
+		adopt, err = loop.adminConnection.UserAdoptable(loop.db, loop.clusterID, loop.instance, loop.instance.Status.Username)
+		if err != nil {
+			return err
+		}
+	}
+	if exists && !adopt {
 		mine, err = loop.adminConnection.UserMine(loop.db, loop.clusterID, loop.instance)
 		if err != nil {
 			return err
@@ -370,6 +377,14 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 				loop.instance.Status.CreationTime = &now
 				loop.instance.Status.Message = "Created user"
 			}
+		}
+	} else if adopt {
+		err = r.adoptUser(ctx, loop)
+		if refusal := r.refusedName(loop, loop.instance.Status.Username, err, messageNoOwnership); refusal != "" {
+			loop.instance.Status.Message, err = refusal, nil
+		} else if err == nil && loop.grantsErr == nil {
+			synced := metav1.Now()
+			loop.instance.Status.SyncTime = &synced
 		}
 	} else if mine {
 		var updated bool
@@ -528,6 +543,37 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 
 	_, err = r.syncGrants(ctx, loop)
 	return true, goerrors.Join(pluginErr, noteErr, err)
+}
+
+// adoptUser takes ownership of an account that already exists on the server and
+// is reserved for this resource's namespace by a tombstone/reservation row.
+// It runs neither CREATE USER nor ALTER USER on this pass: the account keeps
+// its password, authentication plugin and TLS setting, which are recorded in
+// the status as they are (with the Secret's current resourceVersion, so an
+// unchanged Secret does not trigger a password reset later). Grants are then
+// reconciled to the spec's declaration, as for a created user: declared grants
+// are applied and undeclared database-level grants revoked.
+func (r *DatabaseUserReconciler) adoptUser(ctx context.Context, loop *UserLoopContext) error {
+	username := loop.instance.Status.Username
+	if err := r.nameFree(ctx, loop, username); err != nil {
+		return err
+	}
+	// Mark adopted before writing the owner row, so a crash in between cannot
+	// leave an adopted account whose default policy is Delete.
+	loop.instance.Status.Adopted = true
+	if err := r.saveStatus(ctx, loop); err != nil {
+		return err
+	}
+	if err := recordUser(loop, username); err != nil {
+		r.Log.Error(err, "Failed to record adopted user.", "Host", loop.adminConnection.Spec.Host, "Name", username)
+		return err
+	}
+	r.Log.Info("Adopted existing user", "Host", loop.adminConnection.Spec.Host, "Name", username)
+	recordAuthentication(loop, loop.plugin)
+	loop.instance.Status.Message = "Adopted user"
+	changed, err := r.syncGrants(ctx, loop)
+	loop.grantsChanged = changed
+	return err
 }
 
 func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopContext) (bool, error) {
