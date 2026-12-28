@@ -1,0 +1,5 @@
+# Tells the operator where central AdminConnections are. Without this flag they
+# are in the operator's own namespace, from NAMESPACE.
+- op: add
+  path: /spec/template/spec/containers/0/args/-
+  value: --admin-namespace=mysql-dba-operator-admin

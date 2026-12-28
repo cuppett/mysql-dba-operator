@@ -5,7 +5,7 @@ metadata:
   namespace: tenant-a
 spec:
   adminConnection:
-    namespace: mysql-admin
+    namespace: mysql-dba-operator-admin
     name: shared
   username: tenant_a_orders
   authentication:

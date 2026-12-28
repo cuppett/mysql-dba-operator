@@ -50,11 +50,11 @@ var (
 	// admin is a cluster administrator, and adminConfig its configuration.
 	admin       client.WithWatch
 	adminConfig *rest.Config
-	// shared is what config/examples/shared-cluster adds to config/default,
-	// rendered.
+	// shared is config/examples/shared-cluster, rendered.
 	shared []unstructured.Unstructured
-	// sharedManager is the operator as that example runs it.
-	sharedManager manager
+	// defaultManager is the operator as config/default, which that example is
+	// applied over, runs it.
+	defaultManager manager
 )
 
 // manager is the operator as a rendered Deployment runs it.
@@ -125,10 +125,10 @@ func run(m *testing.M) (code int) {
 	return m.Run()
 }
 
-// apply creates what the shared-cluster example leaves in a cluster, except the
-// tenant's Database and DatabaseUser, which the specs create. Of the install
-// the example includes, only the namespace and the ClusterRoles are needed, so
-// that nothing is bound but what the example itself binds.
+// apply creates what an installed operator and the shared-cluster example
+// leave in a cluster, except the tenant's Database and DatabaseUser, which the
+// specs create. Of the install only the namespaces and the ClusterRoles are
+// needed, so that nothing is bound but what the example binds.
 func apply() error {
 	var err error
 	if admin, err = client.NewWithWatch(adminConfig, client.Options{Scheme: scheme}); err != nil {
@@ -138,25 +138,17 @@ func apply() error {
 	if err != nil {
 		return err
 	}
-	example, err := render.Kustomize(filepath.Join("config", "examples", "shared-cluster"))
-	if err != nil {
+	if defaultManager, err = managerIn(installed); err != nil {
 		return err
 	}
-	if sharedManager, err = managerIn(example); err != nil {
+	if shared, err = render.Kustomize(filepath.Join("config", "examples", "shared-cluster")); err != nil {
 		return err
 	}
 
 	var objects []unstructured.Unstructured
-	included := map[string]bool{}
 	for _, object := range installed {
-		included[identity(object)] = true
 		if kind := object.GetKind(); kind == "Namespace" || kind == "ClusterRole" {
 			objects = append(objects, object)
-		}
-	}
-	for _, object := range example {
-		if !included[identity(object)] {
-			shared = append(shared, object)
 		}
 	}
 	for _, object := range shared {
@@ -183,10 +175,6 @@ func apply() error {
 		}
 	}
 	return nil
-}
-
-func identity(object unstructured.Unstructured) string {
-	return object.GetKind() + " " + object.GetNamespace() + "/" + object.GetName()
 }
 
 // sample reads the example's one object of the kind into the given object.

@@ -245,7 +245,7 @@ func TestPlatformEngineers(t *testing.T) {
 	forbidden(t, secret, map[string]error{"list everywhere": c.List(ctx, secrets.list())})
 
 	// Nothing to change in the operator's own namespace, and no Secrets there.
-	operators := sharedManager.namespace
+	operators := defaultManager.namespace
 	if operators == central {
 		t.Fatalf("the admin namespace is the operator's, %s", operators)
 	}

@@ -3,6 +3,7 @@ package manifests
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,6 +41,40 @@ func convert(t *testing.T, object unstructured.Unstructured, into any) {
 	t.Helper()
 	if err := manifest.Into(object, into); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// defaultAdminNamespace is where the default install keeps central
+// AdminConnections, apart from the operator's own namespace.
+const defaultAdminNamespace = "mysql-dba-operator-admin"
+
+func TestDefaultDeploymentCreatesTheAdminNamespace(t *testing.T) {
+	var namespaces []string
+	for _, object := range render(t, filepath.Join("config", "default")) {
+		if object.GetKind() == "Namespace" {
+			namespaces = append(namespaces, object.GetName())
+		}
+	}
+	slices.Sort(namespaces)
+	// The names exactly, as kustomize's namespace and namePrefix change names.
+	if want := []string{defaultAdminNamespace, "mysql-dba-operator-system"}; !slices.Equal(namespaces, want) {
+		t.Errorf("config/default creates the namespaces %q, want %q", namespaces, want)
+	}
+}
+
+func TestDefaultDeploymentNamesTheAdminNamespace(t *testing.T) {
+	manager := deployment(t, filepath.Join("config", "default"))
+	var named []string
+	for _, arg := range manager.Spec.Template.Spec.Containers[0].Args {
+		if strings.HasPrefix(arg, "--admin-namespace") {
+			named = append(named, arg)
+		}
+	}
+	if want := []string{"--admin-namespace=" + defaultAdminNamespace}; !slices.Equal(named, want) {
+		t.Errorf("the manager is told %q, want %q", named, want)
+	}
+	if manager.Namespace == defaultAdminNamespace {
+		t.Errorf("the operator runs in the admin namespace, %s", manager.Namespace)
 	}
 }
 

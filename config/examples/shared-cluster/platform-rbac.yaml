@@ -2,15 +2,16 @@
 # operator, unbound.
 #
 # Their rights to AdminConnections and Secrets are in the admin namespace,
-# mysql-admin, and not in the operator's. Permission to create Secrets or
-# workloads in the operator's namespace is permission to act as the operator.
+# mysql-dba-operator-admin, and not in the operator's. Permission to create
+# Secrets or workloads in the operator's namespace is permission to act as the
+# operator.
 
 # Manage AdminConnections, in the admin namespace only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: platform-adminconnections
-  namespace: mysql-admin
+  namespace: mysql-dba-operator-admin
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -26,7 +27,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: adminconnection-secrets
-  namespace: mysql-admin
+  namespace: mysql-dba-operator-admin
 rules:
 - apiGroups:
   - ""
@@ -45,7 +46,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: platform-secrets
-  namespace: mysql-admin
+  namespace: mysql-dba-operator-admin
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

@@ -50,11 +50,15 @@ right.</strong> It chooses which server receives the credentials it references,
 so anyone who can create one can send the value of any Secret in that namespace
 to a server they control. Grant it only to people who may read those Secrets.
 
-<strong>Permission to create Secrets in the operator's namespace is permission to
-act as the operator.</strong> The default install makes that namespace the admin
-namespace, so choose who may create objects there with that in mind. The
-examples <a href="docs/shared-clusters.md#the-operators-own-namespace">keep the
-two apart</a>.
+The default install runs the operator in
+<code>mysql-dba-operator-system</code> and makes
+<code>mysql-dba-operator-admin</code> the admin namespace. They are separate
+because <strong>permission to create Secrets in the operator's namespace is
+permission to act as the operator.</strong> Permission to create
+<code>AdminConnection</code>s or Secrets in the admin namespace is a trust
+decision too: grant it only to people trusted to define database servers for
+others. See <a href="docs/shared-clusters.md#the-two-namespaces">the two
+namespaces</a>.
 
 Sample:
 
@@ -63,7 +67,7 @@ apiVersion: mysql.apps.cuppett.dev/v2alpha1
 kind: AdminConnection
 metadata:
   name: db1
-  namespace: mysql-dba-operator-system   # the default install's admin namespace
+  namespace: mysql-dba-operator-admin    # the default install's admin namespace
 spec:
   host: 172.25.234.155.nip.io
   port: 3306            # optional, defaults to 3306
@@ -202,7 +206,7 @@ metadata:
   namespace: customer-ns
 spec:
   adminConnection:
-    namespace: mysql-dba-operator-system /* Optional: the object's namespace (default) or the admin namespace */
+    namespace: mysql-dba-operator-admin /* Optional: the object's namespace (default) or the admin namespace */
     name: db1
   name: mydb
   characterSet: utf8mb4       /* Optional, see below */
@@ -252,7 +256,7 @@ metadata:
   namespace: customer-ns
 spec:
   adminConnection:
-    namespace: mysql-dba-operator-system /* Optional: the object's namespace (default) or the admin namespace */
+    namespace: mysql-dba-operator-admin /* Optional: the object's namespace (default) or the admin namespace */
     name: db1
   username: cuppett
   authentication:
@@ -436,7 +440,7 @@ other namespace is refused.
 
 | Flag | Meaning |
 |------|---------|
-| <code>--admin-namespace</code> | The admin namespace. Defaults to the operator's own, from the <code>NAMESPACE</code> variable the deployment sets through the Downward API, else from the service account. |
+| <code>--admin-namespace</code> | The admin namespace. <code>config/default</code> passes <code>mysql-dba-operator-admin</code>. Without the flag it is the operator's own namespace, from the <code>NAMESPACE</code> variable the deployment sets through the Downward API, else from the service account. |
 | <code>--watch-namespaces</code> | Comma separated namespaces to serve. Empty (the default) means all. The admin namespace is always included. |
 
 [Running on a shared cluster](docs/shared-clusters.md) covers who should be
@@ -444,8 +448,7 @@ able to do what, prefix patterns, restricting the operator's egress, and two
 installable examples:
 [a shared cluster](config/examples/shared-cluster/) and
 [permissions bound namespace by namespace](config/examples/namespaced-install/).
-Both keep the admin namespace, <code>mysql-admin</code>, apart from the
-operator's.
+Both use the default install's admin namespace.
 
 ## Secrets and permissions
 
@@ -505,6 +508,11 @@ For people there are <code>adminconnection-editor-role</code>,
 * An <code>AdminConnection</code> is shared only from the admin namespace;
   references to any third namespace are refused.
 * <code>--admin-namespace</code> and <code>--watch-namespaces</code> are new.
+* The default install creates <code>mysql-dba-operator-admin</code> and makes it
+  the admin namespace, apart from the operator's own. Move central
+  <code>AdminConnection</code>s and their Secrets there and update the references
+  to them, or set <code>--admin-namespace</code> to where they are. An overlay
+  which sets <code>namespace:</code> now builds on <code>config/operator</code>.
 * A prefix pattern in <code>allowedNamespaces</code> may end in a dash, as
   <code>team-a-*</code> does.
 * A password Secret you supply is only read, and is no longer deleted with its

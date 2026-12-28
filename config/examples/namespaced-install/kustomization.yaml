@@ -4,9 +4,9 @@
 #
 #   kustomize build config/examples/namespaced-install | kubectl apply -f -
 #
-# The admin namespace, mysql-admin, is apart from the operator's. Put central
-# AdminConnections and their Secrets there. In the operator's own namespace it
-# needs the leader election Role and no more.
+# The admin namespace, mysql-dba-operator-admin, comes from config/default. Put
+# central AdminConnections and their Secrets there. In the operator's own
+# namespace it needs the leader election Role and no more.
 #
 # To serve another namespace, create it and its RoleBinding first, then add it
 # to --watch-namespaces: the operator does not start without access to every
@@ -19,7 +19,6 @@
 resources:
 - ../../default
 # The admin namespace.
-- admin-namespace.yaml
 - rolebinding-admin.yaml
 # A served namespace. Its name is also in the RoleBinding and in the flag.
 - tenant-namespace.yaml
@@ -27,10 +26,6 @@ resources:
 
 patches:
 - path: delete-manager-clusterrolebinding.yaml
-- path: manager-admin-namespace.yaml
-  target:
-    kind: Deployment
-    name: mysql-dba-operator-controller-manager
 - path: manager-watch-namespaces.yaml
   target:
     kind: Deployment
