@@ -30,6 +30,9 @@ type ConnectionDefinition struct {
 	*gorm.DB
 	// AdminConnection names it, as namespace/name.
 	AdminConnection string
+	// Limits are those of the pool in DB, and say whether the server has
+	// stopped answering on it.
+	Limits *Limits
 	// Failure, when set, is why the last attempt with Config failed, at
 	// FailedAt. There is then no DB.
 	Failure  error

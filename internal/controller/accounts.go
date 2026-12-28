@@ -132,6 +132,15 @@ func couldBeOwn(loop *UserLoopContext, username string) (bool, error) {
 	return !claimed && err == nil, err
 }
 
+// mayHaveBeenMade reports whether an account the server refused to create or
+// rename to, under a note already there, is one an earlier attempt which got no
+// answer has made since. The note then stays for a later pass to settle. A
+// failed lookup keeps it too.
+func mayHaveBeenMade(loop *UserLoopContext, name string) bool {
+	user, err := orm.UserExists(loop.db, name)
+	return err != nil || user != nil
+}
+
 // followLedger makes status.username name the account the ledger shows to be
 // the resource's own, as it may not after an interrupted step or a failed status
 // write. err means which account that is remains unknown. saveErr is a failure
@@ -188,8 +197,27 @@ func (r *DatabaseUserReconciler) ownAccount(loop *UserLoopContext) (string, erro
 	return ledger.recorded, r.checkRecorded(loop, ledger.recorded)
 }
 
+// endRename sees that a rename no longer wanted is not still to happen, the
+// account being on the old name. It asks for the reverse, which the server takes
+// after any statement still running, and which so either undoes that rename or
+// finds no account to move.
+func endRename(loop *UserLoopContext, from string, to string) error {
+	user, err := orm.UserExists(loop.db, to)
+	// Where the new name has an account, nothing can be renamed to it.
+	if err != nil || user != nil {
+		return err
+	}
+	err = loop.db.Exec("RENAME USER '" + mysqlv2alpha1.Escape(to) + "' TO '" + mysqlv2alpha1.Escape(from) + "'").Error
+	if serverRefused(err) {
+		return nil
+	}
+	return err
+}
+
 // settleRename decides which side of an interrupted rename the account is on.
-// A rename moves the account, so only one of the two names should exist.
+// A rename moves the account, so only one of the two names should exist. While
+// it is still on the old side and the new name is wanted, the note stays: a
+// statement which got no answer may yet move it.
 func (r *DatabaseUserReconciler) settleRename(loop *UserLoopContext, ledger userLedger) (string, error) {
 
 	from, to := ledger.recorded, ledger.renaming
@@ -213,17 +241,29 @@ func (r *DatabaseUserReconciler) settleRename(loop *UserLoopContext, ledger user
 				return "", err
 			}
 			from = to
+		} else if atFrom {
+			if loop.instance.Spec.Username == to || loop.instance.GetDeletionTimestamp() != nil {
+				return from, nil
+			}
+			if err := endRename(loop, from, to); err != nil {
+				return "", err
+			}
 		}
 	}
 	return from, orm.DeleteUserRows(loop.db, key)
 }
 
 // settleCreate records an account whose creation was interrupted. It is taken
-// only while it has no privileges, as a new account has none.
+// only while it has no privileges, as a new account has none. While there is no
+// account the note stays: a statement which got no answer may yet make it.
 func (r *DatabaseUserReconciler) settleCreate(loop *UserLoopContext, ledger userLedger) (string, error) {
 
 	recorded, created := ledger.recorded, ledger.creating
 	if recorded == "" {
+		user, err := orm.UserExists(loop.db, created)
+		if err != nil || user == nil {
+			return "", err
+		}
 		own, err := couldBeOwn(loop, created)
 		if err != nil {
 			return "", err

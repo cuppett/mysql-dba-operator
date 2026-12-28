@@ -203,7 +203,7 @@ var _ = Describe("Checking again", func() {
 		// capped short here, as the operator caps them at the interval, and so is
 		// the time a failed connection is remembered.
 		manager := cluster.start(managerSetup{adminNamespace: namespace, recheck: often,
-			rateLimiter: retrying(often), hold: often})
+			rateLimiter: retrying(often), limits: orm.ConnectionLimits{FailureHold: often}})
 		admin := createAdminConnection(namespace, "server")
 		update(admin, func(admin *mysqlv2alpha1.AdminConnection) {
 			admin.Spec.Host, admin.Spec.Port = "localhost", frontPort(front)

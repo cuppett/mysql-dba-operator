@@ -64,9 +64,9 @@ type DatabaseUserReconciler struct {
 	// RecheckInterval is about how often each resource is checked again; zero
 	// means recheckInterval.
 	RecheckInterval time.Duration
-	// FailureHold is how long a failed connection is remembered; zero means
-	// ConnectionFailureHold.
-	FailureHold time.Duration
+	// Limits are how long the server is waited for and a failure remembered;
+	// zero fields mean the constants.
+	Limits orm.ConnectionLimits
 }
 
 // UserLoopContext Custom variables used for the reconciliation loops
@@ -158,8 +158,8 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	abandon := abandonable(loop.adminConnection, adminErr)
 	if adminErr == nil && loop.adminConnection != nil {
 		// Grabbing actual database connection here.
-		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionHolding(ctx, r.Client, r.Connections,
-			r.FailureHold)
+		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionWithin(ctx, r.Client, r.Connections,
+			r.Limits)
 		if adminErr != nil {
 			// This could be temporary, we have no way to really know.
 			loop.adminConnection = nil
@@ -477,6 +477,11 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 	// A first creation is noted beforehand. When the account is made again
 	// after being dropped outside the operator, its record is already there.
 	note := orm.CreateKey(string(loop.instance.UID))
+	ledger, err := readUserLedger(loop)
+	if err != nil {
+		return false, err
+	}
+	noted := ledger.creating == loop.instance.Status.Username
 	if loop.recorded == "" {
 		if err := noteStep(loop, note, loop.instance.Status.Username); err != nil {
 			return false, err
@@ -485,7 +490,7 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 
 	err = r.runStmt(loop, createQuery, params...)
 	if err != nil {
-		if serverRefused(err) {
+		if serverRefused(err) && !(noted && mayHaveBeenMade(loop, loop.instance.Status.Username)) {
 			err = goerrors.Join(err, orm.DeleteUserRows(loop.db, note))
 		}
 		return false, err
@@ -524,12 +529,19 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 		// Renaming and recording it are two steps, so the new name is noted
 		// first. Reconcile has found no account of that name.
 		note := orm.RenameKey(string(loop.instance.UID))
+		ledger, err := readUserLedger(loop)
+		if err != nil {
+			return false, err
+		}
+		noted := ledger.renaming == loop.instance.Spec.Username
 		if err := noteStep(loop, note, loop.instance.Spec.Username); err != nil {
 			return false, err
 		}
-		err := r.runStmt(loop, renameQuery)
+		err = r.runStmt(loop, renameQuery)
 		if err != nil {
-			if serverRefused(err) {
+			moved := noted && mayHaveBeenMade(loop, loop.instance.Spec.Username) &&
+				!mayHaveBeenMade(loop, loop.instance.Status.Username)
+			if serverRefused(err) && !moved {
 				err = goerrors.Join(err, orm.DeleteUserRows(loop.db, note))
 			}
 			return false, err
@@ -597,6 +609,9 @@ func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopCo
 	params := make([]interface{}, 0)
 	err = r.runStmt(loop, alterQuery, params...)
 	if err != nil {
+		if !serverRefused(err) {
+			forgetApplied(loop)
+		}
 		return false, err
 	}
 	err = recordNewAuthentication(loop)
@@ -604,6 +619,17 @@ func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopCo
 		"Name", loop.instance.Status.Username)
 	loop.instance.Status.Message = "User altered"
 	return true, err
+}
+
+// forgetApplied drops from the status what an ALTER USER which got no answer may
+// have changed, so that the spec is applied again, whatever it says by then.
+func forgetApplied(loop *UserLoopContext) {
+	loop.instance.Status.AuthenticationResourceVersion = ""
+	// With the options removed, what was applied is what says to take the
+	// requirement off again.
+	if loop.instance.Spec.TlsOptions != nil {
+		loop.instance.Status.TlsOptions = nil
+	}
 }
 
 // recordNewAuthentication is recordAuthentication just after the account has
@@ -735,17 +761,18 @@ func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, ar
 	return nil
 }
 
-// This is the finalizer which will DROP the user from the server. Only the
-// account this resource is using, status.username, is dropped, and only when it
-// is recorded as its own. It returns nil once the finalizer may be removed.
+// This is the finalizer which will DROP the user from the server. The account
+// this resource is using, status.username, is dropped when it is recorded as
+// its own, and so is what a step still noted was to make, unless another
+// resource claims the name. It returns nil once the finalizer may be removed.
 func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 
 	uid := string(loop.instance.UID)
-	notes := []string{orm.CreateKey(uid), orm.RenameKey(uid)}
+	keys := []string{orm.CreateKey(uid), orm.RenameKey(uid)}
 
 	username := loop.instance.Status.Username
 	if username == "" {
-		return orm.DeleteUserRows(loop.db, notes...)
+		return orm.DeleteUserRows(loop.db, keys...)
 	}
 	exists, err := orm.UserExists(loop.db, username)
 	if err != nil {
@@ -755,20 +782,47 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 	if err != nil {
 		return err
 	}
+	drop := func(name string) error {
+		if err := r.runStmt(loop, "DROP USER IF EXISTS '"+mysqlv2alpha1.Escape(name)+"'"); err != nil {
+			return err
+		}
+		r.Log.Info("Successfully, deleted user", "Host", loop.adminConnection.Spec.Host, "Name", name)
+		return nil
+	}
 	if !recorded {
 		r.Log.Info("User does not belong to this resource, finalizing without dropping",
 			"Host", loop.adminConnection.Spec.Host, "Name", username)
-		return orm.DeleteUserRows(loop.db, notes...)
+	} else {
+		keys = append(keys, uid)
+		if exists != nil {
+			if err := drop(username); err != nil {
+				return err
+			}
+		}
 	}
 
-	if exists != nil {
-		if err := r.runStmt(loop, "DROP USER IF EXISTS '"+mysqlv2alpha1.Escape(username)+"'"); err != nil {
+	// A statement which got no answer may still be running. It is ahead of
+	// these drops on the server, which takes account statements in turn.
+	ledger, err := readUserLedger(loop)
+	if err != nil {
+		return err
+	}
+	for _, noted := range []string{ledger.creating, ledger.renaming} {
+		if noted == "" || (noted == username && recorded) {
+			continue
+		}
+		claimed, err := otherUserClaim(loop, noted)
+		if err != nil {
 			return err
 		}
-		r.Log.Info("Successfully, deleted user", "Host", loop.adminConnection.Spec.Host, "Name", username)
+		if !claimed {
+			if err := drop(noted); err != nil {
+				return err
+			}
+		}
 	}
 
-	return orm.DeleteUserRows(loop.db, append(notes, uid)...)
+	return orm.DeleteUserRows(loop.db, keys...)
 }
 
 // SetupWithManager sets up the controller with the Manager.
