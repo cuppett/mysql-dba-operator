@@ -820,12 +820,35 @@ func fakeConnection(name, adminName string) *mysqlv2alpha1.Connection {
 
 func fakeReadyDatabase(adminName string) *mysqlv2alpha1.Database {
 	return &mysqlv2alpha1.Database{
-		ObjectMeta: metav1.ObjectMeta{Namespace: fakeConnectionNamespace, Name: "orders"},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: fakeConnectionNamespace, Name: "orders", UID: types.UID("database-orders"),
+		},
 		Spec: mysqlv2alpha1.DatabaseSpec{
 			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: adminName},
 			Name:            "app_orders",
 		},
 		Status: mysqlv2alpha1.DatabaseStatus{Name: "app_orders"},
+	}
+}
+
+// fakeDatabaseConfigMap is the output ConfigMap the Database controller writes
+// once the server has the database; the Connection treats it as the readiness
+// proof.
+func fakeDatabaseConfigMap(database *mysqlv2alpha1.Database) *v1.ConfigMap {
+	controller := true
+	return &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: database.Namespace, Name: database.Name,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "Database",
+				Name: database.Name, UID: database.UID, Controller: &controller,
+			}},
+		},
+		Data: map[string]string{
+			"database": database.Status.Name,
+			"host":     "db.example.invalid",
+			"port":     "3306",
+		},
 	}
 }
 
@@ -873,7 +896,8 @@ var _ = Describe("Connection reconciler (fake client)", func() {
 				"uri":      []byte("mysql://app-user:old-password@db.example.invalid:3306/app_orders?parseTime=true"),
 			},
 		}
-		c, reconciler := fakeConnectionClient(connection, admin, database, user, source, output)
+		c, reconciler := fakeConnectionClient(connection, admin, database, fakeDatabaseConfigMap(database),
+			user, source, output)
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(user), user)).To(Succeed())
 		user.Status.AuthenticationResourceVersion = "stale-version"
@@ -927,7 +951,7 @@ var _ = Describe("Connection reconciler (fake client)", func() {
 				Authentication: &mysqlv2alpha1.DatabaseUserAuthentication{Plugin: "unix_socket"},
 			},
 		}
-		c, reconciler := fakeConnectionClient(connection, admin, database, user)
+		c, reconciler := fakeConnectionClient(connection, admin, database, fakeDatabaseConfigMap(database), user)
 		_, err := reconciler.Reconcile(ctx, requestFor(connection))
 		Expect(err).ToNot(HaveOccurred())
 		out := &v1.Secret{}
@@ -951,7 +975,7 @@ var _ = Describe("Connection reconciler (fake client)", func() {
 			user := fakePasswordUser("server", "app", "password-secret")
 			user.Spec.Authentication = auth
 			user.Status.Authentication = statusAuth
-			c, reconciler := fakeConnectionClient(connection, admin, database, user)
+			c, reconciler := fakeConnectionClient(connection, admin, database, fakeDatabaseConfigMap(database), user)
 			_, err := reconciler.Reconcile(ctx, requestFor(connection))
 			Expect(err).ToNot(HaveOccurred())
 			stored := &mysqlv2alpha1.Connection{}
@@ -1040,6 +1064,140 @@ var _ = Describe("Connection reconciler (fake client)", func() {
 				return []client.Object{database, user}
 			}, mysqlv2alpha1.ConnectionReasonNamespaceNotPermitted),
 	)
+
+	// Status.Name is set before databaseCreate runs, so it alone cannot prove
+	// the database exists on the server; the Database's owned output ConfigMap
+	// is written only after the server confirmed it.
+	DescribeTable("gates the output Secret on the Database's owned output ConfigMap",
+		func(uncontrolled bool) {
+			connection := fakeConnection("orders", "server")
+			admin := fakeAdminConnection("server")
+			database := fakeReadyDatabase("server")
+			user := fakePasswordUser("server", "app-user", "password-secret")
+			source := &v1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: fakeConnectionNamespace, Name: "password-secret"},
+				Data:       map[string][]byte{"password": []byte("app-password")},
+			}
+			objects := []client.Object{connection, admin, database, user, source}
+			if uncontrolled {
+				stray := fakeDatabaseConfigMap(database)
+				stray.OwnerReferences = nil
+				objects = append(objects, stray)
+			}
+			c, reconciler := fakeConnectionClient(objects...)
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(source), source)).To(Succeed())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(user), user)).To(Succeed())
+			user.Status.AuthenticationResourceVersion = source.ResourceVersion
+			Expect(c.Status().Update(ctx, user)).To(Succeed())
+
+			assertNotReady := func() {
+				GinkgoHelper()
+				stored := &mysqlv2alpha1.Connection{}
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(connection), stored)).To(Succeed())
+				for _, conditionType := range []string{mysqlv2alpha1.ConnectionReady, mysqlv2alpha1.ConnectionValid} {
+					condition := meta.FindStatusCondition(stored.Status.Conditions, conditionType)
+					Expect(condition).ToNot(BeNil(), conditionType)
+					Expect(condition.Status).To(Equal(metav1.ConditionFalse), conditionType)
+					Expect(condition.Reason).To(Equal(mysqlv2alpha1.ConnectionReasonDatabaseNotReady), conditionType)
+				}
+			}
+
+			// Status.Name is set and the password is applied, but without the
+			// owned output ConfigMap no Secret may be written.
+			_, err := reconciler.Reconcile(ctx, requestFor(connection))
+			Expect(err).ToNot(HaveOccurred())
+			assertNotReady()
+			err = c.Get(ctx, client.ObjectKey{Namespace: fakeConnectionNamespace, Name: "orders"}, &v1.Secret{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+			// The owned output ConfigMap appears; the next pass writes the Secret.
+			projection := fakeDatabaseConfigMap(database)
+			if uncontrolled {
+				stray := &v1.ConfigMap{}
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(projection), stray)).To(Succeed())
+				stray.OwnerReferences = projection.OwnerReferences
+				Expect(c.Update(ctx, stray)).To(Succeed())
+			} else {
+				Expect(c.Create(ctx, projection)).To(Succeed())
+			}
+			_, err = reconciler.Reconcile(ctx, requestFor(connection))
+			Expect(err).ToNot(HaveOccurred())
+			out := &v1.Secret{}
+			Expect(c.Get(ctx, client.ObjectKey{Namespace: fakeConnectionNamespace, Name: "orders"}, out)).To(Succeed())
+			Expect(string(out.Data["database"])).To(Equal("app_orders"))
+			Expect(string(out.Data["password"])).To(Equal("app-password"))
+			stored := &mysqlv2alpha1.Connection{}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(connection), stored)).To(Succeed())
+			Expect(meta.IsStatusConditionTrue(stored.Status.Conditions, mysqlv2alpha1.ConnectionReady)).To(BeTrue())
+
+			// Losing the ConfigMap goes back to DatabaseNotReady and leaves the
+			// last good Secret untouched.
+			published := out.DeepCopy()
+			Expect(c.Delete(ctx, &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Namespace: database.Namespace, Name: database.Name,
+			}})).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, requestFor(connection))
+			Expect(err).ToNot(HaveOccurred())
+			assertNotReady()
+			fresh := &v1.Secret{}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(published), fresh)).To(Succeed())
+			Expect(fresh.ResourceVersion).To(Equal(published.ResourceVersion))
+			Expect(fresh.Data).To(Equal(published.Data))
+		},
+		Entry("no output ConfigMap yet", false),
+		Entry("output ConfigMap not controlled by the Database", true),
+	)
+})
+
+var _ = Describe("Connection ConfigMap mapping (fake client)", func() {
+
+	// The ConfigMap watch is metadata only, so the mapper receives partial
+	// metadata rather than a whole ConfigMap.
+	configMapMetadata := func(namespace, name string) client.Object {
+		return &metav1.PartialObjectMetadata{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		}
+	}
+
+	It("enqueues the Connections whose Database bears the ConfigMap's name", func(ctx SpecContext) {
+		connection := fakeConnection("orders-connection", "server")
+		otherDatabase := fakeConnection("billing-connection", "server")
+		otherDatabase.Spec.Database = "billing"
+		elsewhere := fakeConnection("elsewhere-connection", "server")
+		elsewhere.Namespace = "other"
+		_, reconciler := fakeConnectionClient(connection, otherDatabase, elsewhere)
+		requests := reconciler.findConnectionsForConfigMap(ctx,
+			configMapMetadata(fakeConnectionNamespace, "orders"))
+		Expect(requests).To(ConsistOf(requestFor(connection)))
+	})
+
+	It("keeps mapping endpoint ConfigMaps to Connections in any namespace", func(ctx SpecContext) {
+		admin := fakeAdminConnection("server")
+		admin.Spec.EndpointConfigMap = mysqlv2alpha1.EndpointConfigMapRef{
+			Name: "endpoints", HostKey: "db-host", PortKey: "db-port",
+		}
+		local := fakeConnection("local-connection", "server")
+		remote := fakeConnection("remote-connection", "server")
+		remote.Namespace = "other"
+		remote.Spec.AdminConnection.Namespace = fakeConnectionNamespace
+		_, reconciler := fakeConnectionClient(admin, local, remote)
+		requests := reconciler.findConnectionsForConfigMap(ctx,
+			configMapMetadata(fakeConnectionNamespace, "endpoints"))
+		Expect(requests).To(ConsistOf(requestFor(local), requestFor(remote)))
+	})
+
+	It("enqueues a Connection once when both mappings match", func(ctx SpecContext) {
+		admin := fakeAdminConnection("server")
+		admin.Spec.EndpointConfigMap = mysqlv2alpha1.EndpointConfigMapRef{
+			Name: "orders", HostKey: "db-host", PortKey: "db-port",
+		}
+		connection := fakeConnection("orders-connection", "server")
+		_, reconciler := fakeConnectionClient(admin, connection)
+		requests := reconciler.findConnectionsForConfigMap(ctx,
+			configMapMetadata(fakeConnectionNamespace, "orders"))
+		Expect(requests).To(ConsistOf(requestFor(connection)))
+	})
 })
 
 var _ = Describe("Connection admission (CEL)", func() {
