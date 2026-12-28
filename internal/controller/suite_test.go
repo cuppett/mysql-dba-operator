@@ -152,7 +152,7 @@ var _ = BeforeSuite(func() {
 
 	image, ok := os.LookupEnv("MYSQL_IMAGE")
 	if !ok {
-		image = "ghcr.io/cuppett/mariadb:11.0"
+		image = "ghcr.io/cuppett/mariadb:11.4"
 	}
 
 	mysqlContainer, err = Run(ctx, image,
