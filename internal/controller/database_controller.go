@@ -19,12 +19,14 @@ package controller
 import (
 	"context"
 	goerrors "errors"
+	"strconv"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"github.com/go-logr/logr"
 	_ "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -87,7 +89,13 @@ func (r *DatabaseReconciler) saveStatus(ctx context.Context, loop *DatabaseLoopC
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databases,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databases/status,verbs=update
+// Where OwnerReferencesPermissionEnforcement is on, as in OpenShift, the owner
+// reference on the output ConfigMap needs this.
+// +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=databases/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// The output ConfigMap projecting the database name and endpoint is owned by
+// the Database and kept in sync.
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -193,6 +201,19 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		}
 		r.Log.Error(adminErr, "Failed to obtain AdminConnection or connection to database")
 		loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
+		// Report why nothing could be done, including a failed endpoint
+		// resolution. Any output ConfigMap already written is left as it is.
+		notReady := "The referenced AdminConnection is not available."
+		if adminErr != nil {
+			notReady = adminErr.Error()
+		}
+		meta.SetStatusCondition(&loop.instance.Status.Conditions, metav1.Condition{
+			Type:               mysqlv2alpha1.DatabaseValid,
+			Status:             metav1.ConditionFalse,
+			Reason:             mysqlv2alpha1.DatabaseReasonAdminConnectionNotReady,
+			Message:            notReady,
+			ObservedGeneration: loop.instance.Generation,
+		})
 		err = r.saveStatus(ctx, &loop)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -238,8 +259,10 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		loop.instance.Status.Name = loop.instance.Spec.Name
 
 		var serverErr error
+		created := false
 		if !exists {
-			created, createErr := r.databaseCreate(ctx, &loop)
+			var createErr error
+			created, createErr = r.databaseCreate(ctx, &loop)
 			if refusal := r.refusedName(&loop, createErr); refusal != "" {
 				loop.instance.Status.Message = refusal
 			} else if createErr != nil {
@@ -275,7 +298,15 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 				r.Log.Error(statusErr, "Failure recording status.")
 			}
 		}
-		return ctrl.Result{}, goerrors.Join(serverErr, statusErr)
+
+		// Project the database name and resolved endpoint into a ConfigMap the
+		// Database owns, once the database is created or verified. A failed
+		// endpoint resolution leaves any ConfigMap already written as it is.
+		var configMapErr error
+		if serverErr == nil && (created || (exists && mine)) {
+			configMapErr = r.syncEndpointConfigMap(ctx, &loop)
+		}
+		return ctrl.Result{}, goerrors.Join(serverErr, statusErr, configMapErr)
 	}
 
 	return ctrl.Result{}, err
@@ -343,6 +374,45 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 		return record(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCollationNotSupported,
 			"Charset and collation combination not valid for this server.")
 	}
+}
+
+// syncEndpointConfigMap creates or updates the ConfigMap that projects this
+// Database's server name and resolved endpoint for other workloads to consume.
+// It is named after the Database, owned by it, and only Data is touched, so an
+// unchanged reconcile writes nothing. A failure to resolve the endpoint leaves
+// any ConfigMap already written as it is and is reported as a condition.
+func (r *DatabaseReconciler) syncEndpointConfigMap(ctx context.Context, loop *DatabaseLoopContext) error {
+	host, port, err := loop.adminConnection.ResolveEndpoint(ctx, r.Client)
+	if err != nil {
+		meta.SetStatusCondition(&loop.instance.Status.Conditions, metav1.Condition{
+			Type:               mysqlv2alpha1.DatabaseValid,
+			Status:             metav1.ConditionFalse,
+			Reason:             mysqlv2alpha1.DatabaseReasonAdminConnectionNotReady,
+			Message:            err.Error(),
+			ObservedGeneration: loop.instance.Generation,
+		})
+		return goerrors.Join(err, r.saveStatus(ctx, loop))
+	}
+
+	name := loop.instance.Status.Name
+	if name == "" {
+		name = loop.instance.Spec.Name
+	}
+	configMap := &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: loop.instance.Namespace, Name: loop.instance.Name},
+	}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
+		if err := controllerutil.SetControllerReference(loop.instance, configMap, r.Scheme); err != nil {
+			return err
+		}
+		configMap.Data = map[string]string{
+			"database": name,
+			"host":     host,
+			"port":     strconv.Itoa(int(port)),
+		}
+		return nil
+	})
+	return err
 }
 
 func (r *DatabaseReconciler) databaseExists(loop *DatabaseLoopContext) (bool, error) {
