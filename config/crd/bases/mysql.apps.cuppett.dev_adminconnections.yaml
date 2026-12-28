@@ -38,6 +38,7 @@ spec:
             type: object
           spec:
             description: spec of the AdminConnection.
+            minProperties: 1
             properties:
               adminPassword:
                 description: |-
@@ -125,23 +126,64 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: atomic
+              endpointConfigMap:
+                description: |-
+                  endpointConfigMap reads host (and optionally port) from a ConfigMap in
+                  this AdminConnection's namespace, instead of spec.host/spec.port.
+                  Exactly one of endpointConfigMap and host must be set.
+                properties:
+                  hostKey:
+                    description: |-
+                      hostKey is the ConfigMap key holding the hostname or address of the
+                      database server. The key must exist and hold a non-empty value.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  name:
+                    description: name of the ConfigMap holding the endpoint.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                    x-kubernetes-validations:
+                    - message: name must be a valid DNS-1123 label
+                      rule: self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+                  portKey:
+                    description: |-
+                      portKey is the ConfigMap key holding the TCP port of the database server.
+                      When unset, or the key is absent from the ConfigMap, 3306 is used. A value
+                      that is present must be an integer between 1 and 65535.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - hostKey
+                - name
+                type: object
               host:
-                description: host is the hostname or address of the database server.
+                description: |-
+                  host is the hostname or address of the database server. It is used when
+                  endpointConfigMap is not set; exactly one of the two must be given.
                 format: hostname
                 maxLength: 253
                 minLength: 1
                 type: string
               port:
-                default: 3306
-                description: port is the TCP port of the database server. Defaults
-                  to 3306.
+                description: |-
+                  port is the TCP port of the database server. When unset, 3306 is used.
+                  It is only meaningful with host; with endpointConfigMap the port comes
+                  from the ConfigMap.
                 format: int32
                 maximum: 65535
                 minimum: 1
                 type: integer
-            required:
-            - host
             type: object
+            x-kubernetes-validations:
+            - message: exactly one of host or endpointConfigMap must be set
+              rule: (has(self.endpointConfigMap) && self.host == "") || (!has(self.endpointConfigMap)
+                && self.host != "")
+            - message: port must not be set when endpointConfigMap is used
+              rule: '!has(self.endpointConfigMap) || !has(self.port) || self.port
+                == 0'
           status:
             description: status of the AdminConnection.
             properties:
