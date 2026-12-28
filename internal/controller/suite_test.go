@@ -61,8 +61,15 @@ var cancel context.CancelFunc
 var ServerAdminConnection *mysqlv2alpha1.AdminConnection
 var mysqlContainer *MySQLContainer
 
+// operatorNamespace is where the suite runs the operator, matching the
+// NAMESPACE the default install sets through the Downward API.
+const operatorNamespace = "mysql-dba-operator-system"
+
 func TestAPIs(t *testing.T) {
 	RegisterFailHandler(Fail)
+	if err := os.Setenv("NAMESPACE", operatorNamespace); err != nil {
+		t.Fatalf("setting NAMESPACE: %v", err)
+	}
 
 	RunSpecs(t, "Controller Suite")
 }
@@ -92,6 +99,11 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
 
+	// The default install's namespaces: the operator's own and its admin
+	// namespace.
+	createNamespace(operatorNamespace)
+	createNamespace(adminNamespace)
+
 	metricsOptions := metricsServer.Options{
 		BindAddress:   "0",
 		SecureServing: false,
@@ -101,7 +113,7 @@ var _ = BeforeSuite(func() {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:         scheme.Scheme,
 		Client:         ClientOptions(),
-		Cache:          CacheOptions("default", nil),
+		Cache:          CacheOptions(adminNamespace, nil),
 		LeaderElection: false,
 		Metrics:        metricsOptions,
 	})
@@ -120,7 +132,7 @@ var _ = BeforeSuite(func() {
 		Client:         mgr.GetClient(),
 		Scheme:         mgr.GetScheme(),
 		Connections:    connectionCache,
-		AdminNamespace: "default",
+		AdminNamespace: adminNamespace,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -128,7 +140,7 @@ var _ = BeforeSuite(func() {
 		Client:         mgr.GetClient(),
 		Scheme:         mgr.GetScheme(),
 		Connections:    connectionCache,
-		AdminNamespace: "default",
+		AdminNamespace: adminNamespace,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -163,7 +175,7 @@ var _ = BeforeSuite(func() {
 	ServerAdminConnection = &mysqlv2alpha1.AdminConnection{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test",
-			Namespace: "default",
+			Namespace: adminNamespace,
 		},
 		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			Host: hostname,

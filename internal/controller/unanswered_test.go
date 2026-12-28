@@ -109,7 +109,7 @@ var _ = Describe("A server that does not answer", func() {
 		server := serverDB()
 		serverAdministrator(server, "changed-admin", testPassword)
 		secret := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "changed-admin"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: adminNamespace, Name: "changed-admin"},
 			Data:       map[string][]byte{"username": []byte("changed-admin"), "password": []byte("wrong")},
 		}
 		client := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(secret).Build()
@@ -124,7 +124,7 @@ var _ = Describe("A server that does not answer", func() {
 		adminConnection.Spec.AdminUser, adminConnection.Spec.AdminPassword = key("username"), key("password")
 		cache := map[types.UID]*orm.ConnectionDefinition{}
 		DeferCleanup(mysqlv2alpha1.DropDatabaseConnections, cache,
-			types.NamespacedName{Namespace: "default", Name: adminConnection.Name})
+			types.NamespacedName{Namespace: adminNamespace, Name: adminConnection.Name})
 		connect := func() error {
 			_, err := adminConnection.GetDatabaseConnection(ctx, client, cache)
 			return err
@@ -151,7 +151,7 @@ var _ = Describe("A server that does not answer", func() {
 		adminConnection := front.adminConnection("returning-server")
 		cache := map[types.UID]*orm.ConnectionDefinition{}
 		DeferCleanup(mysqlv2alpha1.DropDatabaseConnections, cache,
-			types.NamespacedName{Namespace: "default", Name: adminConnection.Name})
+			types.NamespacedName{Namespace: adminNamespace, Name: adminConnection.Name})
 		connect := func() error {
 			_, err := adminConnection.GetDatabaseConnectionWithin(ctx, k8sClient, cache,
 				orm.ConnectionLimits{FailureHold: hold})

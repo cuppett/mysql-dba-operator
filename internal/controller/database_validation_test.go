@@ -28,10 +28,10 @@ import (
 )
 
 // fetchDatabase fetches a fresh copy of the Database with the given name in
-// the default namespace.
+// the admin namespace.
 func fetchDatabase(name string) *mysqlv2alpha1.Database {
 	database := &mysqlv2alpha1.Database{}
-	Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: name}, database)).To(Succeed())
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: adminNamespace, Name: name}, database)).To(Succeed())
 	return database
 }
 
@@ -41,7 +41,7 @@ func fetchAdminConnection() *mysqlv2alpha1.AdminConnection {
 	var adminConnection *mysqlv2alpha1.AdminConnection
 	Eventually(func() bool {
 		adminConnection = &mysqlv2alpha1.AdminConnection{}
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "default", Name: ServerAdminConnection.Name}, adminConnection)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: adminNamespace, Name: ServerAdminConnection.Name}, adminConnection)).To(Succeed())
 		return adminConnection.Status.CharacterSet != "" && adminConnection.Status.Collation != ""
 	}, "60s", "1s").Should(BeTrue())
 	return adminConnection
@@ -54,7 +54,7 @@ var _ = Describe("Database validation", func() {
 			database := &mysqlv2alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "namerules",
-					Namespace: "default",
+					Namespace: adminNamespace,
 				},
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{
@@ -78,7 +78,7 @@ var _ = Describe("Database validation", func() {
 			database := &mysqlv2alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "immutable-name",
-					Namespace: "default",
+					Namespace: adminNamespace,
 				},
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{
@@ -105,7 +105,7 @@ var _ = Describe("Database validation", func() {
 			database := &mysqlv2alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "mutable-other",
-					Namespace: "default",
+					Namespace: adminNamespace,
 				},
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{
@@ -134,7 +134,7 @@ var _ = Describe("Database validation", func() {
 			database := &mysqlv2alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      name,
-					Namespace: "default",
+					Namespace: adminNamespace,
 				},
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					Name: name,
@@ -173,7 +173,7 @@ var _ = Describe("Database validation", func() {
 		database := &mysqlv2alpha1.Database{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "server-default-combo",
-				Namespace: "default",
+				Namespace: adminNamespace,
 			},
 			Spec: mysqlv2alpha1.DatabaseSpec{
 				AdminConnection: mysqlv2alpha1.AdminConnectionRef{
