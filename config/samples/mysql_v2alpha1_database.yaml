@@ -7,3 +7,4 @@ spec:
     name: admin-connection-sample
   name: sample
   characterSet: utf8mb4
+  reclaimPolicy: Retain

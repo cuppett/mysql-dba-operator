@@ -52,6 +52,17 @@ type DatabaseSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	Collate string `json:"collate,omitempty"`
+
+	// reclaimPolicy is what happens to the database on the server when this
+	// resource is deleted. `Delete` drops the database on the server when this
+	// resource is deleted; `Retain` leaves it in place. In both cases the name
+	// stays bound to this namespace in the ownership ledger until an
+	// administrator releases it. Defaults to the AdminConnection's
+	// `defaultReclaimPolicy`, else `Delete` (`Retain` for an adopted database).
+	// +optional
+	// +kubebuilder:validation:Enum=Retain;Delete
+	// +kubebuilder:validation:MaxLength=6
+	ReclaimPolicy string `json:"reclaimPolicy,omitempty"`
 }
 
 // DatabaseStatus defines the observed state of Database.
@@ -113,6 +124,13 @@ type DatabaseStatus struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	AppliedCollate string `json:"appliedCollate,omitempty"`
+
+	// adopted is true when this resource adopted an object that already
+	// existed on the server (a reservation or tombstone row matched while the
+	// schema/account was present). Adopted objects default to `Retain` when
+	// neither the resource nor the AdminConnection sets a policy.
+	// +optional
+	Adopted bool `json:"adopted,omitempty"`
 }
 
 // Condition types for Database.

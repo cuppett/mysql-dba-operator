@@ -120,6 +120,18 @@ type AdminConnectionSpec struct {
 	// +kubebuilder:validation:items:MaxLength=64
 	// +kubebuilder:validation:items:XValidation:rule="self.matches('^[a-z0-9](([-a-z0-9]*[a-z0-9])?|[-a-z0-9]*\\\\*)$')",message="must be a namespace name or a prefix pattern ending in *"
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
+
+	// defaultReclaimPolicy is the default reclaim policy for Databases and
+	// DatabaseUsers that reference this AdminConnection and do not set their
+	// own reclaimPolicy: `Delete` drops the database or account on the server
+	// when the resource is deleted; `Retain` leaves it in place. In both cases
+	// the name stays bound to the resource's namespace in the ownership ledger
+	// until an administrator releases it. Defaults to `Delete` (`Retain` for an
+	// adopted object).
+	// +optional
+	// +kubebuilder:validation:Enum=Retain;Delete
+	// +kubebuilder:validation:MaxLength=6
+	DefaultReclaimPolicy string `json:"defaultReclaimPolicy,omitempty"`
 }
 
 // Charset is a character set offered by the database server.

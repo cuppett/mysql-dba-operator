@@ -36,6 +36,15 @@ linters:
       - text: 'nobools: field ConnectionSpec[.]IncludeJdbcUri pointer should not use a bool'
         linters:
           - kubeapilinter
+      # status.adopted is a one-way observation ("this resource adopted an
+      # object that already existed") read as a plain bool where false is the
+      # zero value, not a meaningful choice distinct from unset (#226).
+      - text: 'nobools: field .*Status[.]Adopted should not use a bool'
+        linters:
+          - kubeapilinter
+      - text: 'optionalfields: field .*Status[.]Adopted has a valid zero value'
+        linters:
+          - kubeapilinter
   settings:
     custom:
       kubeapilinter:
