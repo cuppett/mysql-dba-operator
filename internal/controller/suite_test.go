@@ -113,7 +113,7 @@ var _ = BeforeSuite(func() {
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:         scheme.Scheme,
 		Client:         ClientOptions(),
-		Cache:          CacheOptions(adminNamespace, nil),
+		Cache:          CacheOptions(adminNamespace, operatorNamespace, nil),
 		LeaderElection: false,
 		Metrics:        metricsOptions,
 	})
@@ -122,32 +122,36 @@ var _ = BeforeSuite(func() {
 	var connectionCache = make(map[types.UID]*orm.ConnectionDefinition)
 
 	err = (&AdminConnectionReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		Connections: connectionCache,
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		Connections:       connectionCache,
+		OperatorNamespace: operatorNamespace,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 
 	err = (&DatabaseReconciler{
-		Client:         mgr.GetClient(),
-		Scheme:         mgr.GetScheme(),
-		Connections:    connectionCache,
-		AdminNamespace: adminNamespace,
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		Connections:       connectionCache,
+		AdminNamespace:    adminNamespace,
+		OperatorNamespace: operatorNamespace,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 
 	err = (&DatabaseUserReconciler{
-		Client:         mgr.GetClient(),
-		Scheme:         mgr.GetScheme(),
-		Connections:    connectionCache,
-		AdminNamespace: adminNamespace,
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		Connections:       connectionCache,
+		AdminNamespace:    adminNamespace,
+		OperatorNamespace: operatorNamespace,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 
 	err = (&ConnectionReconciler{
-		Client:         mgr.GetClient(),
-		Scheme:         mgr.GetScheme(),
-		AdminNamespace: adminNamespace,
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		AdminNamespace:    adminNamespace,
+		OperatorNamespace: operatorNamespace,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 

@@ -42,7 +42,7 @@ const (
 )
 
 // newManager is the operator's controllers, wired as cmd/main.go wires them.
-func newManager(t *testing.T, as *rest.Config, admin string, options ctrl.Options) ctrl.Manager {
+func newManager(t *testing.T, as *rest.Config, admin, operatorNamespace string, options ctrl.Options) ctrl.Manager {
 	t.Helper()
 	skip := true
 	options.Scheme = scheme
@@ -56,13 +56,13 @@ func newManager(t *testing.T, as *rest.Config, admin string, options ctrl.Option
 	connections := map[types.UID]*orm.ConnectionDefinition{}
 	for _, reconciler := range []interface{ SetupWithManager(ctrl.Manager) error }{
 		&controller.AdminConnectionReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
-			Connections: connections},
+			Connections: connections, OperatorNamespace: operatorNamespace},
 		&controller.DatabaseReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
-			Connections: connections, AdminNamespace: admin},
+			Connections: connections, AdminNamespace: admin, OperatorNamespace: operatorNamespace},
 		&controller.DatabaseUserReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
-			Connections: connections, AdminNamespace: admin},
+			Connections: connections, AdminNamespace: admin, OperatorNamespace: operatorNamespace},
 		&controller.ConnectionReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
-			AdminNamespace: admin},
+			AdminNamespace: admin, OperatorNamespace: operatorNamespace},
 	} {
 		if err := reconciler.SetupWithManager(mgr); err != nil {
 			t.Fatal(err)
@@ -132,7 +132,8 @@ func TestUnlistedNamespaceIsRefused(t *testing.T) {
 	}
 	namespaceExists(t, unlisted)
 
-	start(t, newManager(t, adminConfig, central, ctrl.Options{Cache: controller.CacheOptions(central, nil)}))
+	start(t, newManager(t, adminConfig, central, defaultManager.namespace,
+		ctrl.Options{Cache: controller.CacheOptions(central, defaultManager.namespace, nil)}))
 	refusedDatabase, refusedUser := copies(t, unlisted, "unlisted")
 	database, user := copies(t, tenant, "listed")
 
@@ -262,8 +263,8 @@ func TestNamespacedInstallRunsTheOperator(t *testing.T) {
 	}
 
 	asked := &responses{}
-	mgr := newManager(t, asked.record(installed.as), installed.admin, ctrl.Options{
-		Cache:          controller.CacheOptions(installed.admin, installed.watched),
+	mgr := newManager(t, asked.record(installed.as), installed.admin, installed.namespace, ctrl.Options{
+		Cache:          controller.CacheOptions(installed.admin, installed.namespace, installed.watched),
 		LeaderElection: installed.elect,
 		// In a pod it is the operator's own; here there is no namespace file
 		// to take it from.
@@ -334,8 +335,8 @@ func TestNamespacedInstallNeedsEveryBinding(t *testing.T) {
 	namespaceExists(t, unbound)
 
 	watched := append([]string{unbound}, installed.watched...)
-	mgr := newManager(t, installed.as, installed.admin, ctrl.Options{
-		Cache:      controller.CacheOptions(installed.admin, watched),
+	mgr := newManager(t, installed.as, installed.admin, installed.namespace, ctrl.Options{
+		Cache:      controller.CacheOptions(installed.admin, installed.namespace, watched),
 		Controller: config.Controller{CacheSyncTimeout: 5 * time.Second},
 	})
 	running, cancel := context.WithTimeout(ctx, waitFor)

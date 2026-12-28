@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -54,6 +55,8 @@ type ConnectionReconciler struct {
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
+	// OperatorNamespace is the operator's own namespace, never reconciled.
+	OperatorNamespace string
 	// RateLimiter spaces out retries; nil means no further apart than
 	// recheckInterval.
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
@@ -81,6 +84,12 @@ type ConnectionReconciler struct {
 // move the current state of the cluster closer to the desired state.
 func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result,
 	err error) {
+
+	// Never reconcile in the operator's own namespace, even if a mapper or a
+	// requeue hands one over.
+	if r.OperatorNamespace != "" && req.Namespace == r.OperatorNamespace {
+		return ctrl.Result{}, nil
+	}
 
 	instance := &mysqlv2alpha1.Connection{}
 	if err = r.Client.Get(ctx, req.NamespacedName, instance); err != nil {
@@ -338,6 +347,12 @@ func (r *ConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.AdminNamespace == "" {
 		return errNoAdminNamespace
 	}
+	if r.OperatorNamespace == "" {
+		return errNoOperatorNamespace
+	}
+	if r.AdminNamespace == r.OperatorNamespace {
+		return errAdminIsOperatorNamespace
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.Connection{}).
 		Watches(&mysqlv2alpha1.DatabaseUser{}, handler.EnqueueRequestsFromMapFunc(r.findConnectionsForDatabaseUser)).
@@ -351,6 +366,9 @@ func (r *ConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// is repaired. Owns() is avoided so whole Secrets are never cached.
 		Watches(&v1.Secret{}, handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(),
 			&mysqlv2alpha1.Connection{}, handler.OnlyControllerOwner()), builder.OnlyMetadata).
+		WithEventFilter(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			return r.OperatorNamespace == "" || obj.GetNamespace() != r.OperatorNamespace
+		})).
 		WithOptions(controllerOptions(r.RateLimiter)).
 		Complete(r)
 }

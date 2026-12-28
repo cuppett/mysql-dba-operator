@@ -48,9 +48,12 @@ spec:
             - ALL
           seccompProfile:
             type: RuntimeDefault
+        # Liveness must never point at aggregated /healthz: a namespace
+        # configuration error fails /healthz and /readyz (NotReady, no
+        # controllers), and must not make kubelet restart the pod.
         livenessProbe:
           httpGet:
-            path: /healthz
+            path: /healthz/live
             port: 8081
           initialDelaySeconds: 15
           periodSeconds: 20
