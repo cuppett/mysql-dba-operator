@@ -460,13 +460,14 @@ const ConnectionFailureHold = 30 * time.Second
 // caller is ready to talk to the server, under ctx. After a failed attempt, or
 // a statement the server did not answer in time, the same error is returned at
 // once for ConnectionFailureHold, unless the endpoint or the credentials have
-// changed.
-func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client client.Client, cache map[types.UID]*orm.ConnectionDefinition) (*gorm.DB, error) {
-	return in.GetDatabaseConnectionWithin(ctx, client, cache, orm.ConnectionLimits{})
+// changed. clusterID identifies the operator's cluster in the ownership ledger.
+func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client client.Client, clusterID string,
+	cache map[types.UID]*orm.ConnectionDefinition) (*gorm.DB, error) {
+	return in.GetDatabaseConnectionWithin(ctx, client, clusterID, cache, orm.ConnectionLimits{})
 }
 
 // GetDatabaseConnectionWithin is GetDatabaseConnection with other limits.
-func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, client client.Client,
+func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, client client.Client, clusterID string,
 	cache map[types.UID]*orm.ConnectionDefinition, limits orm.ConnectionLimits) (*gorm.DB, error) {
 
 	limits = withDefaults(limits)
@@ -538,7 +539,7 @@ func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, clie
 		replaced = append(replaced, dropLocked(cache, name)...)
 
 		statements := orm.NewLimits(limits.Statement, limits.LongStatement)
-		gormDB, err := in.createFreshConnection(ctx, dbConfig, statements, limits.Connect)
+		gormDB, err := in.createFreshConnection(ctx, dbConfig, statements, limits.Connect, clusterID)
 		if err != nil {
 			// A pass that was stopped says nothing about the server.
 			if ctx.Err() == nil {
@@ -592,7 +593,7 @@ func closeConnections(connections []*gorm.DB) {
 }
 
 func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig mysql.Config,
-	limits *orm.Limits, within time.Duration) (*gorm.DB, error) {
+	limits *orm.Limits, within time.Duration, clusterID string) (*gorm.DB, error) {
 
 	// Everything up to the return has one limit together.
 	limits.SettingUp(within)
@@ -628,7 +629,7 @@ func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig m
 
 	// Creating and switching to the control database.
 	in.switchDatabase(gormDB.WithContext(ctx))
-	err = gormDB.WithContext(ctx).AutoMigrate(&orm.ManagedDatabase{}, &orm.ManagedUser{})
+	err = orm.MigrateLedger(gormDB.WithContext(ctx), clusterID)
 	// Some of the statements' errors are not looked at.
 	if _, unanswered := limits.Unanswered(); unanswered != nil {
 		err = unanswered
@@ -691,40 +692,59 @@ func (in *AdminConnection) AllowedNamespace(adminNamespace, namespace string) bo
 // DatabaseMine reports whether the database referenced by the Database
 // resource is unowned or owned by this resource. An error means the answer is
 // unknown.
-func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, database *Database) (bool, error) {
+func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, database *Database) (bool, error) {
 
-	// If it doesn't exist, go ahead and take it!
+	// If it doesn't exist, go ahead and take it — unless a tombstone of another
+	// namespace keeps the name. nameFree is asked before every create and
+	// rename and carries that rule; this is belt and braces.
 	schema, err := orm.DatabaseExists(gormDB, database.Spec.Name)
 	if err != nil {
 		return false, err
 	}
 	if schema == nil {
+		naming, err := orm.ReadGrantNaming(gormDB)
+		if err != nil {
+			return false, err
+		}
+		records, err := orm.DatabaseRecords(gormDB, clusterID, database.Spec.Name)
+		if err != nil {
+			return false, err
+		}
+		for _, record := range records {
+			if orm.IsTombstoneKey(record.Uuid) && naming.SameName(record.DatabaseName, database.Spec.Name) &&
+				record.Namespace != database.Namespace {
+				return false, nil
+			}
+		}
 		return true, nil
 	}
 
 	// If it does exist, the ownership ledger has to agree.
-	return in.DatabaseRecorded(gormDB, database)
+	return in.DatabaseRecorded(gormDB, clusterID, database)
 }
 
 // DatabaseRecorded reports whether the ownership ledger positively matches
 // this Database resource, and no other resource claims the same database. It
-// does not consider whether the database exists.
-func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, database *Database) (bool, error) {
+// does not consider whether the database exists. A tombstone is not a record
+// of any resource: an existing database with only a tombstone is unowned, and
+// refused.
+func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, database *Database) (bool, error) {
 
 	naming, err := orm.ReadGrantNaming(gormDB)
 	if err != nil {
 		return false, err
 	}
-	records, err := orm.DatabaseRecords(gormDB, database.Spec.Name)
+	records, err := orm.DatabaseRecords(gormDB, clusterID, database.Spec.Name)
 	if err != nil {
 		return false, err
 	}
 
 	mine := false
 	for _, record := range records {
-		// The resource's own note of a step in hand is not yet a record.
+		// The resource's own note of a step in hand is not yet a record, and a
+		// tombstone is a record of no resource.
 		if !naming.SameName(record.DatabaseName, database.Spec.Name) ||
-			record.Uuid == orm.CreateKey(string(database.UID)) {
+			record.Uuid == orm.CreateKey(string(database.UID)) || orm.IsTombstoneKey(record.Uuid) {
 			continue
 		}
 		if record.Uuid != string(database.UID) {
@@ -739,7 +759,7 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, database *Database)
 
 // UserMine reports whether the user referenced by the DatabaseUser resource
 // is unowned or owned by this resource. An error means the answer is unknown.
-func (in *AdminConnection) UserMine(gormDB *gorm.DB, user *DatabaseUser) (bool, error) {
+func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *DatabaseUser) (bool, error) {
 
 	names := make([]string, 0, 2)
 	names = append(names, user.Spec.Username)
@@ -748,17 +768,28 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, user *DatabaseUser) (bool, 
 	}
 
 	for _, name := range names {
-		// If it doesn't exist, go ahead and take it!
+		// If it doesn't exist, go ahead and take it — unless a tombstone of
+		// another namespace keeps the name, as DatabaseMine.
 		existing, err := orm.UserExists(gormDB, name)
 		if err != nil {
 			return false, err
 		}
 		if existing == nil {
+			records, err := orm.UserRecords(gormDB, clusterID, name)
+			if err != nil {
+				return false, err
+			}
+			for _, record := range records {
+				if orm.IsTombstoneKey(record.Uuid) && record.Username == name &&
+					record.Namespace != user.Namespace {
+					return false, nil
+				}
+			}
 			continue
 		}
 
 		// If it does exist, the ownership ledger has to agree.
-		recorded, err := in.UserRecorded(gormDB, user, name)
+		recorded, err := in.UserRecorded(gormDB, clusterID, user, name)
 		if err != nil || !recorded {
 			return false, err
 		}
@@ -768,19 +799,21 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, user *DatabaseUser) (bool, 
 
 // UserRecorded reports whether the ownership ledger positively matches this
 // DatabaseUser resource for the given user name, and no other resource claims
-// that name. It does not consider whether the user exists.
-func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, user *DatabaseUser, name string) (bool, error) {
+// that name. It does not consider whether the user exists. A tombstone is not
+// a record of any resource, as DatabaseRecorded.
+func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, clusterID string, user *DatabaseUser, name string) (bool, error) {
 
-	records, err := orm.UserRecords(gormDB, name)
+	records, err := orm.UserRecords(gormDB, clusterID, name)
 	if err != nil {
 		return false, err
 	}
 
 	mine := false
 	for _, record := range records {
-		// The resource's own notes of steps in hand are not yet records.
+		// The resource's own notes of steps in hand are not yet records, and a
+		// tombstone is a record of no resource.
 		if record.Username != name || record.Uuid == orm.CreateKey(string(user.UID)) ||
-			record.Uuid == orm.RenameKey(string(user.UID)) {
+			record.Uuid == orm.RenameKey(string(user.UID)) || orm.IsTombstoneKey(record.Uuid) {
 			continue
 		}
 		if record.Uuid != string(user.UID) {

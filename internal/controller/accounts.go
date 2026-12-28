@@ -62,7 +62,7 @@ type userLedger struct {
 func readUserLedger(loop *UserLoopContext) (userLedger, error) {
 	var ledger userLedger
 	uid := string(loop.instance.UID)
-	rows, err := orm.UserRows(loop.db, uid, orm.CreateKey(uid), orm.RenameKey(uid))
+	rows, err := orm.UserRows(loop.db, loop.clusterID, uid, orm.CreateKey(uid), orm.RenameKey(uid))
 	if err != nil {
 		return ledger, err
 	}
@@ -93,18 +93,18 @@ func userRow(loop *UserLoopContext, key string, username string) orm.ManagedUser
 // is proven to be its own.
 func recordUser(loop *UserLoopContext, username string) error {
 	uid := string(loop.instance.UID)
-	return orm.RecordUser(loop.db, userRow(loop, uid, username), orm.CreateKey(uid), orm.RenameKey(uid))
+	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, uid, username), orm.CreateKey(uid), orm.RenameKey(uid))
 }
 
 // noteStep writes, under key, the name a step is about to give an account.
 // Call it only while no account has that name.
 func noteStep(loop *UserLoopContext, key string, username string) error {
-	return orm.RecordUser(loop.db, userRow(loop, key, username), string(loop.instance.UID))
+	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, key, username), string(loop.instance.UID))
 }
 
 // otherUserClaim reports whether another resource's row names the account.
 func otherUserClaim(loop *UserLoopContext, username string) (bool, error) {
-	records, err := orm.UserRecords(loop.db, username)
+	records, err := orm.UserRecords(loop.db, loop.clusterID, username)
 	if err != nil {
 		return false, err
 	}
@@ -250,7 +250,7 @@ func (r *DatabaseUserReconciler) settleRename(loop *UserLoopContext, ledger user
 			}
 		}
 	}
-	return from, orm.DeleteUserRows(loop.db, key)
+	return from, orm.DeleteUserRows(loop.db, loop.clusterID, key)
 }
 
 // settleCreate records an account whose creation was interrupted. It is taken
@@ -281,7 +281,7 @@ func (r *DatabaseUserReconciler) settleCreate(loop *UserLoopContext, ledger user
 			recorded = created
 		}
 	}
-	return recorded, orm.DeleteUserRows(loop.db, orm.CreateKey(string(loop.instance.UID)))
+	return recorded, orm.DeleteUserRows(loop.db, loop.clusterID, orm.CreateKey(string(loop.instance.UID)))
 }
 
 // checkRecorded covers a rename that no note was written for, as one begun by
@@ -329,13 +329,13 @@ func userUnprivileged(loop *UserLoopContext, name string) (bool, error) {
 // only while it is empty, as a new database is.
 func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error) {
 
-	recorded, err := loop.adminConnection.DatabaseRecorded(loop.db, loop.instance)
+	recorded, err := loop.adminConnection.DatabaseRecorded(loop.db, loop.clusterID, loop.instance)
 	if err != nil || recorded {
 		return recorded, err
 	}
 
 	uid := string(loop.instance.UID)
-	rows, err := orm.DatabaseRows(loop.db, orm.CreateKey(uid))
+	rows, err := orm.DatabaseRows(loop.db, loop.clusterID, orm.CreateKey(uid))
 	if err != nil {
 		return false, err
 	}
@@ -353,7 +353,7 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 	if err != nil {
 		return false, err
 	}
-	claims, err := orm.DatabaseRecords(loop.db, loop.instance.Spec.Name)
+	claims, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.instance.Spec.Name)
 	if err != nil {
 		return false, err
 	}
@@ -372,5 +372,5 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 			return false, err
 		}
 	}
-	return own, orm.DeleteDatabaseRows(loop.db, orm.CreateKey(uid))
+	return own, orm.DeleteDatabaseRows(loop.db, loop.clusterID, orm.CreateKey(uid))
 }

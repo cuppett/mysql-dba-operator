@@ -17,12 +17,14 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"os"
 
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"go.uber.org/zap/zapcore"
+	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -32,6 +34,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -58,6 +61,9 @@ func init() {
 // however the rest is bound, so it has a role of its own.
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create,roleName=metrics-auth-role
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create,roleName=metrics-auth-role
+// The cluster identity defaults to the UID of the kube-system namespace, read
+// once at startup straight from the API server.
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get,resourceNames=kube-system
 
 func main() {
 	var metricsAddr string
@@ -66,7 +72,7 @@ func main() {
 	var connectionCache = make(map[types.UID]*orm.ConnectionDefinition)
 	var enableHTTP2 bool
 	var secureMetrics = true
-	var adminNamespaceFlag, watchNamespacesFlag string
+	var adminNamespaceFlag, watchNamespacesFlag, clusterIDFlag string
 
 	flag.StringVar(&adminNamespaceFlag, "admin-namespace", "",
 		"The namespace whose AdminConnections may be used from other namespaces, as their allowedNamespaces says. "+
@@ -75,6 +81,10 @@ func main() {
 	flag.StringVar(&watchNamespacesFlag, "watch-namespaces", "",
 		"Comma separated namespaces to serve; empty means all. The admin namespace is always included. "+
 			"Must not name the operator's own namespace (NAMESPACE).")
+	flag.StringVar(&clusterIDFlag, "cluster-id", "",
+		"Identifies this cluster in the ownership ledger on the database server, so two operators on one "+
+			"server keep separate rows. At most 36 characters; a UUID is typical. When unset, the UID of the "+
+			"kube-system namespace is used. A rebuilt cluster needs this flag to reclaim its rows.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", secureMetrics, "If the metrics endpoint should be served securely.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -90,6 +100,12 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	clusterID, clusterErr := resolveClusterID(clusterIDFlag)
+	if clusterErr != nil {
+		setupLog.Error(clusterErr, "invalid --cluster-id")
+		os.Exit(1)
+	}
 
 	scope, configErr := resolveNamespaceScope(adminNamespaceFlag, watchNamespacesFlag, os.Getenv)
 	if configErr != nil {
@@ -135,7 +151,21 @@ func main() {
 	}
 
 	if configErr == nil {
-		if err = setupControllers(mgr, scope, connectionCache); err != nil {
+		// The cluster identity scopes every ownership row. With no flag it is
+		// the UID of kube-system, read straight from the API server (the cache
+		// has not started). A failure here is a setup failure, not the degraded
+		// namespace-config path: nothing can be reconciled without an identity.
+		if clusterID == "" {
+			kubeSystem := &v1.Namespace{}
+			if err := mgr.GetAPIReader().Get(context.Background(),
+				client.ObjectKey{Name: "kube-system"}, kubeSystem); err != nil {
+				setupLog.Error(err, "unable to read the kube-system namespace for the cluster identity")
+				os.Exit(1)
+			}
+			clusterID = string(kubeSystem.UID)
+		}
+		setupLog.Info("cluster identity", "clusterID", clusterID)
+		if err = setupControllers(mgr, scope, clusterID, connectionCache); err != nil {
 			setupLog.Error(err, "unable to create controllers")
 			os.Exit(1)
 		}
@@ -155,8 +185,9 @@ func main() {
 }
 
 // setupControllers registers every controller with the validated namespace
-// scope. It is called only when the namespace configuration is valid.
-func setupControllers(mgr ctrl.Manager, scope namespaceScope,
+// scope and cluster identity. It is called only when the namespace
+// configuration is valid.
+func setupControllers(mgr ctrl.Manager, scope namespaceScope, clusterID string,
 	connectionCache map[types.UID]*orm.ConnectionDefinition) error {
 	if err := (&controller.DatabaseReconciler{
 		Client:            mgr.GetClient(),
@@ -165,6 +196,7 @@ func setupControllers(mgr ctrl.Manager, scope namespaceScope,
 		Connections:       connectionCache,
 		AdminNamespace:    scope.AdminNamespace,
 		OperatorNamespace: scope.OperatorNamespace,
+		ClusterID:         clusterID,
 	}).SetupWithManager(mgr); err != nil {
 		return err
 	}
@@ -175,6 +207,7 @@ func setupControllers(mgr ctrl.Manager, scope namespaceScope,
 		Connections:       connectionCache,
 		AdminNamespace:    scope.AdminNamespace,
 		OperatorNamespace: scope.OperatorNamespace,
+		ClusterID:         clusterID,
 	}).SetupWithManager(mgr); err != nil {
 		return err
 	}
@@ -184,6 +217,7 @@ func setupControllers(mgr ctrl.Manager, scope namespaceScope,
 		Scheme:            mgr.GetScheme(),
 		Connections:       connectionCache,
 		OperatorNamespace: scope.OperatorNamespace,
+		ClusterID:         clusterID,
 	}).SetupWithManager(mgr); err != nil {
 		return err
 	}

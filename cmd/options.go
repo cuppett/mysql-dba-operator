@@ -142,3 +142,21 @@ func resolveNamespaceScope(adminFlag, watchFlag string, getenv func(string) stri
 func namespaceConfigChecker(configErr error) healthz.Checker {
 	return func(*http.Request) error { return configErr }
 }
+
+// resolveClusterID validates --cluster-id. An unset flag (empty) means the
+// identity is read from the kube-system namespace at startup instead. A value
+// that is set must be non-empty once trimmed and at most 36 characters — the
+// size of the ledger's cluster_id column; a UUID is typical.
+func resolveClusterID(flagValue string) (string, error) {
+	if flagValue == "" {
+		return "", nil
+	}
+	clusterID := strings.TrimSpace(flagValue)
+	if clusterID == "" {
+		return "", fmt.Errorf("--cluster-id is set but empty")
+	}
+	if len(clusterID) > 36 {
+		return "", fmt.Errorf("--cluster-id gives %q, which is longer than 36 characters", clusterID)
+	}
+	return clusterID, nil
+}

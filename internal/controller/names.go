@@ -91,29 +91,43 @@ func keptByAnother(ctx context.Context, reader client.Reader, rows []ledgerRow,
 
 // nameFree returns nil when the database name is this resource's to take,
 // errNameKept or errNameUnknown when it is not, and any other error when the
-// ledger could not be read.
+// ledger could not be read. A tombstone has no Kubernetes object, so it is
+// decided here, before keptByAnother: one of this namespace frees the name (the
+// same-namespace resume), one of any other namespace keeps it for good.
 func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopContext) error {
 
 	naming, err := orm.ReadGrantNaming(loop.db)
 	if err != nil {
 		return err
 	}
-	records, err := orm.DatabaseRecords(loop.db, loop.instance.Spec.Name)
+	records, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.instance.Spec.Name)
 	if err != nil {
 		return err
 	}
 
 	uid := string(loop.instance.UID)
+	own := false
 	var others []ledgerRow
 	for _, record := range records {
 		if !naming.SameName(record.DatabaseName, loop.instance.Spec.Name) || orm.IsCreateKey(record.Uuid) {
 			continue
 		}
+		if orm.IsTombstoneKey(record.Uuid) {
+			if record.Namespace != loop.instance.Namespace {
+				return fmt.Errorf("%w: %q", errNameKept, record.Namespace)
+			}
+			// This namespace's tombstone: the name is this resource's to take.
+			continue
+		}
 		// The recorded owner makes its own database again.
 		if record.Uuid == uid {
-			return nil
+			own = true
+			continue
 		}
 		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name})
+	}
+	if own {
+		return nil
 	}
 	return keptByAnother(ctx, r.Client, others, func() client.Object { return &mysqlv2alpha1.Database{} },
 		func(row ledgerRow, uid string) (bool, error) { return row.key == uid, nil })
@@ -122,22 +136,34 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 // nameFree is, for the user name, as DatabaseReconciler.nameFree.
 func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopContext, username string) error {
 
-	records, err := orm.UserRecords(loop.db, username)
+	records, err := orm.UserRecords(loop.db, loop.clusterID, username)
 	if err != nil {
 		return err
 	}
 
 	uid := string(loop.instance.UID)
+	own := false
 	var others []ledgerRow
 	for _, record := range records {
 		if record.Username != username || orm.IsCreateKey(record.Uuid) || record.Uuid == orm.RenameKey(uid) {
 			continue
 		}
+		if orm.IsTombstoneKey(record.Uuid) {
+			if record.Namespace != loop.instance.Namespace {
+				return fmt.Errorf("%w: %q", errNameKept, record.Namespace)
+			}
+			// This namespace's tombstone: the name is this resource's to take.
+			continue
+		}
 		// The recorded owner makes its own account again.
 		if record.Uuid == uid {
-			return nil
+			own = true
+			continue
 		}
 		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name})
+	}
+	if own {
+		return nil
 	}
 	return keptByAnother(ctx, r.Client, others, func() client.Object { return &mysqlv2alpha1.DatabaseUser{} },
 		func(row ledgerRow, uid string) (bool, error) { return accountMayBe(loop, row, uid, username) })
@@ -148,7 +174,7 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 // is kept unless the server shows the account to be under the other.
 func accountMayBe(loop *UserLoopContext, row ledgerRow, uid string, username string) (bool, error) {
 
-	rows, err := orm.UserRows(loop.db, uid, orm.RenameKey(uid))
+	rows, err := orm.UserRows(loop.db, loop.clusterID, uid, orm.RenameKey(uid))
 	if err != nil {
 		return false, err
 	}

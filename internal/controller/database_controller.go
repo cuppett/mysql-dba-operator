@@ -58,6 +58,9 @@ type DatabaseReconciler struct {
 	AdminNamespace string
 	// OperatorNamespace is the operator's own namespace, never reconciled.
 	OperatorNamespace string
+	// ClusterID identifies this cluster in the ownership ledger. Every ledger
+	// read and write is scoped by it.
+	ClusterID string
 	// RateLimiter spaces out retries; nil means no further apart than
 	// recheckInterval.
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
@@ -74,6 +77,8 @@ type DatabaseLoopContext struct {
 	instance        *mysqlv2alpha1.Database
 	adminConnection *mysqlv2alpha1.AdminConnection
 	db              *gorm.DB
+	// clusterID scopes every ledger read and write to this cluster.
+	clusterID string
 	// stored is the status as the API server has it.
 	stored *mysqlv2alpha1.DatabaseStatus
 }
@@ -114,7 +119,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 
 	_ = r.Log.WithValues("Database", req.NamespacedName)
 
-	loop := DatabaseLoopContext{}
+	loop := DatabaseLoopContext{clusterID: r.ClusterID}
 
 	// Fetch the Database instance
 	loop.instance = &mysqlv2alpha1.Database{}
@@ -164,8 +169,8 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	abandon := abandonable(loop.adminConnection, adminErr) || endpointErr != nil
 	if adminErr == nil && loop.adminConnection != nil {
 		// Grabbing actual database connection here.
-		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionWithin(ctx, r.Client, r.Connections,
-			r.Limits)
+		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionWithin(ctx, r.Client, r.ClusterID,
+			r.Connections, r.Limits)
 		if adminErr != nil {
 			// This could be temporary, we have no way to really know.
 			loop.adminConnection = nil
@@ -526,7 +531,7 @@ func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseL
 	// A first creation is noted beforehand. When the database is made again
 	// after being dropped outside the operator, its record is already there.
 	note := orm.CreateKey(string(loop.instance.UID))
-	recorded, err := loop.adminConnection.DatabaseRecorded(loop.db, loop.instance)
+	recorded, err := loop.adminConnection.DatabaseRecorded(loop.db, loop.clusterID, loop.instance)
 	if err != nil {
 		return false, err
 	}
@@ -553,7 +558,7 @@ func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseL
 					return false, goerrors.Join(tx.Error, err)
 				}
 			}
-			return false, goerrors.Join(tx.Error, orm.DeleteDatabaseRows(loop.db, note))
+			return false, goerrors.Join(tx.Error, orm.DeleteDatabaseRows(loop.db, loop.clusterID, note))
 		}
 		return false, tx.Error
 	}
@@ -565,12 +570,12 @@ func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseL
 		// just now, so drop it and start over.
 		dropErr := loop.db.Exec("DROP DATABASE " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error
 		if dropErr == nil {
-			dropErr = orm.DeleteDatabaseRows(loop.db, note)
+			dropErr = orm.DeleteDatabaseRows(loop.db, loop.clusterID, note)
 		}
 		return false, goerrors.Join(err, dropErr)
 	}
 	recordApplied(loop.instance)
-	if err := orm.DeleteDatabaseRows(loop.db, note); err != nil {
+	if err := orm.DeleteDatabaseRows(loop.db, loop.clusterID, note); err != nil {
 		return false, err
 	}
 
@@ -589,7 +594,7 @@ func recordApplied(database *mysqlv2alpha1.Database) {
 // noted in the ledger.
 func creationNoted(loop *DatabaseLoopContext) (bool, error) {
 	key := orm.CreateKey(string(loop.instance.UID))
-	rows, err := orm.DatabaseRows(loop.db, key)
+	rows, err := orm.DatabaseRows(loop.db, loop.clusterID, key)
 	if err != nil {
 		return false, err
 	}
@@ -614,7 +619,7 @@ func (r *DatabaseReconciler) dropPending(loop *DatabaseLoopContext) error {
 	if err != nil {
 		return err
 	}
-	claims, err := orm.DatabaseRecords(loop.db, loop.instance.Spec.Name)
+	claims, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.instance.Spec.Name)
 	if err != nil {
 		return err
 	}
@@ -646,7 +651,7 @@ func (r *DatabaseReconciler) writeDatabaseRow(loop *DatabaseLoopContext, key str
 	if err != nil {
 		return err
 	}
-	return orm.RecordDatabase(loop.db, orm.ManagedDatabase{
+	return orm.RecordDatabase(loop.db, loop.clusterID, orm.ManagedDatabase{
 		Uuid:         key,
 		Namespace:    loop.instance.Namespace,
 		Name:         loop.instance.Name,
@@ -657,11 +662,14 @@ func (r *DatabaseReconciler) writeDatabaseRow(loop *DatabaseLoopContext, key str
 }
 
 // This is the finalizer which will DROP the database from the server losing all data.
-// Only a database recorded as this resource's own is dropped. It returns nil
-// once the finalizer may be removed, and every step can be repeated.
+// Only a database recorded as this resource's own is dropped. Once it is, a
+// tombstone keeps the name for this namespace: only a resource here may take it
+// again. It returns nil once the finalizer may be removed, and every step can
+// be repeated.
 func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 
-	note := orm.CreateKey(string(loop.instance.UID))
+	uid := string(loop.instance.UID)
+	note := orm.CreateKey(uid)
 	recorded, err := r.ownDatabase(loop)
 	if err != nil {
 		return err
@@ -672,7 +680,7 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 		}
 		r.Log.Info("Database does not belong to this resource, finalizing without dropping",
 			"Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
-		return orm.DeleteDatabaseRows(loop.db, note)
+		return orm.DeleteDatabaseRows(loop.db, loop.clusterID, note)
 	}
 
 	// Grants go first, so a failure leaves nothing for a later database of the
@@ -690,7 +698,22 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 		return err
 	}
 
-	return orm.DeleteDatabaseRows(loop.db, string(loop.instance.UID), note)
+	// The tombstone keeps the name for this namespace. The owner row's
+	// created_at carries to it, so a later resource here resumes the name's
+	// history.
+	rows, err := orm.DatabaseRows(loop.db, loop.clusterID, uid)
+	if err != nil {
+		return err
+	}
+	owner := rows[uid]
+	owner.Uuid = uid
+	owner.Namespace = loop.instance.Namespace
+	owner.Name = loop.instance.Name
+	owner.DatabaseName = loop.instance.Spec.Name
+	if err := orm.TombstoneDatabase(loop.db, loop.clusterID, owner); err != nil {
+		return err
+	}
+	return orm.DeleteDatabaseRows(loop.db, loop.clusterID, uid, note)
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -703,6 +726,9 @@ func (r *DatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.AdminNamespace == r.OperatorNamespace {
 		return errAdminIsOperatorNamespace
+	}
+	if r.ClusterID == "" {
+		return errNoClusterID
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.Database{}).

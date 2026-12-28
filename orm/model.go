@@ -17,6 +17,8 @@ limitations under the License.
 package orm
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"gorm.io/gorm"
 	"slices"
@@ -27,10 +29,15 @@ import (
 const DatabaseName = "zz_dba_operator"
 
 type ManagedDatabase struct {
-	Uuid         string `gorm:"primaryKey;size:36"`
+	Uuid string `gorm:"primaryKey;size:36"`
+	// ClusterId is the cluster whose operator wrote the row. Rows of another
+	// cluster are invisible: never matched, never blocking a name, never
+	// removed. The index is for lookup speed only; the column's collation may
+	// ignore case, so case-insensitive name comparison stays in Go.
+	ClusterId    string `gorm:"size:36;not null;default:'';index:idx_cluster_database,priority:1"`
 	Namespace    string `gorm:"size:64"`
 	Name         string `gorm:"size:64"`
-	DatabaseName string `gorm:"size:64"`
+	DatabaseName string `gorm:"size:64;index:idx_cluster_database,priority:2"`
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
 }
@@ -40,10 +47,12 @@ func (ManagedDatabase) TableName() string {
 }
 
 type ManagedUser struct {
-	Uuid      string `gorm:"primaryKey;size:36"`
+	Uuid string `gorm:"primaryKey;size:36"`
+	// ClusterId is as ManagedDatabase.ClusterId.
+	ClusterId string `gorm:"size:36;not null;default:'';index:idx_cluster_user,priority:1"`
 	Namespace string `gorm:"size:64"`
 	Name      string `gorm:"size:64"`
-	Username  string `gorm:"size:32"`
+	Username  string `gorm:"size:32;index:idx_cluster_user,priority:2"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -191,21 +200,22 @@ func ReadGrantNaming(gormDB *gorm.DB) (GrantNaming, error) {
 	return naming, nil
 }
 
-// DatabaseRecords returns the ledger rows for a database name. The column's
-// collation may ignore case, so compare DatabaseName before relying on a row.
-func DatabaseRecords(gormDB *gorm.DB, name string) ([]ManagedDatabase, error) {
+// DatabaseRecords returns this cluster's ledger rows for a database name. The
+// column's collation may ignore case, so compare DatabaseName before relying on
+// a row.
+func DatabaseRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedDatabase, error) {
 	var records []ManagedDatabase
-	if err := gormDB.Find(&records, "database_name = ?", name).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = ? AND database_name = ?", clusterID, name).Error; err != nil {
 		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
 	}
 	return records, nil
 }
 
-// UserRecords returns the ledger rows for a user name. The column's collation
-// may ignore case, so compare Username before relying on a row.
-func UserRecords(gormDB *gorm.DB, name string) ([]ManagedUser, error) {
+// UserRecords returns this cluster's ledger rows for a user name. The column's
+// collation may ignore case, so compare Username before relying on a row.
+func UserRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedUser, error) {
 	var records []ManagedUser
-	if err := gormDB.Find(&records, "username = ?", name).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = ? AND username = ?", clusterID, name).Error; err != nil {
 		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
 	}
 	return records, nil
@@ -227,6 +237,19 @@ func IsCreateKey(key string) bool { return strings.HasPrefix(key, "cr:") }
 // account to the one it names.
 func RenameKey(uid string) string { return intentKey("rn:", uid) }
 
+// TombstoneKey is the key of the row that keeps a name for the namespace whose
+// resource owned it, after that resource was deleted. It is deterministic per
+// (cluster, name), so the primary key itself guarantees at most one tombstone
+// per name. No UID has this form.
+func TombstoneKey(clusterID, name string) string {
+	sum := sha256.Sum256([]byte(clusterID + "/" + name))
+	// The size of the uuid column: "ts:" and 33 hex characters.
+	return "ts:" + hex.EncodeToString(sum[:])[:33]
+}
+
+// IsTombstoneKey reports whether the key is one TombstoneKey gives.
+func IsTombstoneKey(key string) bool { return strings.HasPrefix(key, "ts:") }
+
 func intentKey(prefix string, uid string) string {
 	key := prefix + strings.ReplaceAll(uid, "-", "")
 	// The size of the uuid column.
@@ -236,10 +259,10 @@ func intentKey(prefix string, uid string) string {
 	return key
 }
 
-// DatabaseRows returns the ledger rows with any of the keys, by key.
-func DatabaseRows(gormDB *gorm.DB, keys ...string) (map[string]ManagedDatabase, error) {
+// DatabaseRows returns this cluster's ledger rows with any of the keys, by key.
+func DatabaseRows(gormDB *gorm.DB, clusterID string, keys ...string) (map[string]ManagedDatabase, error) {
 	var records []ManagedDatabase
-	if err := gormDB.Find(&records, "uuid IN ?", keys).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = ? AND uuid IN ?", clusterID, keys).Error; err != nil {
 		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
 	}
 	rows := map[string]ManagedDatabase{}
@@ -249,10 +272,10 @@ func DatabaseRows(gormDB *gorm.DB, keys ...string) (map[string]ManagedDatabase, 
 	return rows, nil
 }
 
-// UserRows returns the ledger rows with any of the keys, by key.
-func UserRows(gormDB *gorm.DB, keys ...string) (map[string]ManagedUser, error) {
+// UserRows returns this cluster's ledger rows with any of the keys, by key.
+func UserRows(gormDB *gorm.DB, clusterID string, keys ...string) (map[string]ManagedUser, error) {
 	var records []ManagedUser
-	if err := gormDB.Find(&records, "uuid IN ?", keys).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = ? AND uuid IN ?", clusterID, keys).Error; err != nil {
 		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
 	}
 	rows := map[string]ManagedUser{}
@@ -262,70 +285,218 @@ func UserRows(gormDB *gorm.DB, keys ...string) (map[string]ManagedUser, error) {
 	return rows, nil
 }
 
-// DeleteDatabaseRows removes the ledger rows with any of the keys.
-func DeleteDatabaseRows(gormDB *gorm.DB, keys ...string) error {
-	if err := gormDB.Delete(&ManagedDatabase{}, "uuid IN ?", keys).Error; err != nil {
+// DeleteDatabaseRows removes this cluster's ledger rows with any of the keys.
+func DeleteDatabaseRows(gormDB *gorm.DB, clusterID string, keys ...string) error {
+	if err := gormDB.Delete(&ManagedDatabase{}, "cluster_id = ? AND uuid IN ?", clusterID, keys).Error; err != nil {
 		return fmt.Errorf("removing database ownership records: %w", err)
 	}
 	return nil
 }
 
-// DeleteUserRows removes the ledger rows with any of the keys.
-func DeleteUserRows(gormDB *gorm.DB, keys ...string) error {
-	if err := gormDB.Delete(&ManagedUser{}, "uuid IN ?", keys).Error; err != nil {
+// DeleteUserRows removes this cluster's ledger rows with any of the keys.
+func DeleteUserRows(gormDB *gorm.DB, clusterID string, keys ...string) error {
+	if err := gormDB.Delete(&ManagedUser{}, "cluster_id = ? AND uuid IN ?", clusterID, keys).Error; err != nil {
 		return fmt.Errorf("removing user ownership records: %w", err)
 	}
 	return nil
 }
 
 // RecordDatabase writes record and removes every other claim on its database
-// name. Call it only when that is proven: just after creating the database, or
-// while it does not exist. sameName reports whether a recorded name is this
-// database. own lists further keys of the same resource, whose rows are kept.
-func RecordDatabase(gormDB *gorm.DB, record ManagedDatabase, sameName func(string) bool, own ...string) error {
-	others, err := DatabaseRecords(gormDB, record.DatabaseName)
+// name that nameFree has let go: a stale row of a resource since gone, and the
+// tombstone of this resource's own namespace (the claim). A tombstone of another
+// namespace is never removed — it keeps the name against this resource. Call it
+// only when the name is proven free: just after creating the database, or while
+// it does not exist. sameName reports whether a recorded name is this database.
+// own lists further keys of the same resource, whose rows are kept.
+func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, sameName func(string) bool, own ...string) error {
+	others, err := DatabaseRecords(gormDB, clusterID, record.DatabaseName)
 	if err != nil {
 		return err
 	}
-	for _, other := range others {
-		if other.Uuid != record.Uuid && !slices.Contains(own, other.Uuid) && sameName(other.DatabaseName) {
-			if err := gormDB.Delete(&ManagedDatabase{}, "uuid = ?", other.Uuid).Error; err != nil {
-				return fmt.Errorf("removing a stale database ownership record: %w", err)
-			}
+	record.ClusterId = clusterID
+
+	// The claim: a tombstone of this namespace is taken over. Its created_at
+	// carries to the row written now; when that row is an intent note, the
+	// owner row written after it inherits the note's in turn.
+	var claimed, stale []string
+	createdAt := time.Time{}
+	inherit := func(row ManagedDatabase) {
+		if !row.CreatedAt.IsZero() && (createdAt.IsZero() || row.CreatedAt.Before(createdAt)) {
+			createdAt = row.CreatedAt
 		}
+	}
+	for _, other := range others {
+		if other.Uuid == record.Uuid || !sameName(other.DatabaseName) {
+			continue
+		}
+		if IsTombstoneKey(other.Uuid) {
+			if other.Namespace == record.Namespace {
+				claimed = append(claimed, other.Uuid)
+				inherit(other)
+			}
+			continue
+		}
+		if slices.Contains(own, other.Uuid) {
+			if other.Namespace == record.Namespace {
+				inherit(other)
+			}
+			continue
+		}
+		stale = append(stale, other.Uuid)
 	}
 
 	// Real timestamps: Save() updates first, and MySQL 9.x strict mode rejects
 	// a zero date, which also prevents the insert that would follow.
-	record.CreatedAt, record.UpdatedAt = time.Now(), time.Now()
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+	record.CreatedAt, record.UpdatedAt = createdAt, time.Now()
 	// Save, not Create: the record is still there when an object dropped
 	// outside the operator is created again.
 	if err := gormDB.Save(&record).Error; err != nil {
 		return fmt.Errorf("recording database ownership: %w", err)
 	}
+	// Only once the new row is in: a failed write must not release the name.
+	for _, key := range append(stale, claimed...) {
+		if err := gormDB.Delete(&ManagedDatabase{}, "cluster_id = ? AND uuid = ?", clusterID, key).Error; err != nil {
+			return fmt.Errorf("removing a stale database ownership record: %w", err)
+		}
+	}
 	return nil
 }
 
-// RecordUser writes record and removes every other claim on its user name. Call
-// it only when that is proven: just after creating or renaming the user, or
-// while it does not exist. own lists further keys of the same resource, whose
-// rows are kept.
-func RecordUser(gormDB *gorm.DB, record ManagedUser, own ...string) error {
-	others, err := UserRecords(gormDB, record.Username)
+// RecordUser writes record and removes every other claim on its user name that
+// nameFree has let go, as RecordDatabase. Call it only when the name is proven
+// free: just after creating or renaming the user, or while it does not exist.
+// own lists further keys of the same resource, whose rows are kept.
+func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...string) error {
+	others, err := UserRecords(gormDB, clusterID, record.Username)
 	if err != nil {
 		return err
 	}
-	for _, other := range others {
-		if other.Uuid != record.Uuid && !slices.Contains(own, other.Uuid) && other.Username == record.Username {
-			if err := gormDB.Delete(&ManagedUser{}, "uuid = ?", other.Uuid).Error; err != nil {
-				return fmt.Errorf("removing a stale user ownership record: %w", err)
-			}
+	record.ClusterId = clusterID
+
+	var claimed, stale []string
+	createdAt := time.Time{}
+	inherit := func(row ManagedUser) {
+		if !row.CreatedAt.IsZero() && (createdAt.IsZero() || row.CreatedAt.Before(createdAt)) {
+			createdAt = row.CreatedAt
 		}
 	}
+	for _, other := range others {
+		if other.Uuid == record.Uuid || other.Username != record.Username {
+			continue
+		}
+		if IsTombstoneKey(other.Uuid) {
+			if other.Namespace == record.Namespace {
+				claimed = append(claimed, other.Uuid)
+				inherit(other)
+			}
+			continue
+		}
+		if slices.Contains(own, other.Uuid) {
+			if other.Namespace == record.Namespace {
+				inherit(other)
+			}
+			continue
+		}
+		stale = append(stale, other.Uuid)
+	}
 
-	record.CreatedAt, record.UpdatedAt = time.Now(), time.Now()
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+	record.CreatedAt, record.UpdatedAt = createdAt, time.Now()
 	if err := gormDB.Save(&record).Error; err != nil {
 		return fmt.Errorf("recording user ownership: %w", err)
+	}
+	for _, key := range append(stale, claimed...) {
+		if err := gormDB.Delete(&ManagedUser{}, "cluster_id = ? AND uuid = ?", clusterID, key).Error; err != nil {
+			return fmt.Errorf("removing a stale user ownership record: %w", err)
+		}
+	}
+	return nil
+}
+
+// TombstoneDatabase writes the tombstone that keeps record's database name for
+// its namespace, then removes the owner row. The owner row's CreatedAt is kept
+// (now when zero, unless a tombstone already holds one). It is idempotent: a
+// repeated call writes the same tombstone again.
+func TombstoneDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase) error {
+	key := TombstoneKey(clusterID, record.DatabaseName)
+	createdAt := record.CreatedAt
+	if createdAt.IsZero() {
+		rows, err := DatabaseRows(gormDB, clusterID, key)
+		if err != nil {
+			return err
+		}
+		if existing, ok := rows[key]; ok {
+			createdAt = existing.CreatedAt
+		}
+	}
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+	tombstone := ManagedDatabase{
+		Uuid:         key,
+		ClusterId:    clusterID,
+		Namespace:    record.Namespace,
+		Name:         record.Name,
+		DatabaseName: record.DatabaseName,
+		CreatedAt:    createdAt,
+		UpdatedAt:    time.Now(),
+	}
+	if err := gormDB.Save(&tombstone).Error; err != nil {
+		return fmt.Errorf("writing the database tombstone: %w", err)
+	}
+	return DeleteDatabaseRows(gormDB, clusterID, record.Uuid)
+}
+
+// TombstoneUser is TombstoneDatabase for an account name.
+func TombstoneUser(gormDB *gorm.DB, clusterID string, record ManagedUser) error {
+	key := TombstoneKey(clusterID, record.Username)
+	createdAt := record.CreatedAt
+	if createdAt.IsZero() {
+		rows, err := UserRows(gormDB, clusterID, key)
+		if err != nil {
+			return err
+		}
+		if existing, ok := rows[key]; ok {
+			createdAt = existing.CreatedAt
+		}
+	}
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+	tombstone := ManagedUser{
+		Uuid:      key,
+		ClusterId: clusterID,
+		Namespace: record.Namespace,
+		Name:      record.Name,
+		Username:  record.Username,
+		CreatedAt: createdAt,
+		UpdatedAt: time.Now(),
+	}
+	if err := gormDB.Save(&tombstone).Error; err != nil {
+		return fmt.Errorf("writing the user tombstone: %w", err)
+	}
+	return DeleteUserRows(gormDB, clusterID, record.Uuid)
+}
+
+// MigrateLedger brings the ownership ledger up to date and stamps the local
+// cluster id on every row that has none. Legacy rows carry no cluster
+// information, so they all become this cluster's; on a server shared by several
+// operators, the others' rows must be reassigned before those upgrade (see the
+// README). It is idempotent, and only adds columns: the primary key is unchanged.
+func MigrateLedger(gormDB *gorm.DB, clusterID string) error {
+	if err := gormDB.AutoMigrate(&ManagedDatabase{}, &ManagedUser{}); err != nil {
+		return fmt.Errorf("migrating the ownership ledger: %w", err)
+	}
+	for _, table := range []string{"managed_databases", "managed_users"} {
+		query := "UPDATE " + DatabaseName + "." + table + " SET cluster_id = ? WHERE cluster_id = ''"
+		if err := gormDB.Exec(query, clusterID).Error; err != nil {
+			return fmt.Errorf("stamping the cluster id on %s: %w", table, err)
+		}
 	}
 	return nil
 }
