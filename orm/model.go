@@ -211,21 +211,25 @@ type DatabaseRowGone func(ManagedDatabase) (bool, error)
 type UserRowGone func(ManagedUser) (bool, error)
 
 // DatabaseRecords returns this cluster's ledger rows for a database name. The
-// column's collation may ignore case, so compare DatabaseName before relying on
-// a row.
+// SQL prefilter is LOWER(database_name) = LOWER(?), at least as broad as
+// GrantNaming.SameName whatever the column's collation is (a binary collation
+// would otherwise miss the row a case-insensitive server folds onto); SameName
+// remains the exact post-filter in Go. The tables are tiny, so losing the index
+// on this predicate is acceptable.
 func DatabaseRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedDatabase, error) {
 	var records []ManagedDatabase
-	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND database_name = ?", clusterID, name).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND LOWER(database_name) = LOWER(?)", clusterID, name).Error; err != nil {
 		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
 	}
 	return records, nil
 }
 
-// UserRecords returns this cluster's ledger rows for a user name. The column's
-// collation may ignore case, so compare Username before relying on a row.
+// UserRecords returns this cluster's ledger rows for a user name. As
+// DatabaseRecords: the LOWER prefilter is broad whatever the column collation,
+// and the exact Username comparison stays in Go.
 func UserRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedUser, error) {
 	var records []ManagedUser
-	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND username = ?", clusterID, name).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND LOWER(username) = LOWER(?)", clusterID, name).Error; err != nil {
 		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
 	}
 	return records, nil
