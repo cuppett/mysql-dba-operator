@@ -1,0 +1,365 @@
+package examples
+
+// The operator running against the examples: which namespaces it serves, and
+// that the namespaced install's bindings are enough for it.
+
+import (
+	"context"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	v1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	metricsServer "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
+	controller "github.com/cuppett/mysql-dba-operator/internal/controller"
+	"github.com/cuppett/mysql-dba-operator/orm"
+	"github.com/cuppett/mysql-dba-operator/test/render"
+)
+
+const (
+	// leaderElectionID is the one cmd/main.go uses.
+	leaderElectionID = "c5e62347.cuppett.dev"
+	// unreached is the status message of a resource whose AdminConnection it
+	// may use, but which cannot be connected to.
+	unreached = "Failed to further reconcile against current admin connection."
+)
+
+// newManager is the operator's controllers, wired as cmd/main.go wires them.
+func newManager(t *testing.T, as *rest.Config, admin string, options ctrl.Options) ctrl.Manager {
+	t.Helper()
+	skip := true
+	options.Scheme = scheme
+	options.Client = controller.ClientOptions()
+	options.Metrics = metricsServer.Options{BindAddress: "0"}
+	options.Controller.SkipNameValidation = &skip
+	mgr, err := ctrl.NewManager(as, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connections := map[types.UID]*orm.ConnectionDefinition{}
+	for _, reconciler := range []interface{ SetupWithManager(ctrl.Manager) error }{
+		&controller.AdminConnectionReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			Connections: connections},
+		&controller.DatabaseReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			Connections: connections, AdminNamespace: admin},
+		&controller.DatabaseUserReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			Connections: connections, AdminNamespace: admin},
+	} {
+		if err := reconciler.SetupWithManager(mgr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return mgr
+}
+
+// start runs the manager until stop, or the end of the test.
+func start(t *testing.T, mgr ctrl.Manager) (stop func()) {
+	t.Helper()
+	running, cancel := context.WithCancel(ctx)
+	finished := make(chan error, 1)
+	go func() { finished <- mgr.Start(running) }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		select {
+		case err := <-finished:
+			if err != nil {
+				t.Errorf("the manager: %v", err)
+			}
+		case <-time.After(waitFor):
+			t.Error("the manager did not stop")
+		}
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
+// copies creates the example's Database and DatabaseUser in the namespace,
+// still referring to the central AdminConnection.
+func copies(t *testing.T, namespace, name string) (*mysqlv2alpha1.Database, *mysqlv2alpha1.DatabaseUser) {
+	t.Helper()
+	database := sample(t, "Database", &mysqlv2alpha1.Database{})
+	user := sample(t, "DatabaseUser", &mysqlv2alpha1.DatabaseUser{})
+	database.Namespace, database.Name = namespace, name
+	user.Namespace, user.Name = namespace, name
+	return created(t, database), created(t, user)
+}
+
+func namespaceExists(t *testing.T, name string) {
+	t.Helper()
+	err := admin.Create(ctx, &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	if err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+}
+
+// waitForMessage waits for the status message of the object, reading it into
+// the object.
+func waitForMessage(t *testing.T, object client.Object, message func() string, want string) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	g.Eventually(func(g gomega.Gomega) {
+		g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(object), object)).To(gomega.Succeed())
+		g.Expect(message()).To(gomega.Equal(want))
+	}, waitFor, pollEvery).Should(gomega.Succeed())
+}
+
+func TestUnlistedNamespaceIsRefused(t *testing.T) {
+	const unlisted = "tenant-unlisted"
+	tenant, central := tenantNamespace(t), adminNamespace(t)
+	connection := centralConnection(t)
+	if connection.AllowedNamespace(central, unlisted) {
+		t.Fatalf("the example allows %s", unlisted)
+	}
+	namespaceExists(t, unlisted)
+
+	start(t, newManager(t, adminConfig, central, ctrl.Options{Cache: controller.CacheOptions(central, nil)}))
+	refusedDatabase, refusedUser := copies(t, unlisted, "unlisted")
+	database, user := copies(t, tenant, "listed")
+
+	// What each status must hold.
+	refused := func(g gomega.Gomega, conditions []metav1.Condition) {
+		condition := meta.FindStatusCondition(conditions, mysqlv2alpha1.DatabaseValid)
+		g.Expect(condition).ToNot(gomega.BeNil())
+		g.Expect(condition.Status).To(gomega.Equal(metav1.ConditionFalse))
+		g.Expect(condition.Reason).To(gomega.Equal(mysqlv2alpha1.DatabaseReasonNamespaceNotPermitted))
+	}
+	g := gomega.NewWithT(t)
+	g.Eventually(func(g gomega.Gomega) {
+		g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(refusedDatabase), refusedDatabase)).To(gomega.Succeed())
+		refused(g, refusedDatabase.Status.Conditions)
+		g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(refusedUser), refusedUser)).To(gomega.Succeed())
+		refused(g, refusedUser.Status.Conditions)
+	}, waitFor, pollEvery).Should(gomega.Succeed())
+
+	// The listed namespace gets as far as the server, which is not there.
+	waitForMessage(t, database, func() string { return database.Status.Message }, unreached)
+	waitForMessage(t, user, func() string { return user.Status.Message }, unreached)
+	g.Expect(meta.FindStatusCondition(database.Status.Conditions, mysqlv2alpha1.DatabaseValid)).To(gomega.BeNil())
+	g.Expect(meta.FindStatusCondition(user.Status.Conditions, mysqlv2alpha1.DatabaseUserValid)).To(gomega.BeNil())
+}
+
+// install is config/examples/namespaced-install: its bindings made in the
+// cluster, and the manager's flags and identity.
+type install struct {
+	account *rest.Config
+	admin   string
+	watched []string
+	elect   bool
+}
+
+// installNamespaced creates the Role and RoleBindings of the namespaced
+// install, and none of its ClusterRoleBindings, so the operator's service
+// account holds the leader election role and its own role, and no other. The
+// metrics endpoint, which needs the third, is not served here.
+var installNamespaced = sync.OnceValues(func() (install, error) {
+	var result install
+	objects, err := render.Kustomize(filepath.Join("config", "examples", "namespaced-install"))
+	if err != nil {
+		return result, err
+	}
+	for _, object := range objects {
+		switch object.GetKind() {
+		case "Namespace":
+			err = client.IgnoreAlreadyExists(admin.Create(ctx, object.DeepCopy()))
+		case "Role", "RoleBinding":
+			err = admin.Create(ctx, object.DeepCopy())
+		case "Deployment":
+			var deployment appsv1.Deployment
+			if err = render.Into(object, &deployment); err != nil {
+				break
+			}
+			result.admin = deployment.Namespace
+			for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
+				if value, found := strings.CutPrefix(arg, "--watch-namespaces="); found {
+					result.watched = strings.Split(value, ",")
+				}
+				result.elect = result.elect || arg == "--leader-elect"
+			}
+			var user *envtest.AuthenticatedUser
+			user, err = env.AddUser(envtest.User{Name: "system:serviceaccount:" + deployment.Namespace + ":" +
+				deployment.Spec.Template.Spec.ServiceAccountName}, &rest.Config{QPS: 100, Burst: 200})
+			if err == nil {
+				result.account = user.Config()
+			}
+		}
+		if err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+})
+
+// responses records what a manager asked of the API server, and the answers.
+type responses struct {
+	mu   sync.Mutex
+	seen []response
+}
+
+type response struct {
+	method, path string
+	status       int
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+func (r *responses) record(as *rest.Config) *rest.Config {
+	as = rest.CopyConfig(as)
+	as.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return roundTrip(func(request *http.Request) (*http.Response, error) {
+			answer, err := next.RoundTrip(request)
+			if answer != nil {
+				r.mu.Lock()
+				r.seen = append(r.seen, response{request.Method, request.URL.Path, answer.StatusCode})
+				r.mu.Unlock()
+			}
+			return answer, err
+		})
+	})
+	return as
+}
+
+func (r *responses) all() []response {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]response(nil), r.seen...)
+}
+
+func TestNamespacedInstallRunsTheOperator(t *testing.T) {
+	installed, err := installNamespaced()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !installed.elect || len(installed.watched) == 0 {
+		t.Fatalf("want leader election and watched namespaces: %+v", installed)
+	}
+	const unserved = "tenant-unserved"
+	namespaceExists(t, unserved)
+
+	// The bindings reach the served namespaces and no other.
+	account, err := client.New(installed.account, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error { return account.List(ctx, &v1.SecretList{}, client.InNamespace(installed.admin)) })
+	if err := account.List(ctx, &v1.SecretList{}); !apierrors.IsForbidden(err) {
+		t.Errorf("listing Secrets everywhere: got %v, want Forbidden", err)
+	}
+	if err := account.List(ctx, &v1.SecretList{}, client.InNamespace(unserved)); !apierrors.IsForbidden(err) {
+		t.Errorf("listing Secrets in an unserved namespace: got %v, want Forbidden", err)
+	}
+
+	asked := &responses{}
+	mgr := newManager(t, asked.record(installed.account), installed.admin, ctrl.Options{
+		Cache:          controller.CacheOptions(installed.admin, installed.watched),
+		LeaderElection: installed.elect,
+		// Outside a pod there is no namespace file to take it from.
+		LeaderElectionNamespace: installed.admin,
+		LeaderElectionID:        leaderElectionID,
+	})
+	stop := start(t, mgr)
+	select {
+	case <-mgr.Elected():
+	case <-time.After(waitFor):
+		t.Fatalf("not elected leader: %+v", asked.all())
+	}
+
+	g := gomega.NewWithT(t)
+	var lease coordinationv1.Lease
+	g.Expect(admin.Get(ctx, types.NamespacedName{Namespace: installed.admin, Name: leaderElectionID}, &lease)).
+		To(gomega.Succeed())
+	g.Expect(lease.Spec.HolderIdentity).ToNot(gomega.BeNil())
+	// The event saying so is recorded with the core events rule.
+	g.Eventually(func(g gomega.Gomega) {
+		var events v1.EventList
+		g.Expect(admin.List(ctx, &events, client.InNamespace(installed.admin))).To(gomega.Succeed())
+		g.Expect(events.Items).To(gomega.ContainElement(gomega.HaveField("Reason", "LeaderElection")))
+	}, waitFor, pollEvery).Should(gomega.Succeed())
+
+	// Created first, so it has had at least as long when the other is served.
+	ignored, _ := copies(t, unserved, "unserved")
+	served, servedUser := copies(t, installed.watched[0], "served")
+	waitForMessage(t, served, func() string { return served.Status.Message }, unreached)
+	waitForMessage(t, servedUser, func() string { return servedUser.Status.Message }, unreached)
+	g.Expect(admin.Get(ctx, client.ObjectKeyFromObject(ignored), ignored)).To(gomega.Succeed())
+	g.Expect(ignored.Status.Message).To(gomega.BeEmpty())
+
+	stop()
+	leases := 0
+	for _, made := range asked.all() {
+		if made.status == http.StatusForbidden {
+			t.Errorf("refused: %s %s", made.method, made.path)
+		}
+		if strings.Contains(made.path, "/configmaps") {
+			t.Errorf("ConfigMaps were asked for: %s %s", made.method, made.path)
+		}
+		if strings.Contains(made.path, "/leases") {
+			leases++
+		}
+	}
+	if leases == 0 {
+		t.Error("no request for a Lease was seen")
+	}
+}
+
+// A watched namespace without its RoleBinding keeps the operator from
+// starting, which is why the binding comes first.
+func TestNamespacedInstallNeedsEveryBinding(t *testing.T) {
+	installed, err := installNamespaced()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unbound = "tenant-unbound"
+	namespaceExists(t, unbound)
+
+	watched := append([]string{unbound}, installed.watched...)
+	mgr := newManager(t, installed.account, installed.admin, ctrl.Options{
+		Cache:      controller.CacheOptions(installed.admin, watched),
+		Controller: config.Controller{CacheSyncTimeout: 5 * time.Second},
+	})
+	running, cancel := context.WithTimeout(ctx, waitFor)
+	defer cancel()
+	if err := mgr.Start(running); err == nil {
+		t.Error("the manager ran without a binding in a watched namespace")
+	}
+}
+
+// The example's bindings name roles which exist.
+func TestExampleBindingsNameRoles(t *testing.T) {
+	for _, object := range shared {
+		if object.GetKind() != "RoleBinding" && object.GetKind() != "ClusterRoleBinding" {
+			continue
+		}
+		var binding rbacv1.RoleBinding
+		if err := render.Into(object, &binding); err != nil {
+			t.Fatal(err)
+		}
+		var role client.Object = &rbacv1.ClusterRole{}
+		name := types.NamespacedName{Name: binding.RoleRef.Name}
+		if binding.RoleRef.Kind == "Role" {
+			role, name.Namespace = &rbacv1.Role{}, object.GetNamespace()
+		}
+		if err := admin.Get(ctx, name, role); err != nil {
+			t.Errorf("%s %s: %v", object.GetKind(), object.GetName(), err)
+		}
+	}
+}

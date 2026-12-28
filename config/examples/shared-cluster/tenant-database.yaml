@@ -1,0 +1,11 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: Database
+metadata:
+  name: orders
+  namespace: tenant-a
+spec:
+  # The central AdminConnection, in the admin namespace.
+  adminConnection:
+    namespace: mysql-dba-operator-system
+    name: shared
+  name: tenant_a_orders

@@ -1,0 +1,4 @@
+# Comma separated. The admin namespace is always included.
+- op: add
+  path: /spec/template/spec/containers/0/args/-
+  value: --watch-namespaces=tenant-a

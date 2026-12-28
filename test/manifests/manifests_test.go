@@ -2,66 +2,41 @@
 package manifests
 
 import (
-	"bytes"
-	"errors"
-	"io"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/yaml"
+
+	manifest "github.com/cuppett/mysql-dba-operator/test/render"
 )
 
-var root = filepath.Join("..", "..")
+var root = manifest.Root
 
-// render builds a kustomize directory with the kustomize binary `make test`
-// installs.
+// render builds a kustomize directory.
 func render(t *testing.T, directory string) []unstructured.Unstructured {
 	t.Helper()
-	kustomize := os.Getenv("KUSTOMIZE")
-	if kustomize == "" {
-		kustomize = filepath.Join(root, "bin", "kustomize")
+	objects, err := manifest.Kustomize(directory)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(kustomize); err != nil {
-		t.Fatalf("kustomize is needed (make kustomize): %v", err)
-	}
-	var out, problems bytes.Buffer
-	command := exec.Command(kustomize, "build", filepath.Join(root, directory))
-	command.Stdout, command.Stderr = &out, &problems
-	if err := command.Run(); err != nil {
-		t.Fatalf("kustomize build %s: %v\n%s", directory, err, problems.String())
-	}
-	return documents(t, out.Bytes())
+	return objects
 }
 
 // documents splits a YAML stream into its objects.
 func documents(t *testing.T, stream []byte) []unstructured.Unstructured {
 	t.Helper()
-	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(stream), 4096)
-	var objects []unstructured.Unstructured
-	for {
-		var object unstructured.Unstructured
-		err := decoder.Decode(&object)
-		if errors.Is(err, io.EOF) {
-			return objects
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if object.Object != nil {
-			objects = append(objects, object)
-		}
+	objects, err := manifest.Documents(stream)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return objects
 }
 
 func convert(t *testing.T, object unstructured.Unstructured, into any) {
 	t.Helper()
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, into); err != nil {
+	if err := manifest.Into(object, into); err != nil {
 		t.Fatal(err)
 	}
 }

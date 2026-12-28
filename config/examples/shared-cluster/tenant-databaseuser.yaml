@@ -1,0 +1,24 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: DatabaseUser
+metadata:
+  name: orders-app
+  namespace: tenant-a
+spec:
+  adminConnection:
+    namespace: mysql-dba-operator-system
+    name: shared
+  username: tenant_a_orders
+  authentication:
+    # The operator generates this Secret, in this namespace, if there is none.
+    secretRef:
+      name: orders-app-password
+      key: password
+    generate:
+      length: 24
+  databasePermissions:
+  - name: orders # the Database above, by its resource name
+    grants:
+    - SELECT
+    - INSERT
+    - UPDATE
+    - DELETE

@@ -1,0 +1,26 @@
+# A shared cluster: the platform team runs one database server for its tenants,
+# and each tenant creates its own databases and users on it.
+#
+# Adapt the files before applying them: the host and credentials, the group
+# names, the namespaces and the NetworkPolicy's addresses are placeholders.
+# docs/shared-clusters.md explains each part.
+#
+# Install the operator first (config/default, or ../namespaced-install):
+#
+#   kustomize build config/examples/shared-cluster | kubectl apply -f -
+#
+# The admin namespace, mysql-dba-operator-system, is not declared here: the
+# operator's install creates it.
+#
+# No namespace or namePrefix is set, so every name here is the one applied.
+resources:
+# The admin namespace.
+- admin-credentials.yaml
+- adminconnection.yaml
+- platform-rbac.yaml
+- networkpolicy.yaml
+# A tenant.
+- tenant-namespace.yaml
+- tenant-rbac.yaml
+- tenant-database.yaml
+- tenant-databaseuser.yaml

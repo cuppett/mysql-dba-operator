@@ -1,0 +1,27 @@
+# The operator, with its permissions bound only where it works: by a RoleBinding
+# in the admin namespace and in each namespace it serves, instead of by a
+# ClusterRoleBinding, and watching only those namespaces.
+#
+#   kustomize build config/examples/namespaced-install | kubectl apply -f -
+#
+# To serve another namespace, create it and its RoleBinding first, then add it
+# to --watch-namespaces: the operator does not start without access to every
+# namespace it watches.
+#
+# The metrics endpoint's ClusterRoleBinding (tokenreviews and
+# subjectaccessreviews) stays, as does the leader election Role. Over an install
+# from config/default, also delete the ClusterRoleBinding
+# mysql-dba-operator-manager-rolebinding, which applying this does not remove.
+resources:
+- ../../default
+# A served namespace. Its name is also in the RoleBinding and in the flag.
+- tenant-namespace.yaml
+- rolebinding-admin.yaml
+- rolebinding-tenant-a.yaml
+
+patches:
+- path: delete-manager-clusterrolebinding.yaml
+- path: manager-watch-namespaces.yaml
+  target:
+    kind: Deployment
+    name: mysql-dba-operator-controller-manager
