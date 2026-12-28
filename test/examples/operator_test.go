@@ -297,12 +297,17 @@ func TestNamespacedInstallRunsTheOperator(t *testing.T) {
 
 	stop()
 	leases := 0
+	configMaps := 0
 	for _, made := range asked.all() {
 		if made.status == http.StatusForbidden {
 			t.Errorf("refused: %s %s", made.method, made.path)
 		}
 		if strings.Contains(made.path, "/configmaps") {
-			t.Errorf("ConfigMaps were asked for: %s %s", made.method, made.path)
+			if made.status != http.StatusOK {
+				t.Errorf("ConfigMap request not served: %s %s -> %d", made.method, made.path, made.status)
+			}
+			configMaps++
+			continue
 		}
 		if strings.Contains(made.path, "/leases") {
 			leases++
@@ -310,6 +315,9 @@ func TestNamespacedInstallRunsTheOperator(t *testing.T) {
 	}
 	if leases == 0 {
 		t.Error("no request for a Lease was seen")
+	}
+	if configMaps == 0 {
+		t.Error("no request for a ConfigMap was seen: the namespaced bindings do not cover ConfigMap watches")
 	}
 }
 
