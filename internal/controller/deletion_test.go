@@ -376,4 +376,87 @@ var _ = Describe("Deleting resources", func() {
 		Expect(cluster.users.findObjectsForAdminConnection(ctx, cluster.adminConnection)).To(
 			ConsistOf(requestFor(implicitUser), requestFor(explicitUser)))
 	})
+
+	// ledgerNameFor returns the server name a provisioned resource uses.
+	ledgerNameFor := func(kind, name string) string {
+		if kind == "database" {
+			return strings.ReplaceAll(name, "-", "_")
+		}
+		return name
+	}
+	// tombstoneAndOwner reads the tombstone and owner rows for a resource.
+	tombstoneAndOwner := func(server *gorm.DB, kind string, object client.Object, key string) (bool, bool) {
+		GinkgoHelper()
+		uid := string(object.GetUID())
+		if kind == "database" {
+			rows, err := orm.DatabaseRows(server, testClusterID, key, uid)
+			Expect(err).ToNot(HaveOccurred())
+			_, ts := rows[key]
+			_, owner := rows[uid]
+			return ts, owner
+		}
+		rows, err := orm.UserRows(server, testClusterID, key, uid)
+		Expect(err).ToNot(HaveOccurred())
+		_, ts := rows[key]
+		_, owner := rows[uid]
+		return ts, owner
+	}
+
+	DescribeTable("keeps the finalizer when the tombstone cannot be written, then converges",
+		func(kind string) {
+			name := "tomb-fail-" + kind
+			cluster, object, remains := provisioned(kind, name)
+			server := serverDB()
+			key := orm.TombstoneKey(testClusterID, ledgerNameFor(kind, name))
+			cluster.deleteResource(object)
+
+			cluster.failRecord(key)
+			Expect(cluster.reconcile(object)).To(MatchError(errInjected))
+			Expect(cluster.gone(object)).To(BeFalse())
+			ts, owner := tombstoneAndOwner(server, kind, object, key)
+			Expect(ts).To(BeFalse())
+			Expect(owner).To(BeTrue())
+
+			cluster.restart()
+			Expect(cluster.reconcile(object)).To(Succeed())
+			Expect(cluster.gone(object)).To(BeTrue())
+			Expect(remains()).To(BeFalse())
+			ts, owner = tombstoneAndOwner(server, kind, object, key)
+			Expect(ts).To(BeTrue())
+			Expect(owner).To(BeFalse())
+		},
+		Entry("database", "database"),
+		Entry("user", "user"),
+	)
+
+	DescribeTable("retries from a crash between the drop and the tombstone write",
+		func(kind string) {
+			name := "crash-tomb-" + kind
+			cluster, object, remains := provisioned(kind, name)
+			server := serverDB()
+			key := orm.TombstoneKey(testClusterID, ledgerNameFor(kind, name))
+			cluster.deleteResource(object)
+
+			// Stop as the tombstone row is about to be written, after the drop.
+			cluster.stops(func(statement *gorm.Statement) bool {
+				return strings.HasPrefix(rowKey(statement), "ts:")
+			})
+			Expect(cluster.reconcile(object)).To(MatchError(errInjected))
+			Expect(cluster.gone(object)).To(BeFalse())
+			Expect(remains()).To(BeFalse())
+			ts, owner := tombstoneAndOwner(server, kind, object, key)
+			Expect(ts).To(BeFalse())
+			Expect(owner).To(BeTrue())
+
+			cluster.restart()
+			Expect(cluster.reconcile(object)).To(Succeed())
+			Expect(cluster.gone(object)).To(BeTrue())
+			Expect(remains()).To(BeFalse())
+			ts, owner = tombstoneAndOwner(server, kind, object, key)
+			Expect(ts).To(BeTrue())
+			Expect(owner).To(BeFalse())
+		},
+		Entry("database", "database"),
+		Entry("user", "user"),
+	)
 })
