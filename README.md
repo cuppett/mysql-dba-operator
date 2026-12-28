@@ -549,6 +549,7 @@ For people there are <code>adminconnection-editor-role</code>,
   <code>AccountUnclear</code> until an administrator drops one.
 * The operator's RBAC is narrower, with the metrics permissions in
   <code>metrics-auth-role</code> and no ConfigMap access for leader election.
+* The metrics Service now selects the manager's pods.
 * <code>database-editor-role</code> and <code>databaseuser-editor-role</code> are
   replaced by <code>app-team-role</code>; <code>adminconnection-viewer-role</code>,
   <code>database-viewer-role</code> and <code>databaseuser-viewer-role</code> by
