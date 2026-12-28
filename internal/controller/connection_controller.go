@@ -460,8 +460,15 @@ func (r *ConnectionReconciler) findConnectionsForConfigMap(ctx context.Context, 
 			targets[client.ObjectKeyFromObject(&adminConnection)] = true
 		}
 	}
+	// With no AdminConnection reading this ConfigMap, only the Database
+	// projection in its own namespace can match, so an unrelated ConfigMap
+	// never costs a cluster-wide Connection list.
+	var listOptions []client.ListOption
+	if len(targets) == 0 {
+		listOptions = append(listOptions, client.InNamespace(object.GetNamespace()))
+	}
 	connections := &mysqlv2alpha1.ConnectionList{}
-	if err := r.Client.List(ctx, connections); err != nil {
+	if err := r.Client.List(ctx, connections, listOptions...); err != nil {
 		r.Log.Error(err, "Failed to list Connections for a ConfigMap.", "ConfigMap", client.ObjectKeyFromObject(object))
 		return nil
 	}
