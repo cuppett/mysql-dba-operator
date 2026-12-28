@@ -190,6 +190,23 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return fail(mysqlv2alpha1.ConnectionReasonDatabaseNotReady,
 			"The Database has not applied its database name yet.")
 	}
+	// Status.Name can be set before the create on the server has succeeded. The
+	// Database's owned output ConfigMap is written only after the server
+	// confirmed the database was created or already exists under this
+	// Database's ledger ownership, so it is the readiness proof.
+	projection := &v1.ConfigMap{}
+	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: database.Namespace,
+		Name: database.Name}, projection); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fail(mysqlv2alpha1.ConnectionReasonDatabaseNotReady,
+				fmt.Sprintf("Database %q has not written its output ConfigMap yet.", database.Name))
+		}
+		return ctrl.Result{}, err
+	}
+	if !metav1.IsControlledBy(projection, database) {
+		return fail(mysqlv2alpha1.ConnectionReasonDatabaseNotReady,
+			fmt.Sprintf("ConfigMap %q is not controlled by Database %q.", database.Name, database.Name))
+	}
 
 	// Determine the password source. A password is published only once the
 	// DatabaseUser reports it applied the same Secret version: never before the
@@ -426,7 +443,10 @@ func (r *ConnectionReconciler) findConnectionsForSecret(ctx context.Context, obj
 }
 
 // findConnectionsForConfigMap returns the Connections, in any namespace, whose
-// resolved AdminConnection reads its endpoint from the changed ConfigMap.
+// resolved AdminConnection reads its endpoint from the changed ConfigMap, and
+// the Connections in the ConfigMap's own namespace whose Database bears its
+// name: the Database's output ConfigMap is the readiness proof, so its
+// appearance must bring the Connection a new pass.
 func (r *ConnectionReconciler) findConnectionsForConfigMap(ctx context.Context, object client.Object) []reconcile.Request {
 	adminConnections := &mysqlv2alpha1.AdminConnectionList{}
 	if err := r.Client.List(ctx, adminConnections, client.InNamespace(object.GetNamespace())); err != nil {
@@ -440,18 +460,24 @@ func (r *ConnectionReconciler) findConnectionsForConfigMap(ctx context.Context, 
 			targets[client.ObjectKeyFromObject(&adminConnection)] = true
 		}
 	}
-	if len(targets) == 0 {
-		return nil
-	}
 	connections := &mysqlv2alpha1.ConnectionList{}
 	if err := r.Client.List(ctx, connections); err != nil {
 		r.Log.Error(err, "Failed to list Connections for a ConfigMap.", "ConfigMap", client.ObjectKeyFromObject(object))
 		return nil
 	}
+	seen := map[types.NamespacedName]bool{}
 	var requests []reconcile.Request
 	for _, connection := range connections.Items {
-		if targets[connection.Spec.AdminConnection.Resolve(connection.Namespace)] {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&connection)})
+		endpoint := targets[connection.Spec.AdminConnection.Resolve(connection.Namespace)]
+		projection := connection.Namespace == object.GetNamespace() &&
+			connection.Spec.Database == object.GetName()
+		if !endpoint && !projection {
+			continue
+		}
+		key := client.ObjectKeyFromObject(&connection)
+		if !seen[key] {
+			seen[key] = true
+			requests = append(requests, reconcile.Request{NamespacedName: key})
 		}
 	}
 	return requests

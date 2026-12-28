@@ -143,7 +143,8 @@ const (
 	// a user account (or its Valid condition is False).
 	ConnectionReasonDatabaseUserNotReady = "DatabaseUserNotReady"
 	// ConnectionReasonDatabaseNotReady the Database has not yet applied its
-	// database name (or its Valid condition is False).
+	// database name (or its Valid condition is False), or its owned output
+	// ConfigMap proving the database exists on the server is not there yet.
 	ConnectionReasonDatabaseNotReady = "DatabaseNotReady"
 	// ConnectionReasonAuthenticationNotApplied the DatabaseUser's authentication
 	// is missing or has not been applied for the current password Secret.
