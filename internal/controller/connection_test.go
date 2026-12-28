@@ -13,8 +13,11 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	"github.com/cuppett/mysql-dba-operator/orm"
@@ -160,5 +163,53 @@ var _ = Describe("Server connections", func() {
 		Expect(cache[adminConnection.UID].DB).To(BeNil())
 		Expect(cache[adminConnection.UID].Failure).To(MatchError(err))
 		Expect(pool.Ping()).To(MatchError(ContainSubstring("database is closed")))
+	})
+
+	It("dials the endpoint from a ConfigMap and replaces the pool when it changes", func() {
+		front := newTCPFront(net.JoinHostPort(ServerAdminConnection.Spec.Host,
+			strconv.Itoa(int(ServerAdminConnection.Spec.Port))))
+		next := newTCPFront(net.JoinHostPort(ServerAdminConnection.Spec.Host,
+			strconv.Itoa(int(ServerAdminConnection.Spec.Port))))
+
+		cm := &v1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "cm-dial", Name: "endpoints"},
+			Data: map[string]string{
+				"db-host": "localhost",
+				"db-port": strconv.Itoa(int(frontPort(front))),
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(cm).Build()
+		adminConnection := &mysqlv2alpha1.AdminConnection{
+			ObjectMeta: metav1.ObjectMeta{Name: "cm-server", Namespace: "cm-dial", UID: types.UID("cm-server")},
+			Spec: mysqlv2alpha1.AdminConnectionSpec{
+				EndpointConfigMap: mysqlv2alpha1.EndpointConfigMapRef{
+					Name: "endpoints", HostKey: "db-host", PortKey: "db-port",
+				},
+			},
+		}
+		cache := map[types.UID]*orm.ConnectionDefinition{}
+		DeferCleanup(mysqlv2alpha1.DropDatabaseConnections, cache,
+			types.NamespacedName{Namespace: adminConnection.Namespace, Name: adminConnection.Name})
+
+		db, err := adminConnection.GetDatabaseConnection(ctx, c, cache)
+		Expect(err).ToNot(HaveOccurred())
+		pool, err := db.DB()
+		Expect(err).ToNot(HaveOccurred())
+		Expect(cache[adminConnection.UID].Config.Addr).To(Equal(
+			"localhost:" + strconv.Itoa(int(frontPort(front)))))
+
+		// Point the ConfigMap at another port on the same server; the next pass
+		// must dial it and close the old pool.
+		cm.Data["db-port"] = strconv.Itoa(int(frontPort(next)))
+		Expect(c.Update(ctx, cm)).To(Succeed())
+		updated, err := adminConnection.GetDatabaseConnection(ctx, c, cache)
+		Expect(err).ToNot(HaveOccurred())
+		newPool, err := updated.DB()
+		Expect(err).ToNot(HaveOccurred())
+		Expect(newPool).NotTo(Equal(pool))
+		Expect(pool.Ping()).To(MatchError(ContainSubstring("database is closed")))
+		Expect(newPool.Ping()).To(Succeed())
+		Expect(cache[adminConnection.UID].Config.Addr).To(Equal(
+			"localhost:" + strconv.Itoa(int(frontPort(next)))))
 	})
 })
