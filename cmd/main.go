@@ -165,6 +165,15 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "AdminConnection")
 		os.Exit(1)
 	}
+	if err = (&controller.ConnectionReconciler{
+		Client:         mgr.GetClient(),
+		Log:            ctrl.Log.WithName("controller").WithName("Connection"),
+		Scheme:         mgr.GetScheme(),
+		AdminNamespace: adminNamespace,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "Connection")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("health", healthz.Ping); err != nil {

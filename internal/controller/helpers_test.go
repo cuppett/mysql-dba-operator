@@ -71,6 +71,7 @@ type isolatedCluster struct {
 	db              *gorm.DB
 	databases       *DatabaseReconciler
 	users           *DatabaseUserReconciler
+	connections     *ConnectionReconciler
 	// statusDown makes every status write fail.
 	statusDown bool
 }
@@ -96,7 +97,7 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(scheme.Scheme).
 		WithStatusSubresource(&mysqlv2alpha1.Database{}, &mysqlv2alpha1.DatabaseUser{},
-			&mysqlv2alpha1.AdminConnection{}).
+			&mysqlv2alpha1.AdminConnection{}, &mysqlv2alpha1.Connection{}).
 		WithObjects(append(objects, adminConnection)...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourceUpdate: func(ctx context.Context, inner client.Client, subResource string,
@@ -123,6 +124,8 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 	cluster.databases = &DatabaseReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
 		AdminNamespace: isolatedNamespace}
 	cluster.users = &DatabaseUserReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
+		AdminNamespace: isolatedNamespace}
+	cluster.connections = &ConnectionReconciler{Client: fakeClient, Scheme: scheme.Scheme,
 		AdminNamespace: isolatedNamespace}
 	return cluster
 }

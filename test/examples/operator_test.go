@@ -61,6 +61,8 @@ func newManager(t *testing.T, as *rest.Config, admin string, options ctrl.Option
 			Connections: connections, AdminNamespace: admin},
 		&controller.DatabaseUserReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			Connections: connections, AdminNamespace: admin},
+		&controller.ConnectionReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			AdminNamespace: admin},
 	} {
 		if err := reconciler.SetupWithManager(mgr); err != nil {
 			t.Fatal(err)

@@ -1,8 +1,10 @@
-# For application teams: full management of Database and DatabaseUser, and read
-# on their status. Bind it with a RoleBinding in the team's own namespace.
-# It gives no access to AdminConnection, not even to read one, and none to
-# Secrets: a ClusterRole with Secret access exposes every Secret in the cluster
-# if someone binds it cluster-wide.
+# For application teams: full management of Connection, Database and
+# DatabaseUser, and read on their status. Bind it with a RoleBinding in the
+# team's own namespace. It gives no access to AdminConnection, not even to read
+# one, and none to Secrets: a ClusterRole with Secret access exposes every
+# Secret in the cluster if someone binds it cluster-wide. A tenant creates a
+# Connection and the operator writes its Secret; creating the Connection does
+# not grant reading that Secret.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -11,6 +13,7 @@ rules:
 - apiGroups:
   - mysql.apps.cuppett.dev
   resources:
+  - connections
   - databases
   - databaseusers
   verbs:
@@ -24,6 +27,7 @@ rules:
 - apiGroups:
   - mysql.apps.cuppett.dev
   resources:
+  - connections/status
   - databases/status
   - databaseusers/status
   verbs:
