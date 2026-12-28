@@ -276,7 +276,10 @@ var _ = Describe("Deleting resources", func() {
 		Expect(cluster.reconcile(database)).To(Succeed())
 		Expect(cluster.gone(database)).To(BeTrue())
 		Expect(grantPatterns(server, "absent-user")).To(BeEmpty())
-		Expect(orm.DatabaseRecords(server, "absentdb")).To(BeEmpty())
+		Expect(orm.DatabaseRecords(server, testClusterID, "absentdb")).To(HaveLen(1))
+		rows, err := orm.DatabaseRows(server, testClusterID, orm.TombstoneKey(testClusterID, "absentdb"))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(orm.TombstoneKey(testClusterID, "absentdb")))
 	})
 
 	It("does not drop a database while its grants cannot be revoked", func() {

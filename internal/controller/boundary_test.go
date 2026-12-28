@@ -65,6 +65,7 @@ func namespaceReconcilerCases() []namespaceReconcilerCase {
 			build: func(_, operator string, c client.Client) namespaceReconciler {
 				return &AdminConnectionReconciler{
 					Client: c, Scheme: scheme.Scheme, Log: logr.Discard(), OperatorNamespace: operator,
+					ClusterID: testClusterID,
 				}
 			},
 			ownCR: func(namespace string) client.Object {
@@ -79,7 +80,7 @@ func namespaceReconcilerCases() []namespaceReconcilerCase {
 			build: func(admin, operator string, c client.Client) namespaceReconciler {
 				return &DatabaseReconciler{
 					Client: c, Scheme: scheme.Scheme, Log: logr.Discard(),
-					AdminNamespace: admin, OperatorNamespace: operator,
+					AdminNamespace: admin, OperatorNamespace: operator, ClusterID: testClusterID,
 				}
 			},
 			ownCR: func(namespace string) client.Object {
@@ -97,7 +98,7 @@ func namespaceReconcilerCases() []namespaceReconcilerCase {
 			build: func(admin, operator string, c client.Client) namespaceReconciler {
 				return &DatabaseUserReconciler{
 					Client: c, Scheme: scheme.Scheme, Log: logr.Discard(),
-					AdminNamespace: admin, OperatorNamespace: operator,
+					AdminNamespace: admin, OperatorNamespace: operator, ClusterID: testClusterID,
 				}
 			},
 			ownCR: func(namespace string) client.Object {

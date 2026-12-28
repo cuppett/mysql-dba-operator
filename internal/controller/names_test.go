@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
+	"github.com/cuppett/mysql-dba-operator/orm"
 )
 
 const otherTenant = "other-tenant"
@@ -41,9 +42,9 @@ func (c *contested) recorded(object client.Object) bool {
 	var err error
 	switch resource := object.(type) {
 	case *mysqlv2alpha1.Database:
-		recorded, err = c.cluster.adminConnection.DatabaseRecorded(c.server, resource)
+		recorded, err = c.cluster.adminConnection.DatabaseRecorded(c.server, testClusterID, resource)
 	case *mysqlv2alpha1.DatabaseUser:
-		recorded, err = c.cluster.adminConnection.UserRecorded(c.server, resource, c.name)
+		recorded, err = c.cluster.adminConnection.UserRecorded(c.server, testClusterID, resource, c.name)
 	}
 	Expect(err).ToNot(HaveOccurred())
 	return recorded
@@ -56,6 +57,21 @@ func (c *contested) drop() {
 		return
 	}
 	execSQL(c.server, "DROP USER '"+c.name+"'")
+}
+
+// tombstoneNamespace returns the namespace the name's tombstone is bound to, or
+// "" when there is no tombstone.
+func (c *contested) tombstoneNamespace() string {
+	GinkgoHelper()
+	key := orm.TombstoneKey(testClusterID, c.name)
+	if _, ok := c.owner.(*mysqlv2alpha1.Database); ok {
+		rows, err := orm.DatabaseRows(c.server, testClusterID, key)
+		Expect(err).ToNot(HaveOccurred())
+		return rows[key].Namespace
+	}
+	rows, err := orm.UserRows(c.server, testClusterID, key)
+	Expect(err).ToNot(HaveOccurred())
+	return rows[key].Namespace
 }
 
 // refused checks the other one, and expects nothing to be made and its status
@@ -179,7 +195,21 @@ var _ = Describe("A recorded name", func() {
 
 			Expect(c.cluster.reconcile(c.owner)).To(Succeed())
 			Expect(c.cluster.gone(c.owner)).To(BeTrue())
-			c.takes()
+
+			if namespace == isolatedNamespace {
+				// The tombstone is bound to this namespace, so a resource here
+				// claims the name and makes it again.
+				Expect(c.tombstoneNamespace()).To(Equal(isolatedNamespace))
+				c.takes()
+				return
+			}
+			// The tombstone keeps the name for the owner's namespace for good:
+			// a resource in another namespace is refused, and the tombstone is
+			// untouched. This is the cross-namespace claim hole, closed.
+			Expect(c.tombstoneNamespace()).To(Equal(isolatedNamespace))
+			c.refused(message)
+			Expect(c.exists()).To(BeFalse())
+			Expect(c.tombstoneNamespace()).To(Equal(isolatedNamespace))
 		},
 		contestedKinds)
 
@@ -237,7 +267,7 @@ var _ = Describe("A recorded name", func() {
 
 		Expect(cluster.reconcile(owner)).To(Succeed())
 		Expect(userOnServer(server, "held-name")).To(BeTrue())
-		Expect(cluster.adminConnection.UserRecorded(server, owner, "held-name")).To(BeTrue())
+		Expect(cluster.adminConnection.UserRecorded(server, testClusterID, owner, "held-name")).To(BeTrue())
 	})
 
 	// A rename cut short leaves both names noted. With the account gone, it

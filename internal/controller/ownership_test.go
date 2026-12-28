@@ -56,7 +56,7 @@ var _ = Describe("Ownership records", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(databaseOnServer(server, "handover")).To(BeFalse())
-		Expect(cluster.adminConnection.DatabaseRecorded(server, first)).To(BeTrue())
+		Expect(cluster.adminConnection.DatabaseRecorded(server, testClusterID, first)).To(BeTrue())
 		Expect(cluster.client.Get(ctx, requestFor(second).NamespacedName, second)).To(Succeed())
 		Expect(second.Status.Message).To(Equal("No permission to this database."))
 
@@ -67,8 +67,8 @@ var _ = Describe("Ownership records", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(databaseOnServer(server, "handover")).To(BeTrue())
-		Expect(cluster.adminConnection.DatabaseRecorded(server, second)).To(BeTrue())
-		Expect(orm.DatabaseRecords(server, "handover")).To(HaveLen(1))
+		Expect(cluster.adminConnection.DatabaseRecorded(server, testClusterID, second)).To(BeTrue())
+		Expect(orm.DatabaseRecords(server, testClusterID, "handover")).To(HaveLen(1))
 	})
 
 	It("keep a user name for its owner while it exists, then pass it on", func(ctx SpecContext) {
@@ -89,7 +89,7 @@ var _ = Describe("Ownership records", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(userOnServer(server, "handover-user")).To(BeFalse())
-		Expect(cluster.adminConnection.UserRecorded(server, first, "handover-user")).To(BeTrue())
+		Expect(cluster.adminConnection.UserRecorded(server, testClusterID, first, "handover-user")).To(BeTrue())
 		Expect(cluster.fetch(second).Status.Message).To(Equal("Ownership failed. Unable to update user."))
 
 		cluster.deleteResource(cluster.fetch(first))
@@ -99,8 +99,8 @@ var _ = Describe("Ownership records", func() {
 		Expect(err).ToNot(HaveOccurred())
 
 		Expect(userOnServer(server, "handover-user")).To(BeTrue())
-		Expect(cluster.adminConnection.UserRecorded(server, second, "handover-user")).To(BeTrue())
-		Expect(orm.UserRecords(server, "handover-user")).To(HaveLen(1))
+		Expect(cluster.adminConnection.UserRecorded(server, testClusterID, second, "handover-user")).To(BeTrue())
+		Expect(orm.UserRecords(server, testClusterID, "handover-user")).To(HaveLen(1))
 	})
 
 	It("are written, or the new database is dropped again", func(ctx SpecContext) {
@@ -117,7 +117,7 @@ var _ = Describe("Ownership records", func() {
 		cluster.restart()
 		_, err = cluster.databases.Reconcile(ctx, requestFor(database))
 		Expect(err).ToNot(HaveOccurred())
-		Expect(cluster.adminConnection.DatabaseRecorded(server, database)).To(BeTrue())
+		Expect(cluster.adminConnection.DatabaseRecorded(server, testClusterID, database)).To(BeTrue())
 	})
 
 	It("are written, or the new user is dropped again", func(ctx SpecContext) {
@@ -134,7 +134,7 @@ var _ = Describe("Ownership records", func() {
 		cluster.restart()
 		_, err = cluster.users.Reconcile(ctx, requestFor(user))
 		Expect(err).ToNot(HaveOccurred())
-		Expect(cluster.adminConnection.UserRecorded(server, user, "unrecorded-user")).To(BeTrue())
+		Expect(cluster.adminConnection.UserRecorded(server, testClusterID, user, "unrecorded-user")).To(BeTrue())
 	})
 
 	It("are written, or a rename is undone", func(ctx SpecContext) {
@@ -160,7 +160,7 @@ var _ = Describe("Ownership records", func() {
 		_, err = cluster.users.Reconcile(ctx, requestFor(user))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(userOnServer(server, "after-rename")).To(BeTrue())
-		Expect(cluster.adminConnection.UserRecorded(server, user, "after-rename")).To(BeTrue())
+		Expect(cluster.adminConnection.UserRecorded(server, testClusterID, user, "after-rename")).To(BeTrue())
 	})
 
 	It("name the user that was created", func(ctx SpecContext) {

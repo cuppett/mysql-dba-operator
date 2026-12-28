@@ -65,6 +65,10 @@ var mysqlContainer *MySQLContainer
 // NAMESPACE the default install sets through the Downward API.
 const operatorNamespace = "mysql-dba-operator-system"
 
+// testClusterID is the fixed cluster identity the suite's reconcilers use, so
+// every ledger row the suite writes is scoped to it. UUID-shaped, as a real one.
+const testClusterID = "11111111-2222-3333-4444-555555555555"
+
 // defaultOperatorNamespace is what a managerSetup gets when it sets none of
 // its own.
 const defaultOperatorNamespace = operatorNamespace
@@ -130,6 +134,7 @@ var _ = BeforeSuite(func() {
 		Scheme:            mgr.GetScheme(),
 		Connections:       connectionCache,
 		OperatorNamespace: operatorNamespace,
+		ClusterID:         testClusterID,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -139,6 +144,7 @@ var _ = BeforeSuite(func() {
 		Connections:       connectionCache,
 		AdminNamespace:    adminNamespace,
 		OperatorNamespace: operatorNamespace,
+		ClusterID:         testClusterID,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 
@@ -148,6 +154,7 @@ var _ = BeforeSuite(func() {
 		Connections:       connectionCache,
 		AdminNamespace:    adminNamespace,
 		OperatorNamespace: operatorNamespace,
+		ClusterID:         testClusterID,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 

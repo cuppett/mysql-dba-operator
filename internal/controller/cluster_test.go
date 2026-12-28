@@ -129,6 +129,9 @@ type managerSetup struct {
 	adminNamespace string
 	// operatorNamespace is the operator's own namespace; the suite's when empty.
 	operatorNamespace string
+	// clusterID is the cluster identity in the ownership ledger; the suite's
+	// when empty.
+	clusterID string
 	// watchNamespaces is --watch-namespaces; all of them when empty.
 	watchNamespaces []string
 	// client, when set, wraps the client each reconciler is given, told by the
@@ -219,6 +222,10 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 	if operatorNamespace == "" {
 		operatorNamespace = defaultOperatorNamespace
 	}
+	clusterID := setup.clusterID
+	if clusterID == "" {
+		clusterID = testClusterID
+	}
 	mgr, err := ctrl.NewManager(as, ctrl.Options{
 		Scheme:     scheme.Scheme,
 		Client:     ClientOptions(),
@@ -243,17 +250,17 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 	connections := map[types.UID]*orm.ConnectionDefinition{}
 	Expect((&AdminConnectionReconciler{
 		Client: given("AdminConnection"), Scheme: mgr.GetScheme(), Connections: connections,
-		OperatorNamespace: operatorNamespace,
-		RateLimiter:       limiter(), RecheckInterval: setup.recheck, Limits: setup.limits,
+		OperatorNamespace: operatorNamespace, ClusterID: clusterID,
+		RateLimiter: limiter(), RecheckInterval: setup.recheck, Limits: setup.limits,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseReconciler{
 		Client: given("Database"), Scheme: mgr.GetScheme(), Connections: connections,
-		AdminNamespace: setup.adminNamespace, OperatorNamespace: operatorNamespace,
+		AdminNamespace: setup.adminNamespace, OperatorNamespace: operatorNamespace, ClusterID: clusterID,
 		RateLimiter: limiter(), RecheckInterval: setup.recheck, Limits: setup.limits,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseUserReconciler{
 		Client: given("DatabaseUser"), Scheme: mgr.GetScheme(), Connections: connections,
-		AdminNamespace: setup.adminNamespace, OperatorNamespace: operatorNamespace,
+		AdminNamespace: setup.adminNamespace, OperatorNamespace: operatorNamespace, ClusterID: clusterID,
 		RateLimiter: limiter(), RecheckInterval: setup.recheck, Limits: setup.limits,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&ConnectionReconciler{

@@ -36,6 +36,8 @@ import (
 const (
 	// leaderElectionID is the one cmd/main.go uses.
 	leaderElectionID = "c5e62347.cuppett.dev"
+	// examplesClusterID is the fixed cluster identity these managers use.
+	examplesClusterID = "99999999-8888-7777-6666-555555555555"
 	// unreached is the status message of a resource whose AdminConnection it
 	// may use, but which cannot be connected to.
 	unreached = "Failed to further reconcile against current admin connection."
@@ -56,11 +58,11 @@ func newManager(t *testing.T, as *rest.Config, admin, operatorNamespace string, 
 	connections := map[types.UID]*orm.ConnectionDefinition{}
 	for _, reconciler := range []interface{ SetupWithManager(ctrl.Manager) error }{
 		&controller.AdminConnectionReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
-			Connections: connections, OperatorNamespace: operatorNamespace},
+			Connections: connections, OperatorNamespace: operatorNamespace, ClusterID: examplesClusterID},
 		&controller.DatabaseReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
-			Connections: connections, AdminNamespace: admin, OperatorNamespace: operatorNamespace},
+			Connections: connections, AdminNamespace: admin, OperatorNamespace: operatorNamespace, ClusterID: examplesClusterID},
 		&controller.DatabaseUserReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
-			Connections: connections, AdminNamespace: admin, OperatorNamespace: operatorNamespace},
+			Connections: connections, AdminNamespace: admin, OperatorNamespace: operatorNamespace, ClusterID: examplesClusterID},
 		&controller.ConnectionReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			AdminNamespace: admin, OperatorNamespace: operatorNamespace},
 	} {

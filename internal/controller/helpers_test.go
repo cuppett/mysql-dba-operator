@@ -24,7 +24,7 @@ import (
 // serverDB opens an administrative connection to the test server.
 func serverDB() *gorm.DB {
 	GinkgoHelper()
-	db, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, map[types.UID]*orm.ConnectionDefinition{})
+	db, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, map[types.UID]*orm.ConnectionDefinition{})
 	Expect(err).ToNot(HaveOccurred())
 	sqlDB, err := db.DB()
 	Expect(err).ToNot(HaveOccurred())
@@ -113,7 +113,7 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 	// Reconcilers reuse a cached connection, so a spec can inject failures
 	// into the very connection they use.
 	connections := map[types.UID]*orm.ConnectionDefinition{}
-	db, err := adminConnection.GetDatabaseConnection(ctx, fakeClient, connections)
+	db, err := adminConnection.GetDatabaseConnection(ctx, fakeClient, testClusterID, connections)
 	Expect(err).ToNot(HaveOccurred())
 	sqlDB, err := db.DB()
 	Expect(err).ToNot(HaveOccurred())
@@ -122,9 +122,9 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 	cluster.client = fakeClient
 	cluster.db = db
 	cluster.databases = &DatabaseReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
-		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace}
+		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID}
 	cluster.users = &DatabaseUserReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
-		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace}
+		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID}
 	cluster.connections = &ConnectionReconciler{Client: fakeClient, Scheme: scheme.Scheme,
 		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace}
 	return cluster

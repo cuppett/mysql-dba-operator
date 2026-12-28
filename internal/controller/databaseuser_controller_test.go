@@ -48,10 +48,10 @@ var _ = Describe("DatabaseUser", func() {
 
 			// Getting database connection
 			cache := make(map[types.UID]*orm.ConnectionDefinition)
-			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, cache)
+			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 			Expect(err).ToNot(HaveOccurred())
 
-			Expect(ServerAdminConnection.UserMine(gormDB, databaseUser)).To(BeTrue())
+			Expect(ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)).To(BeTrue())
 
 		}, NodeTimeout(time.Second*30))
 
@@ -66,7 +66,7 @@ var _ = Describe("DatabaseUser", func() {
 
 			// Getting database connection
 			cache := make(map[types.UID]*orm.ConnectionDefinition)
-			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, cache)
+			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 			Expect(err).ToNot(HaveOccurred())
 
 			databaseUser := &DatabaseUser{
@@ -124,7 +124,7 @@ var _ = Describe("DatabaseUser", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(databaseUser.Status.Message).To(Equal("Created user"))
 
-			Expect(ServerAdminConnection.UserMine(gormDB, databaseUser)).To(BeTrue())
+			Expect(ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)).To(BeTrue())
 
 		}, NodeTimeout(time.Second*30))
 
@@ -139,7 +139,7 @@ var _ = Describe("DatabaseUser", func() {
 
 			// Getting database connection
 			cache := make(map[types.UID]*orm.ConnectionDefinition)
-			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, cache)
+			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 			Expect(err).ToNot(HaveOccurred())
 
 			// Creating database to use.
@@ -248,7 +248,7 @@ var _ = Describe("DatabaseUser", func() {
 				return len(databaseUser.Status.Grants)
 			}).WithContext(ctx).Should(Equal(1))
 
-			Expect(ServerAdminConnection.UserMine(gormDB, databaseUser)).To(BeTrue())
+			Expect(ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)).To(BeTrue())
 
 		}, NodeTimeout(time.Second*30))
 	})
@@ -258,7 +258,7 @@ var _ = Describe("DatabaseUser", func() {
 		It("Should have an existing user to rename", func(ctx SpecContext) {
 			// Pre-reqs
 			cache := make(map[types.UID]*orm.ConnectionDefinition)
-			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, cache)
+			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 			Expect(err).ToNot(HaveOccurred())
 
 			// Create database user to be renamed
