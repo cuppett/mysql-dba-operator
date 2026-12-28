@@ -32,7 +32,9 @@ type ManagedDatabase struct {
 	Uuid string `gorm:"primaryKey;size:36"`
 	// ClusterId is the cluster whose operator wrote the row. Rows of another
 	// cluster are invisible: never matched, never blocking a name, never
-	// removed. The index is for lookup speed only; the column's collation may
+	// removed. Every query compares it with BINARY, so ids differing only in
+	// case are different clusters even under a case-insensitive column
+	// collation. The index is for lookup speed only; the column's collation may
 	// ignore case, so case-insensitive name comparison stays in Go.
 	ClusterId    string `gorm:"size:36;not null;default:'';index:idx_cluster_database,priority:1"`
 	Namespace    string `gorm:"size:64"`
@@ -213,7 +215,7 @@ type UserRowGone func(ManagedUser) (bool, error)
 // a row.
 func DatabaseRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedDatabase, error) {
 	var records []ManagedDatabase
-	if err := gormDB.Find(&records, "cluster_id = ? AND database_name = ?", clusterID, name).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND database_name = ?", clusterID, name).Error; err != nil {
 		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
 	}
 	return records, nil
@@ -223,7 +225,7 @@ func DatabaseRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedD
 // collation may ignore case, so compare Username before relying on a row.
 func UserRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedUser, error) {
 	var records []ManagedUser
-	if err := gormDB.Find(&records, "cluster_id = ? AND username = ?", clusterID, name).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND username = ?", clusterID, name).Error; err != nil {
 		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
 	}
 	return records, nil
@@ -270,7 +272,7 @@ func intentKey(prefix string, uid string) string {
 // DatabaseRows returns this cluster's ledger rows with any of the keys, by key.
 func DatabaseRows(gormDB *gorm.DB, clusterID string, keys ...string) (map[string]ManagedDatabase, error) {
 	var records []ManagedDatabase
-	if err := gormDB.Find(&records, "cluster_id = ? AND uuid IN ?", clusterID, keys).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND uuid IN ?", clusterID, keys).Error; err != nil {
 		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
 	}
 	rows := map[string]ManagedDatabase{}
@@ -283,7 +285,7 @@ func DatabaseRows(gormDB *gorm.DB, clusterID string, keys ...string) (map[string
 // UserRows returns this cluster's ledger rows with any of the keys, by key.
 func UserRows(gormDB *gorm.DB, clusterID string, keys ...string) (map[string]ManagedUser, error) {
 	var records []ManagedUser
-	if err := gormDB.Find(&records, "cluster_id = ? AND uuid IN ?", clusterID, keys).Error; err != nil {
+	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND uuid IN ?", clusterID, keys).Error; err != nil {
 		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
 	}
 	rows := map[string]ManagedUser{}
@@ -295,7 +297,7 @@ func UserRows(gormDB *gorm.DB, clusterID string, keys ...string) (map[string]Man
 
 // DeleteDatabaseRows removes this cluster's ledger rows with any of the keys.
 func DeleteDatabaseRows(gormDB *gorm.DB, clusterID string, keys ...string) error {
-	if err := gormDB.Delete(&ManagedDatabase{}, "cluster_id = ? AND uuid IN ?", clusterID, keys).Error; err != nil {
+	if err := gormDB.Delete(&ManagedDatabase{}, "cluster_id = BINARY ? AND uuid IN ?", clusterID, keys).Error; err != nil {
 		return fmt.Errorf("removing database ownership records: %w", err)
 	}
 	return nil
@@ -303,7 +305,7 @@ func DeleteDatabaseRows(gormDB *gorm.DB, clusterID string, keys ...string) error
 
 // DeleteUserRows removes this cluster's ledger rows with any of the keys.
 func DeleteUserRows(gormDB *gorm.DB, clusterID string, keys ...string) error {
-	if err := gormDB.Delete(&ManagedUser{}, "cluster_id = ? AND uuid IN ?", clusterID, keys).Error; err != nil {
+	if err := gormDB.Delete(&ManagedUser{}, "cluster_id = BINARY ? AND uuid IN ?", clusterID, keys).Error; err != nil {
 		return fmt.Errorf("removing user ownership records: %w", err)
 	}
 	return nil
@@ -369,7 +371,7 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 	}
 	// Only once the new row is in: a failed write must not release the name.
 	for _, key := range append(stale, claimed...) {
-		if err := gormDB.Delete(&ManagedDatabase{}, "cluster_id = ? AND uuid = ?", clusterID, key).Error; err != nil {
+		if err := gormDB.Delete(&ManagedDatabase{}, "cluster_id = BINARY ? AND uuid = ?", clusterID, key).Error; err != nil {
 			return fmt.Errorf("removing a stale database ownership record: %w", err)
 		}
 	}
@@ -425,7 +427,7 @@ func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...st
 		return fmt.Errorf("recording user ownership: %w", err)
 	}
 	for _, key := range append(stale, claimed...) {
-		if err := gormDB.Delete(&ManagedUser{}, "cluster_id = ? AND uuid = ?", clusterID, key).Error; err != nil {
+		if err := gormDB.Delete(&ManagedUser{}, "cluster_id = BINARY ? AND uuid = ?", clusterID, key).Error; err != nil {
 			return fmt.Errorf("removing a stale user ownership record: %w", err)
 		}
 	}

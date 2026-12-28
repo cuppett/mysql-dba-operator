@@ -208,6 +208,7 @@ func TestResolveClusterID(t *testing.T) {
 		{name: "unset means read kube-system", flag: "", want: ""},
 		{name: "a uuid", flag: "11111111-2222-3333-4444-555555555555", want: "11111111-2222-3333-4444-555555555555"},
 		{name: "trimmed", flag: "  my-cluster\n", want: "my-cluster"},
+		{name: "case is preserved", flag: "AbC-123", want: "AbC-123"},
 		{name: "36 characters is the limit", flag: strings.Repeat("a", 36), want: strings.Repeat("a", 36)},
 		{name: "set but blank is not unset", flag: "   ", wantErr: "--cluster-id"},
 		{name: "too long", flag: strings.Repeat("a", 37), wantErr: "36"},
