@@ -139,7 +139,20 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	}
 	// Decided before connecting: a connection can fail for a missing Secret,
 	// which is not a missing AdminConnection.
-	abandon := abandonable(loop.adminConnection, adminErr)
+	// Whether the endpoint could not be resolved (as opposed to a server that
+	// did not answer): reported through Valid, without touching any ConfigMap
+	// already written. On deletion an unresolvable endpoint abandons dropping
+	// the database on the server (nothing can be dialed), so the finalizer does
+	// not trap the resource.
+	endpointErr := error(nil)
+	if adminErr == nil && loop.adminConnection != nil {
+		if _, _, resolveErr := loop.adminConnection.ResolveEndpoint(ctx, r.Client); resolveErr != nil {
+			endpointErr = resolveErr
+			adminErr = resolveErr
+			loop.adminConnection = nil
+		}
+	}
+	abandon := abandonable(loop.adminConnection, adminErr) || endpointErr != nil
 	if adminErr == nil && loop.adminConnection != nil {
 		// Grabbing actual database connection here.
 		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionWithin(ctx, r.Client, r.Connections,
@@ -201,19 +214,18 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		}
 		r.Log.Error(adminErr, "Failed to obtain AdminConnection or connection to database")
 		loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
-		// Report why nothing could be done, including a failed endpoint
-		// resolution. Any output ConfigMap already written is left as it is.
-		notReady := "The referenced AdminConnection is not available."
-		if adminErr != nil {
-			notReady = adminErr.Error()
+		if endpointErr != nil {
+			// Endpoint resolution failed: say why through Valid and leave any
+			// ConfigMap already written alone (last good projection).
+			meta.SetStatusCondition(&loop.instance.Status.Conditions, metav1.Condition{
+				Type:               mysqlv2alpha1.DatabaseValid,
+				Status:             metav1.ConditionFalse,
+				Reason:             mysqlv2alpha1.DatabaseReasonAdminConnectionNotReady,
+				Message:            endpointErr.Error(),
+				ObservedGeneration: loop.instance.Generation,
+			})
+			return ctrl.Result{}, goerrors.Join(endpointErr, r.saveStatus(ctx, &loop))
 		}
-		meta.SetStatusCondition(&loop.instance.Status.Conditions, metav1.Condition{
-			Type:               mysqlv2alpha1.DatabaseValid,
-			Status:             metav1.ConditionFalse,
-			Reason:             mysqlv2alpha1.DatabaseReasonAdminConnectionNotReady,
-			Message:            notReady,
-			ObservedGeneration: loop.instance.Generation,
-		})
 		err = r.saveStatus(ctx, &loop)
 		if err != nil {
 			return ctrl.Result{}, err
