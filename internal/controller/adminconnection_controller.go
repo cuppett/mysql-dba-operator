@@ -318,6 +318,9 @@ func (r *AdminConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.OperatorNamespace == "" {
 		return errNoOperatorNamespace
 	}
+	if r.ClusterID == "" {
+		return errNoClusterID
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.AdminConnection{}).
 		// New credentials are used as soon as they are in the Secret.

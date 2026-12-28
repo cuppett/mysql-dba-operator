@@ -160,6 +160,13 @@ func TestSetupWithManagerValidatesNamespaces(t *testing.T) {
 func TestSetupWithManagerRequiresClusterID(t *testing.T) {
 	// The ledger-using reconcilers refuse to start without a cluster identity,
 	// once the namespaces are valid. The check runs before mgr is used.
+	admin := &AdminConnectionReconciler{
+		Client: nil, Scheme: scheme.Scheme, Log: logr.Discard(),
+		OperatorNamespace: testOwnNamespace,
+	}
+	if err := admin.SetupWithManager(nil); !errors.Is(err, errNoClusterID) {
+		t.Fatalf("AdminConnection without cluster id: error = %v, want %v", err, errNoClusterID)
+	}
 	database := &DatabaseReconciler{
 		Client: nil, Scheme: scheme.Scheme, Log: logr.Discard(),
 		AdminNamespace: "admin-ns", OperatorNamespace: testOwnNamespace,
