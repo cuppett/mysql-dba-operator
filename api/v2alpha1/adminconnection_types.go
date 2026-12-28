@@ -702,8 +702,9 @@ func (in *AdminConnection) AllowedNamespace(adminNamespace, namespace string) bo
 }
 
 // DatabaseMine reports whether the database referenced by the Database
-// resource is unowned or owned by this resource. An error means the answer is
-// unknown.
+// resource is unowned, owned by this resource, or an existing database this
+// resource may adopt under a tombstone/reservation of its namespace. An error
+// means the answer is unknown.
 func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, database *Database) (bool, error) {
 
 	// If it doesn't exist, go ahead and take it — unless a tombstone of another
@@ -731,15 +732,68 @@ func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, datab
 		return true, nil
 	}
 
-	// If it does exist, the ownership ledger has to agree.
-	return in.DatabaseRecorded(gormDB, clusterID, database)
+	// If it does exist, the ownership ledger has to agree — either recording
+	// this resource, or authorizing it to adopt by a same-namespace tombstone.
+	recorded, err := in.DatabaseRecorded(gormDB, clusterID, database)
+	if err != nil || recorded {
+		return recorded, err
+	}
+	return in.DatabaseAdoptable(gormDB, clusterID, database)
+}
+
+// DatabaseAdoptable reports whether the database exists on the server, is not
+// already recorded as this resource's own, and is named by a tombstone or
+// reservation row of this resource's own namespace with no other resource's
+// row claiming it. Such an object is observed and recorded as the resource's
+// own, never created or altered on adoption.
+func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, database *Database) (bool, error) {
+
+	if database.UID == "" {
+		return false, nil
+	}
+	schema, err := orm.DatabaseExists(gormDB, database.Spec.Name)
+	if err != nil || schema == nil {
+		return false, err
+	}
+	recorded, err := in.DatabaseRecorded(gormDB, clusterID, database)
+	if err != nil || recorded {
+		return false, err
+	}
+	naming, err := orm.ReadGrantNaming(gormDB)
+	if err != nil {
+		return false, err
+	}
+	records, err := orm.DatabaseRecords(gormDB, clusterID, database.Spec.Name)
+	if err != nil {
+		return false, err
+	}
+
+	uid := string(database.UID)
+	authorized := false
+	for _, record := range records {
+		if !naming.SameName(record.DatabaseName, database.Spec.Name) {
+			continue
+		}
+		if orm.IsTombstoneKey(record.Uuid) {
+			if record.Namespace == database.Namespace {
+				authorized = true
+			}
+			continue
+		}
+		if record.Uuid == uid || record.Uuid == orm.CreateKey(uid) {
+			continue
+		}
+		// Another resource's row claims the name.
+		return false, nil
+	}
+	return authorized, nil
 }
 
 // DatabaseRecorded reports whether the ownership ledger positively matches
 // this Database resource, and no other resource claims the same database. It
 // does not consider whether the database exists. A tombstone is not a record
-// of any resource: an existing database with only a tombstone is unowned, and
-// refused.
+// of any resource: it authorizes adoption (see DatabaseAdoptable), which
+// replaces it with a row of this resource's UID.
 func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, database *Database) (bool, error) {
 
 	naming, err := orm.ReadGrantNaming(gormDB)
@@ -770,7 +824,9 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, d
 }
 
 // UserMine reports whether the user referenced by the DatabaseUser resource
-// is unowned or owned by this resource. An error means the answer is unknown.
+// is unowned, owned by this resource, or an existing account this resource may
+// adopt under a tombstone/reservation of its namespace. An error means the
+// answer is unknown.
 func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *DatabaseUser) (bool, error) {
 
 	names := make([]string, 0, 2)
@@ -800,19 +856,69 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *Dat
 			continue
 		}
 
-		// If it does exist, the ownership ledger has to agree.
+		// If it does exist, the ownership ledger has to agree — by recording
+		// this resource, or by a tombstone of its namespace authorizing adoption.
 		recorded, err := in.UserRecorded(gormDB, clusterID, user, name)
-		if err != nil || !recorded {
+		if err != nil {
 			return false, err
+		}
+		if !recorded {
+			adoptable, err := in.UserAdoptable(gormDB, clusterID, user, name)
+			if err != nil || !adoptable {
+				return false, err
+			}
 		}
 	}
 	return true, nil
 }
 
+// UserAdoptable reports whether the account named exists on the server, is not
+// already recorded as this resource's own, and is named by a tombstone or
+// reservation row of this resource's own namespace with no other resource's
+// row claiming it.
+func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user *DatabaseUser, name string) (bool, error) {
+
+	if user.UID == "" || name == "" {
+		return false, nil
+	}
+	existing, err := orm.UserExists(gormDB, name)
+	if err != nil || existing == nil {
+		return false, err
+	}
+	recorded, err := in.UserRecorded(gormDB, clusterID, user, name)
+	if err != nil || recorded {
+		return false, err
+	}
+	records, err := orm.UserRecords(gormDB, clusterID, name)
+	if err != nil {
+		return false, err
+	}
+
+	uid := string(user.UID)
+	authorized := false
+	for _, record := range records {
+		if record.Username != name {
+			continue
+		}
+		if orm.IsTombstoneKey(record.Uuid) {
+			if record.Namespace == user.Namespace {
+				authorized = true
+			}
+			continue
+		}
+		if record.Uuid == uid || record.Uuid == orm.CreateKey(uid) || record.Uuid == orm.RenameKey(uid) {
+			continue
+		}
+		// Another resource's row claims the name.
+		return false, nil
+	}
+	return authorized, nil
+}
+
 // UserRecorded reports whether the ownership ledger positively matches this
 // DatabaseUser resource for the given user name, and no other resource claims
 // that name. It does not consider whether the user exists. A tombstone is not
-// a record of any resource, as DatabaseRecorded.
+// a record of any resource; it authorizes adoption (see UserAdoptable).
 func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, clusterID string, user *DatabaseUser, name string) (bool, error) {
 
 	records, err := orm.UserRecords(gormDB, clusterID, name)
