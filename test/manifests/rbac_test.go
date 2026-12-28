@@ -84,6 +84,29 @@ func TestOperatorSecretVerbs(t *testing.T) {
 	}
 }
 
+// The operator's ConfigMap access is exactly what #28 needs: reading endpoint
+// ConfigMaps, and owning and keeping a Database's output ConfigMap in sync.
+// It never deletes one (the owner's garbage collection removes it).
+func TestOperatorConfigMapVerbs(t *testing.T) {
+	var verbs []string
+	for _, role := range generatedRoles(t) {
+		for _, permission := range permissions(role.Rules) {
+			resource, verb, _ := strings.Cut(permission, " ")
+			if strings.HasSuffix(resource, "/configmaps") {
+				if resource != "/configmaps" {
+					t.Errorf("ConfigMaps are in the core API group only, not %q", resource)
+				}
+				verbs = append(verbs, verb)
+			}
+		}
+	}
+	slices.Sort(verbs)
+	want := []string{"create", "get", "list", "patch", "update", "watch"}
+	if !slices.Equal(verbs, want) {
+		t.Errorf("verbs on ConfigMaps are %q, want %q", verbs, want)
+	}
+}
+
 // Every permission of the operator is listed here, so that a new one is a
 // decision made on purpose.
 func TestOperatorRolesAreExactlyWhatItUses(t *testing.T) {
@@ -91,9 +114,12 @@ func TestOperatorRolesAreExactlyWhatItUses(t *testing.T) {
 	want := map[string][]string{
 		"manager-role": {
 			"/secrets create", "/secrets get", "/secrets list", "/secrets watch",
+			"/configmaps create", "/configmaps get", "/configmaps list", "/configmaps patch",
+			"/configmaps update", "/configmaps watch",
 			own + "adminconnections get", own + "adminconnections list", own + "adminconnections watch",
 			own + "adminconnections/status update",
 			own + "databases get", own + "databases list", own + "databases update", own + "databases watch",
+			own + "databases/finalizers update",
 			own + "databases/status update",
 			own + "databaseusers get", own + "databaseusers list", own + "databaseusers update",
 			own + "databaseusers watch",
