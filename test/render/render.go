@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +29,9 @@ func Kustomize(directory string) ([]unstructured.Unstructured, error) {
 	if _, err := os.Stat(kustomize); err != nil {
 		return nil, fmt.Errorf("kustomize is needed (make kustomize): %w", err)
 	}
+	if err := openManifests(); err != nil {
+		return nil, err
+	}
 	var out, problems bytes.Buffer
 	command := exec.Command(kustomize, "build", filepath.Join(Root, directory))
 	command.Stdout, command.Stderr = &out, &problems
@@ -35,6 +39,22 @@ func Kustomize(directory string) ([]unstructured.Unstructured, error) {
 		return nil, fmt.Errorf("kustomize build %s: %w\n%s", directory, err, problems.String())
 	}
 	return Documents(out.Bytes())
+}
+
+// openManifests opens every file under config. `go test` reuses an earlier
+// result while what the test process itself read is unchanged, and it does not
+// see what kustomize reads.
+func openManifests() error {
+	return filepath.WalkDir(filepath.Join(Root, "config"), func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		return file.Close()
+	})
 }
 
 // Documents splits a YAML stream into its objects.
