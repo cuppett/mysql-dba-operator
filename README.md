@@ -138,27 +138,34 @@ mysql> describe zz_dba_operator.managed_databases;
 | Field         | Type        | Null | Key | Default | Extra |
 +---------------+-------------+------+-----+---------+-------+
 | uuid          | varchar(36) | NO   | PRI | NULL    |       |
+| cluster_id    | varchar(36) | NO   | MUL |         |       |
 | namespace     | varchar(64) | YES  |     | NULL    |       |
 | name          | varchar(64) | YES  |     | NULL    |       |
-| database_name | varchar(64) | YES  |     | NULL    |       |
+| database_name | varchar(64) | YES  | MUL | NULL    |       |
 | created_at    | datetime(3) | YES  |     | NULL    |       |
 | updated_at    | datetime(3) | YES  |     | NULL    |       |
 +---------------+-------------+------+-----+---------+-------+
-6 rows in set (0.00 sec)
+7 rows in set (0.00 sec)
 
 mysql> describe zz_dba_operator.managed_users;
 +------------+-------------+------+-----+---------+-------+
 | Field      | Type        | Null | Key | Default | Extra |
 +------------+-------------+------+-----+---------+-------+
 | uuid       | varchar(36) | NO   | PRI | NULL    |       |
+| cluster_id | varchar(36) | NO   | MUL |         |       |
 | namespace  | varchar(64) | YES  |     | NULL    |       |
 | name       | varchar(64) | YES  |     | NULL    |       |
-| username   | varchar(32) | YES  |     | NULL    |       |
+| username   | varchar(32) | YES  | MUL | NULL    |       |
 | created_at | datetime(3) | YES  |     | NULL    |       |
 | updated_at | datetime(3) | YES  |     | NULL    |       |
 +------------+-------------+------+-----+---------+-------+
-6 rows in set (0.00 sec)
+7 rows in set (0.00 sec)
 </pre>
+
+<p><code>cluster_id</code> identifies the cluster whose operator wrote the row;
+every read and write is scoped by it, so two operators on one server keep
+separate rows. The index on <code>(cluster_id, database_name)</code> (or
+<code>(cluster_id, username)</code>) is for lookup speed only.</p>
 
 The row whose <code>uuid</code> is a resource's UID says what belongs to it.
 Before creating or renaming anything the operator writes a short-lived row,
@@ -167,6 +174,14 @@ about to exist, so that an interrupted step is finished on a later pass. An
 account is taken over this way only while it has no privileges, and a
 database only while it is empty.
 
+When a resource that owned a database or account is deleted, the operator drops
+it on the server and leaves a <strong>tombstone</strong> row in its place, with a
+<code>uuid</code> beginning <code>ts:</code>, keeping the namespace and name of the
+owner and its <code>created_at</code>. The name stays bound to that namespace: a
+resource in the same namespace may take it again (claiming the tombstone, keeping
+its <code>created_at</code>), and a resource in any other namespace is refused. To
+release a name entirely, an administrator deletes its tombstone row.
+
 A name stays with the resource it is recorded for while that resource exists,
 even if the database or account is dropped on the server by hand: only its
 owner makes it again, and another resource cannot create or rename to it. It is
@@ -174,6 +189,20 @@ reported as any database or account of another owner is, and gets the name
 once the owner is gone. Owners are looked for in the operator's own cluster
 only, so this does not keep a name from the operator of another cluster using
 the same server.
+
+<p><strong>Cluster identity.</strong> The cluster id comes from
+<code>--cluster-id</code> when set (at most 36 characters; a UUID is typical),
+and otherwise from the UID of the <code>kube-system</code> namespace, read once
+at startup. A rebuilt cluster has a new <code>kube-system</code> UID, so pass
+<code>--cluster-id</code> with the old value to reclaim its rows. On a server
+that was already shared by several operators before this upgrade, the legacy
+rows carry no cluster id: the first operator to upgrade stamps them all with its
+own id. Reassign the others' rows before those clusters upgrade, by namespace:</p>
+
+<pre>
+UPDATE zz_dba_operator.managed_databases SET cluster_id = '&lt;other cluster id&gt;' WHERE namespace IN ('ns-a', 'ns-b');
+UPDATE zz_dba_operator.managed_users SET cluster_id = '&lt;other cluster id&gt;' WHERE namespace IN ('ns-a', 'ns-b');
+</pre>
 
 If the operator cannot tell whether the owner still exists, as when its
 namespace is not watched, the name is not taken and
