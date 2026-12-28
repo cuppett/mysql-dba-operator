@@ -11,6 +11,10 @@ original v1alpha1 API, conformant to the OpenShift API conventions
 for the full rationale). There is **no conversion path** from v1alpha1:
 existing resources must be recreated from manifests.
 
+See [Changes in v0.3.0](#changes-in-v030), and
+[running on a shared cluster](docs/shared-clusters.md) for who should be able to
+do what, with installable examples.
+
 ## Design highlights
 
 * **No admission webhook server.** Everything the old webhook validated
@@ -40,6 +44,11 @@ for use with this operator by defining an <code>AdminConnection</code>. To
 share one between namespaces, create it, with the Secrets it names, in the
 operator's <a href="#namespaces">admin namespace</a>. An
 <code>AdminConnection</code> anywhere else serves its own namespace only.
+
+<strong>Creating or editing an <code>AdminConnection</code> is a privileged
+right.</strong> It chooses which server receives the credentials it references,
+so anyone who can create one can send the value of any Secret in that namespace
+to a server they control. Grant it only to people who may read those Secrets.
 
 Sample:
 
@@ -83,7 +92,14 @@ The operator's own sessions use <code>utf8mb4</code> and keep the server's
 so that passwords reach the server exactly as given. If a session does not
 keep these settings, for instance behind a proxy that drops them, the
 connection is refused: nothing is run on it, and
-<code>status.message</code> says why.
+<code>status.message</code> says why. A proxy which moves statements between
+server sessions is not supported, because the check is per connection.
+
+The operator connects with TLS mode <code>preferred</code>: it uses TLS if the
+server offers it, does <strong>not</strong> verify the certificate, and falls
+back to plaintext, so it does not protect against an active attacker on the
+network. This is separate from <code>tlsOptions</code> on a
+<code>DatabaseUser</code>, which sets what the server requires of that account.
 
 <code>allowedNamespaces</code> enables usage of the admin connection for
 provisioning only where desired. The namespace containing the
@@ -94,7 +110,8 @@ namespace names or a prefix
 pattern with a single trailing <code>*</code> — enforced by CEL at admission.
 A bare <code>*</code> (allow all namespaces) is deliberately not expressible;
 grant namespace-wide access by listing each namespace or by pinning
-down the set of prefixes that need it.
+down the set of prefixes that need it. A prefix pattern is only as strong as
+control over creating namespaces with that prefix.
 
 With each <code>AdminConnection</code> an administrative database is created and
 updated to track the objects provisioned with this operator. This
@@ -143,7 +160,9 @@ A name stays with the resource it is recorded for while that resource exists,
 even if the database or account is dropped on the server by hand: only its
 owner makes it again, and another resource cannot create or rename to it. It is
 reported as any database or account of another owner is, and gets the name
-once the owner is gone.
+once the owner is gone. Owners are looked for in the operator's own cluster
+only, so this does not keep a name from the operator of another cluster using
+the same server.
 
 If the operator cannot tell whether the owner still exists, as when its
 namespace is not watched, the name is not taken and
@@ -272,13 +291,6 @@ plus its number of <code>_</code> characters is more than 64 cannot be granted
 for it alone on a server without <code>partial_revokes</code>, and reports
 <code>DatabaseNameTooLong</code>.
 
-> **Upgrading:** grants written by earlier versions are replaced when each
-> user is first reconciled. Users of a database with a name too long to be
-> escaped (see above) lose their grant on it. Before upgrading, move such a
-> database to a shorter name (<code>spec.name</code> cannot be changed, so this
-> means a new Database), or on MySQL enable <code>partial_revokes</code>, which
-> changes how the server reads the names in every grant.
-
 <code>tlsOptions.required</code> applies with or without
 <code>authentication</code>. Removing <code>tlsOptions</code> sets an account
 that was required to use TLS through it back to <code>none</code>. An account
@@ -359,7 +371,8 @@ account named in <code>status.username</code>. Both rules below apply to each:
 | The server is unreachable, its credentials cannot be read, or a query fails (including the DROP) | The resource stays, and the operator retries |
 
 If a server is gone for good, delete its AdminConnection to release the
-resources that refer to it.
+resources that refer to it. A DatabaseUser reporting <code>AccountUnclear</code>
+also stays until an administrator has resolved it.
 
 Dropping a database also removes every database-level grant on it, including
 grants made outside the operator, so that a later database of the same name
@@ -420,6 +433,12 @@ other namespace is refused.
 | <code>--admin-namespace</code> | The admin namespace. Defaults to the operator's own, from the <code>NAMESPACE</code> variable the deployment sets through the Downward API, else from the service account. |
 | <code>--watch-namespaces</code> | Comma separated namespaces to serve. Empty (the default) means all. The admin namespace is always included. |
 
+[Running on a shared cluster](docs/shared-clusters.md) covers who should be
+able to do what, prefix patterns, restricting the operator's egress, and two
+installable examples:
+[a shared cluster](config/examples/shared-cluster/) and
+[permissions bound namespace by namespace](config/examples/namespaced-install/).
+
 ## Secrets and permissions
 
 ### How Secrets are read
@@ -465,7 +484,60 @@ by <code>RoleBinding</code> in the admin namespace and each watched namespace
 in place of the <code>ClusterRoleBinding</code>. Create a namespace's binding
 before adding it to <code>--watch-namespaces</code>: the operator does not
 start without access to every namespace it watches.
-<code>metrics-auth-role</code> stays bound cluster-wide.
+<code>metrics-auth-role</code> stays bound cluster-wide. For leader election the
+operator also has a <code>Role</code> in its own namespace, for Leases and
+events.
+
+For people there are <code>adminconnection-editor-role</code>,
+<code>app-team-role</code> and <code>viewer-role</code>, none of which is
+<a href="docs/shared-clusters.md#roles-for-people">bound by the install</a>.
+
+## Changes in v0.3.0
+
+* An <code>AdminConnection</code> is shared only from the admin namespace;
+  references to any third namespace are refused.
+* <code>--admin-namespace</code> and <code>--watch-namespaces</code> are new.
+* A prefix pattern in <code>allowedNamespaces</code> may end in a dash, as
+  <code>team-a-*</code> does.
+* A password Secret you supply is only read, and is no longer deleted with its
+  <code>DatabaseUser</code>.
+* A Secret that goes missing after its password was applied is replaced only if
+  <code>generate</code> is set.
+* An empty password is refused, and no account is created without one.
+* A <code>DatabaseUser</code> with no <code>authentication</code>, or with a
+  password plugin such as <code>caching_sha2_password</code> and no
+  <code>secretRef</code>, is refused until it has one; an existing account is
+  left as it is.
+* While its resource exists, the resource recorded as owning a database or
+  account name keeps it, and another resource naming it is refused.
+* Grants apply only to the named database. Each account's database-level grants
+  are kept equal to <code>databasePermissions</code>, so others are revoked;
+  table and server-wide grants are left alone.
+* A grant needs a <code>Database</code> that uses the same
+  <code>AdminConnection</code> as the <code>DatabaseUser</code>.
+* A database whose escaped name is over 64 characters cannot be granted.
+* Deleting a resource waits while its server cannot be reached or the drop
+  fails; delete the <code>AdminConnection</code> to release it.
+* <code>tlsOptions</code> applies with or without
+  <code>authentication</code>.
+* <code>characterSet</code> and <code>collate</code> may each be given alone, and
+  removing both restores the server's defaults.
+* Every resource is checked against its server about every 10 minutes.
+* The operator waits at most 15s to connect, 30s for a statement and 5m for
+  DROP or ALTER DATABASE, and leaves a server that did not answer alone for 30s.
+* The operator turns <code>NO_BACKSLASH_ESCAPES</code> off in its sessions and
+  refuses a connection that does not keep its settings.
+* Statements are not logged, and <code>status.grants</code> omits the
+  authentication part of a grant.
+* After an interrupted rename that left both names in place, the user reports
+  <code>AccountUnclear</code> until an administrator drops one.
+* The operator's RBAC is narrower, with the metrics permissions in
+  <code>metrics-auth-role</code> and no ConfigMap access for leader election.
+* <code>database-editor-role</code> and <code>databaseuser-editor-role</code> are
+  replaced by <code>app-team-role</code>; <code>adminconnection-viewer-role</code>,
+  <code>database-viewer-role</code> and <code>databaseuser-viewer-role</code> by
+  <code>viewer-role</code>.
+* <code>\</code> is no longer accepted in database names.
 
 ## Development & Testing
 
