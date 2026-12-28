@@ -3,11 +3,13 @@ package manifests
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 
 	manifest "github.com/cuppett/mysql-dba-operator/test/render"
 )
@@ -38,6 +40,30 @@ func convert(t *testing.T, object unstructured.Unstructured, into any) {
 	t.Helper()
 	if err := manifest.Into(object, into); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMetricsServiceSelectsTheManager(t *testing.T) {
+	directory := filepath.Join("config", "default")
+	manager := deployment(t, directory)
+	var services []v1.Service
+	for _, object := range render(t, directory) {
+		if object.GetKind() == "Service" && strings.HasSuffix(object.GetName(), "metrics-service") {
+			var service v1.Service
+			convert(t, object, &service)
+			services = append(services, service)
+		}
+	}
+	if len(services) != 1 {
+		t.Fatalf("found %d metrics Services", len(services))
+	}
+
+	service := services[0]
+	selector := labels.SelectorFromSet(service.Spec.Selector)
+	pod := labels.Set(manager.Spec.Template.Labels)
+	if service.Namespace != manager.Namespace || selector.Empty() || !selector.Matches(pod) {
+		t.Errorf("the Service %s/%s selects %q; the manager's pod in %s is labelled %q",
+			service.Namespace, service.Name, selector, manager.Namespace, pod)
 	}
 }
 
