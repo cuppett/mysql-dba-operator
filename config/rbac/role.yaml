@@ -8,6 +8,7 @@ rules:
   - ""
   resources:
   - configmaps
+  - secrets
   verbs:
   - create
   - get
@@ -16,18 +17,10 @@ rules:
   - update
   - watch
 - apiGroups:
-  - ""
-  resources:
-  - secrets
-  verbs:
-  - create
-  - get
-  - list
-  - watch
-- apiGroups:
   - mysql.apps.cuppett.dev
   resources:
   - adminconnections
+  - connections
   verbs:
   - get
   - list
@@ -36,6 +29,8 @@ rules:
   - mysql.apps.cuppett.dev
   resources:
   - adminconnections/status
+  - connections/finalizers
+  - connections/status
   - databases/finalizers
   - databases/status
   - databaseusers/finalizers
