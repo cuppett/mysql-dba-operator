@@ -2,10 +2,11 @@ package controller
 
 // An AdminConnection is used from its own namespace, or, when it is in the
 // admin namespace, from the namespaces it lists. The suite's admin namespace is
-// "default".
+// "mysql-dba-operator-admin".
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -20,7 +21,7 @@ import (
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
 
-const adminNamespace = "default"
+const adminNamespace = "mysql-dba-operator-admin"
 
 // validCondition fetches the object and returns its Valid condition and status
 // message.
@@ -76,7 +77,7 @@ var _ = Describe("Where an AdminConnection is used from", func() {
 		user := createUser(tenant, "unlisted-user", refTo(admin))
 
 		condition, _ := waitForRefusal(database)
-		Expect(condition.Message).To(ContainSubstring(`the admin namespace "default"`))
+		Expect(condition.Message).To(ContainSubstring(fmt.Sprintf("the admin namespace %q", adminNamespace)))
 		waitForRefusal(user)
 		Expect(databaseOnServer(server, "central_unlisted")).To(BeFalse())
 		Expect(userOnServer(server, "unlisted-user")).To(BeFalse())

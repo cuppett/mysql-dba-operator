@@ -101,7 +101,7 @@ func (f *tcpFront) adminConnection(uid string) *mysqlv2alpha1.AdminConnection {
 	number, err := strconv.Atoi(port)
 	Expect(err).ToNot(HaveOccurred())
 	return &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{Name: uid, Namespace: "default", UID: types.UID(uid)},
+		ObjectMeta: metav1.ObjectMeta{Name: uid, Namespace: adminNamespace, UID: types.UID(uid)},
 		Spec:       mysqlv2alpha1.AdminConnectionSpec{Host: host, Port: int32(number)},
 	}
 }
