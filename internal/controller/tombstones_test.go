@@ -1,0 +1,350 @@
+package controller
+
+// The ownership lifecycle this chunk adds: deletion leaves a tombstone bound to
+// the owning namespace, only that namespace may take the name again, rows of
+// another cluster are invisible, and a legacy ledger migrates in place.
+
+import (
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"gorm.io/gorm"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
+	"github.com/cuppett/mysql-dba-operator/orm"
+)
+
+// databaseSays fetches the Database and returns its status message.
+func databaseSays(c *isolatedCluster, database *mysqlv2alpha1.Database) string {
+	GinkgoHelper()
+	got := &mysqlv2alpha1.Database{}
+	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(database), got)).To(Succeed())
+	return got.Status.Message
+}
+
+// userSays fetches the DatabaseUser and returns its status message.
+func userSays(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser) string {
+	GinkgoHelper()
+	got := &mysqlv2alpha1.DatabaseUser{}
+	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(user), got)).To(Succeed())
+	return got.Status.Message
+}
+
+// addDatabase creates a Database in the cluster's fake API, in the given
+// namespace, pointing at the cluster's AdminConnection.
+func addDatabase(c *isolatedCluster, namespace, resourceName, uid, dbName string) *mysqlv2alpha1.Database {
+	GinkgoHelper()
+	database := isolatedDatabase(resourceName, dbName)
+	database.Namespace = namespace
+	database.UID = types.UID(uid)
+	database.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{Namespace: isolatedNamespace, Name: "server"}
+	Expect(c.client.Create(ctx, database)).To(Succeed())
+	return database
+}
+
+// addUser creates a DatabaseUser in the cluster's fake API, in the given
+// namespace, with no name in its status yet (so it asks to claim one).
+func addUser(c *isolatedCluster, namespace, resourceName, uid, username string) *mysqlv2alpha1.DatabaseUser {
+	GinkgoHelper()
+	user := isolatedUser(username)
+	user.Namespace = namespace
+	user.UID = types.UID(uid)
+	user.Status.Username = ""
+	user.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{Namespace: isolatedNamespace, Name: "server"}
+	Expect(c.client.Create(ctx, user)).To(Succeed())
+	return user
+}
+
+// allow lets the cluster's AdminConnection be used from the namespaces given.
+func allow(c *isolatedCluster, namespaces ...string) {
+	GinkgoHelper()
+	changeAdminConnection(c, func(spec *mysqlv2alpha1.AdminConnectionSpec) {
+		spec.AllowedNamespaces = namespaces
+	})
+}
+
+// legacyLedger drops the ledger tables and recreates them in the pre-cluster-id
+// shape, returning a cleanup that restores the current shape for later specs.
+func legacyLedger(server *gorm.DB) {
+	GinkgoHelper()
+	execSQL(server, "DROP TABLE IF EXISTS "+orm.DatabaseName+".managed_databases")
+	execSQL(server, "DROP TABLE IF EXISTS "+orm.DatabaseName+".managed_users")
+	execSQL(server, "CREATE TABLE "+orm.DatabaseName+".managed_databases ("+
+		"uuid varchar(36) NOT NULL, namespace varchar(64), name varchar(64), database_name varchar(64), "+
+		"created_at datetime(3), updated_at datetime(3), PRIMARY KEY (uuid))")
+	execSQL(server, "CREATE TABLE "+orm.DatabaseName+".managed_users ("+
+		"uuid varchar(36) NOT NULL, namespace varchar(64), name varchar(64), username varchar(32), "+
+		"created_at datetime(3), updated_at datetime(3), PRIMARY KEY (uuid))")
+	DeferCleanup(func() {
+		execSQL(server, "DROP TABLE IF EXISTS "+orm.DatabaseName+".managed_databases")
+		execSQL(server, "DROP TABLE IF EXISTS "+orm.DatabaseName+".managed_users")
+		Expect(orm.MigrateLedger(server, testClusterID)).To(Succeed())
+	})
+}
+
+var _ = Describe("Tombstones and cluster identity", func() {
+
+	It("T1: refuses an existing database with no row for this cluster", func() {
+		server := serverDB()
+		const name = "unclaimed_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+		// A database made outside the operator, with no ledger row.
+		createTable(server, name)
+
+		database := isolatedDatabase("asker", name)
+		cluster := newIsolatedCluster(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		Expect(databaseSays(cluster, database)).To(Equal(messageNoPermission))
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		Expect(orm.DatabaseRecords(server, testClusterID, name)).To(BeEmpty())
+	})
+
+	It("T2: a deleted database's name is kept for its namespace against another", func() {
+		server := serverDB()
+		const name = "tombstoned_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		owner := isolatedDatabase("ts-owner", name)
+		cluster := newIsolatedCluster(owner)
+		allow(cluster, otherTenant)
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+
+		cluster.deleteResource(owner)
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(cluster.gone(owner)).To(BeTrue())
+		Expect(databaseOnServer(server, name)).To(BeFalse())
+
+		key := orm.TombstoneKey(testClusterID, name)
+		rows, err := orm.DatabaseRows(server, testClusterID, key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows[key].Namespace).To(Equal(isolatedNamespace))
+		Expect(rows[key].Name).To(Equal("ts-owner"))
+
+		// Another namespace asks for the same name: refused, nothing made, the
+		// tombstone untouched.
+		other := addDatabase(cluster, otherTenant, "ts-other", "database-ts-other", name)
+		Expect(cluster.reconcile(other)).To(Succeed())
+		Expect(databaseSays(cluster, other)).To(Equal(messageNoPermission))
+		Expect(databaseOnServer(server, name)).To(BeFalse())
+		after, err := orm.DatabaseRows(server, testClusterID, key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(after[key].Namespace).To(Equal(isolatedNamespace))
+		Expect(after[key].Uuid).To(Equal(key))
+	})
+
+	It("T2: a deleted user's name is kept for its namespace against another", func() {
+		server := serverDB()
+		const name = "tombstoned-user"
+		DeferCleanup(forgetOnServer, server, []string{}, []string{name})
+
+		owner := isolatedUser(name)
+		cluster := newIsolatedCluster(owner)
+		allow(cluster, otherTenant)
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(userOnServer(server, name)).To(BeTrue())
+
+		cluster.deleteResource(cluster.fetch(owner))
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(cluster.gone(owner)).To(BeTrue())
+		Expect(userOnServer(server, name)).To(BeFalse())
+
+		key := orm.TombstoneKey(testClusterID, name)
+		rows, err := orm.UserRows(server, testClusterID, key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows[key].Namespace).To(Equal(isolatedNamespace))
+
+		other := addUser(cluster, otherTenant, "ts-other-user", "user-ts-other", name)
+		Expect(cluster.reconcile(other)).To(Succeed())
+		Expect(userSays(cluster, other)).To(Equal(messageInvalidUsername))
+		Expect(userOnServer(server, name)).To(BeFalse())
+		after, err := orm.UserRows(server, testClusterID, key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(after[key].Namespace).To(Equal(isolatedNamespace))
+	})
+
+	It("T3: recreating in the same namespace claims the tombstone, keeping created_at", func() {
+		server := serverDB()
+		const name = "resumed_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		first := isolatedDatabase("resume-obj", name)
+		cluster := newIsolatedCluster(first)
+		Expect(cluster.reconcile(first)).To(Succeed())
+		firstRows, err := orm.DatabaseRows(server, testClusterID, string(first.UID))
+		Expect(err).ToNot(HaveOccurred())
+		firstCreated := firstRows[string(first.UID)].CreatedAt
+
+		cluster.deleteResource(first)
+		Expect(cluster.reconcile(first)).To(Succeed())
+		key := orm.TombstoneKey(testClusterID, name)
+		tsRows, err := orm.DatabaseRows(server, testClusterID, key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(tsRows[key].CreatedAt).To(BeTemporally("~", firstCreated, time.Second))
+
+		// A new object, same namespace and name, new UID.
+		second := addDatabase(cluster, isolatedNamespace, "resume-obj", "database-resume-second", name)
+		Expect(cluster.reconcile(second)).To(Succeed())
+		Expect(cluster.reconcile(second)).To(Succeed())
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		Expect(databaseSays(cluster, second)).To(Equal(messageInSync))
+
+		// The tombstone is gone; the new owner row carries the new UID, the
+		// local cluster id, and the tombstone's created_at.
+		gone, err := orm.DatabaseRows(server, testClusterID, key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(gone).ToNot(HaveKey(key))
+		ownerRows, err := orm.DatabaseRows(server, testClusterID, string(second.UID))
+		Expect(err).ToNot(HaveOccurred())
+		owner := ownerRows[string(second.UID)]
+		Expect(owner.ClusterId).To(Equal(testClusterID))
+		Expect(owner.Namespace).To(Equal(isolatedNamespace))
+		Expect(owner.CreatedAt).To(BeTemporally("~", firstCreated, time.Second))
+	})
+
+	It("T6: rows of another cluster are invisible, never blocking or removed", func() {
+		server := serverDB()
+		const name = "shared_cluster_db"
+		const otherCluster = "99999999-8888-7777-6666-555555555555"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		// A row written by another cluster, for a resource of that cluster.
+		foreign := orm.ManagedDatabase{
+			Uuid: "foreign-uid", ClusterId: otherCluster,
+			Namespace: isolatedNamespace, Name: "foreign-obj", DatabaseName: name,
+		}
+		Expect(server.Create(&foreign).Error).To(Succeed())
+
+		// This operator's resource takes the name: the foreign row neither
+		// blocks it nor is removed by recording.
+		local := isolatedDatabase("local-obj", name)
+		cluster := newIsolatedCluster(local)
+		Expect(cluster.reconcile(local)).To(Succeed())
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		Expect(cluster.adminConnection.DatabaseRecorded(server, testClusterID, local)).To(BeTrue())
+		still, err := orm.DatabaseRows(server, otherCluster, "foreign-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(still).To(HaveKey("foreign-uid"))
+
+		// The inverse: a reconciler of the other cluster sees its own row as
+		// ownership of the surviving database, and not this cluster's row.
+		foreignObj := addDatabase(cluster, isolatedNamespace, "foreign-obj", "foreign-uid", name)
+		other := &DatabaseReconciler{
+			Client: cluster.client, Scheme: cluster.databases.Scheme, Connections: cluster.databases.Connections,
+			AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: otherCluster,
+		}
+		Expect(cluster.adminConnection.DatabaseRecorded(server, otherCluster, foreignObj)).To(BeTrue())
+		Expect(cluster.adminConnection.DatabaseRecorded(server, otherCluster, local)).To(BeFalse())
+		_, err = other.Reconcile(ctx, requestFor(foreignObj))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(databaseSays(cluster, foreignObj)).To(Equal(messageInSync))
+		// And this cluster still owns its own row, not the foreign one.
+		Expect(cluster.adminConnection.DatabaseRecorded(server, testClusterID, local)).To(BeTrue())
+	})
+
+	It("T7: migrates a legacy ledger in place, stamps the cluster id, and is idempotent", func() {
+		server := serverDB()
+		const name = "legacy_db"
+		legacyLedger(server)
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+		execSQL(server, "INSERT INTO "+orm.DatabaseName+".managed_databases "+
+			"(uuid, namespace, name, database_name, created_at, updated_at) VALUES "+
+			"('legacy-uid', '"+isolatedNamespace+"', 'legacy-obj', '"+name+"', NOW(3), NOW(3))")
+		execSQL(server, "INSERT INTO "+orm.DatabaseName+".managed_users "+
+			"(uuid, namespace, name, username, created_at, updated_at) VALUES "+
+			"('legacy-user-uid', '"+isolatedNamespace+"', 'legacy-user', 'legacy-user', NOW(3), NOW(3))")
+
+		Expect(orm.MigrateLedger(server, "A")).To(Succeed())
+
+		// The column exists and every legacy row carries A.
+		dbRows, err := orm.DatabaseRows(server, "A", "legacy-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(dbRows["legacy-uid"].ClusterId).To(Equal("A"))
+		userRows, err := orm.UserRows(server, "A", "legacy-user-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(userRows["legacy-user-uid"].ClusterId).To(Equal("A"))
+
+		// The operator reconciles an object whose legacy row matches as owner.
+		createTable(server, name)
+		cluster := newIsolatedCluster()
+		cluster.databases.ClusterID = "A"
+		database := addDatabase(cluster, isolatedNamespace, "legacy-obj", "legacy-uid", name)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		Expect(databaseSays(cluster, database)).To(Equal(messageInSync))
+		Expect(cluster.adminConnection.DatabaseRecorded(server, "A", database)).To(BeTrue())
+
+		// A second run changes nothing.
+		Expect(orm.MigrateLedger(server, "A")).To(Succeed())
+		again, err := orm.DatabaseRows(server, "A", "legacy-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(again["legacy-uid"].ClusterId).To(Equal("A"))
+		Expect(orm.DatabaseRecords(server, "A", name)).To(HaveLen(1))
+	})
+
+	It("T7b: a shared legacy server is partitioned by reassignment", func() {
+		server := serverDB()
+		const shared, owned = "shared_db", "a_db"
+		legacyLedger(server)
+		DeferCleanup(forgetOnServer, server, []string{shared, owned}, []string{})
+		// Legacy rows: cluster B owns shared_db (team-b), cluster A owns a_db (team-a).
+		execSQL(server, "INSERT INTO "+orm.DatabaseName+".managed_databases "+
+			"(uuid, namespace, name, database_name, created_at, updated_at) VALUES "+
+			"('b-uid', 'team-b', 'b-obj', '"+shared+"', NOW(3), NOW(3))")
+		execSQL(server, "INSERT INTO "+orm.DatabaseName+".managed_databases "+
+			"(uuid, namespace, name, database_name, created_at, updated_at) VALUES "+
+			"('a-uid', 'team-a', 'a-obj', '"+owned+"', NOW(3), NOW(3))")
+		createTable(server, shared)
+		createTable(server, owned)
+
+		// Cluster A upgrades first: every legacy row becomes A's.
+		Expect(orm.MigrateLedger(server, "A")).To(Succeed())
+		Expect(orm.DatabaseRecords(server, "A", shared)).To(HaveLen(1))
+		Expect(orm.DatabaseRecords(server, "B", shared)).To(BeEmpty())
+
+		clusterA := newIsolatedCluster()
+		clusterA.databases.ClusterID = "A"
+		allow(clusterA, "team-a")
+		clusterB := newIsolatedCluster()
+		clusterB.databases.ClusterID = "B"
+		allow(clusterB, "team-b")
+
+		// B's Database over its surviving database is refused; nothing dropped.
+		bObj := addDatabase(clusterB, "team-b", "b-obj", "b-uid", shared)
+		Expect(clusterB.reconcile(bObj)).To(Succeed())
+		Expect(databaseSays(clusterB, bObj)).To(Equal(messageNoPermission))
+		Expect(databaseOnServer(server, shared)).To(BeTrue())
+
+		// B's finalizer drops nothing.
+		clusterB.deleteResource(bObj)
+		Expect(clusterB.reconcile(bObj)).To(Succeed())
+		Expect(clusterB.gone(bObj)).To(BeTrue())
+		Expect(databaseOnServer(server, shared)).To(BeTrue())
+		bTs, err := orm.DatabaseRows(server, "B", orm.TombstoneKey("B", shared))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(bTs).To(BeEmpty())
+
+		// A cannot adopt B's database either: UID mismatch on an existing database.
+		asker := addDatabase(clusterA, "team-a", "a-asker", "a-asker-uid", shared)
+		Expect(clusterA.reconcile(asker)).To(Succeed())
+		Expect(databaseSays(clusterA, asker)).To(Equal(messageNoPermission))
+		Expect(databaseOnServer(server, shared)).To(BeTrue())
+
+		// A row whose Kubernetes object does not exist in A keeps nothing: with
+		// the database gone, another resource in A takes the name.
+		execSQL(server, "DROP DATABASE "+owned)
+		taker := addDatabase(clusterA, "team-a", "a-taker", "a-taker-uid", owned)
+		Expect(clusterA.reconcile(taker)).To(Succeed())
+		Expect(databaseOnServer(server, owned)).To(BeTrue())
+		Expect(clusterA.adminConnection.DatabaseRecorded(server, "A", taker)).To(BeTrue())
+
+		// The documented reassignment hands B's rows back to B.
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET cluster_id = 'B' WHERE namespace IN ('team-b')")
+		bAgain := addDatabase(clusterB, "team-b", "b-obj", "b-uid", shared)
+		Expect(clusterB.reconcile(bAgain)).To(Succeed())
+		Expect(databaseSays(clusterB, bAgain)).To(Equal(messageInSync))
+		Expect(clusterB.adminConnection.DatabaseRecorded(server, "B", bAgain)).To(BeTrue())
+	})
+})

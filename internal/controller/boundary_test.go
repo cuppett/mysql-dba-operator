@@ -157,6 +157,25 @@ func TestSetupWithManagerValidatesNamespaces(t *testing.T) {
 	}
 }
 
+func TestSetupWithManagerRequiresClusterID(t *testing.T) {
+	// The ledger-using reconcilers refuse to start without a cluster identity,
+	// once the namespaces are valid. The check runs before mgr is used.
+	database := &DatabaseReconciler{
+		Client: nil, Scheme: scheme.Scheme, Log: logr.Discard(),
+		AdminNamespace: "admin-ns", OperatorNamespace: testOwnNamespace,
+	}
+	if err := database.SetupWithManager(nil); !errors.Is(err, errNoClusterID) {
+		t.Fatalf("Database without cluster id: error = %v, want %v", err, errNoClusterID)
+	}
+	user := &DatabaseUserReconciler{
+		Client: nil, Scheme: scheme.Scheme, Log: logr.Discard(),
+		AdminNamespace: "admin-ns", OperatorNamespace: testOwnNamespace,
+	}
+	if err := user.SetupWithManager(nil); !errors.Is(err, errNoClusterID) {
+		t.Fatalf("DatabaseUser without cluster id: error = %v, want %v", err, errNoClusterID)
+	}
+}
+
 func TestReconcileSkipsOperatorNamespaceBeforeAnyGet(t *testing.T) {
 	for _, tc := range namespaceReconcilerCases() {
 		t.Run(tc.name, func(t *testing.T) {
