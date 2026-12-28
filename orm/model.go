@@ -200,6 +200,14 @@ func ReadGrantNaming(gormDB *gorm.DB) (GrantNaming, error) {
 	return naming, nil
 }
 
+// DatabaseRowGone reports whether the Kubernetes resource recorded by a ledger
+// row is gone or has been replaced, so a resource of the row's own namespace
+// may resume the name. An error means that could not be determined.
+type DatabaseRowGone func(ManagedDatabase) (bool, error)
+
+// UserRowGone is DatabaseRowGone for a user ledger row.
+type UserRowGone func(ManagedUser) (bool, error)
+
 // DatabaseRecords returns this cluster's ledger rows for a database name. The
 // column's collation may ignore case, so compare DatabaseName before relying on
 // a row.
@@ -302,11 +310,13 @@ func DeleteUserRows(gormDB *gorm.DB, clusterID string, keys ...string) error {
 }
 
 // RecordDatabase writes record and removes every other claim on its database
-// name that nameFree has let go: a stale row of a resource since gone, and the
-// tombstone of this resource's own namespace (the claim). A tombstone of another
-// namespace is never removed — it keeps the name against this resource. Call it
-// only when the name is proven free: just after creating the database, or while
-// it does not exist. sameName reports whether a recorded name is this database.
+// name that nameFree has let go: a same-namespace row whose resource is gone or
+// replaced (including a tombstone, which is claimed), and this resource's own
+// earlier keys. A row of another namespace is never claimed, replaced or
+// removed — regardless of whether its Kubernetes object still exists — because
+// a leftover row binds the name to the namespace recorded in it. Call it only
+// when the name is proven free: just after creating the database, or while it
+// does not exist. sameName reports whether a recorded name is this database.
 // own lists further keys of the same resource, whose rows are kept.
 func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, sameName func(string) bool, own ...string) error {
 	others, err := DatabaseRecords(gormDB, clusterID, record.DatabaseName)
@@ -315,9 +325,9 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 	}
 	record.ClusterId = clusterID
 
-	// The claim: a tombstone of this namespace is taken over. Its created_at
-	// carries to the row written now; when that row is an intent note, the
-	// owner row written after it inherits the note's in turn.
+	// The claim: a tombstone or stale row of this namespace is taken over. Its
+	// created_at carries to the row written now; when that row is an intent
+	// note, the owner row written after it inherits the note's in turn.
 	var claimed, stale []string
 	createdAt := time.Time{}
 	inherit := func(row ManagedDatabase) {
@@ -329,20 +339,21 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 		if other.Uuid == record.Uuid || !sameName(other.DatabaseName) {
 			continue
 		}
+		if other.Namespace != record.Namespace {
+			// Another namespace's row keeps the name for its namespace.
+			continue
+		}
 		if IsTombstoneKey(other.Uuid) {
-			if other.Namespace == record.Namespace {
-				claimed = append(claimed, other.Uuid)
-				inherit(other)
-			}
+			claimed = append(claimed, other.Uuid)
+			inherit(other)
 			continue
 		}
 		if slices.Contains(own, other.Uuid) {
-			if other.Namespace == record.Namespace {
-				inherit(other)
-			}
+			inherit(other)
 			continue
 		}
 		stale = append(stale, other.Uuid)
+		inherit(other)
 	}
 
 	// Real timestamps: Save() updates first, and MySQL 9.x strict mode rejects
@@ -366,7 +377,9 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 }
 
 // RecordUser writes record and removes every other claim on its user name that
-// nameFree has let go, as RecordDatabase. Call it only when the name is proven
+// nameFree has let go, as RecordDatabase: only this resource's own keys and
+// same-namespace rows (tombstone or stale owner row) are removed; a row of
+// another namespace is never touched. Call it only when the name is proven
 // free: just after creating or renaming the user, or while it does not exist.
 // own lists further keys of the same resource, whose rows are kept.
 func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...string) error {
@@ -387,20 +400,21 @@ func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...st
 		if other.Uuid == record.Uuid || other.Username != record.Username {
 			continue
 		}
+		if other.Namespace != record.Namespace {
+			// Another namespace's row keeps the name for its namespace.
+			continue
+		}
 		if IsTombstoneKey(other.Uuid) {
-			if other.Namespace == record.Namespace {
-				claimed = append(claimed, other.Uuid)
-				inherit(other)
-			}
+			claimed = append(claimed, other.Uuid)
+			inherit(other)
 			continue
 		}
 		if slices.Contains(own, other.Uuid) {
-			if other.Namespace == record.Namespace {
-				inherit(other)
-			}
+			inherit(other)
 			continue
 		}
 		stale = append(stale, other.Uuid)
+		inherit(other)
 	}
 
 	if createdAt.IsZero() {

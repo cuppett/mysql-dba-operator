@@ -81,14 +81,30 @@ func (c *contested) refused(message string) {
 	Expect(c.cluster.reconcile(c.other)).To(Succeed())
 	Expect(c.exists()).To(BeFalse())
 	Expect(c.cluster.client.Get(ctx, client.ObjectKeyFromObject(c.other), c.other)).To(Succeed())
-	said := ""
+	Expect(c.said()).To(Equal(message))
+}
+
+// refusedKeeps checks the other one is refused, nothing is made, and its status
+// names the namespace whose leftover row keeps the name.
+func (c *contested) refusedKeeps(namespace string) {
+	GinkgoHelper()
+	Expect(c.cluster.reconcile(c.other)).To(Succeed())
+	Expect(c.exists()).To(BeFalse())
+	said := c.said()
+	Expect(said).To(ContainSubstring(namespace))
+	Expect(said).To(ContainSubstring("ownership ledger"))
+}
+
+func (c *contested) said() string {
+	GinkgoHelper()
+	Expect(c.cluster.client.Get(ctx, client.ObjectKeyFromObject(c.other), c.other)).To(Succeed())
 	switch resource := c.other.(type) {
 	case *mysqlv2alpha1.Database:
-		said = resource.Status.Message
+		return resource.Status.Message
 	case *mysqlv2alpha1.DatabaseUser:
-		said = resource.Status.Message
+		return resource.Status.Message
 	}
-	Expect(said).To(Equal(message))
+	return ""
 }
 
 // takes checks the other one, and expects the name to be its own.
@@ -226,15 +242,23 @@ var _ = Describe("A recorded name", func() {
 		Expect(c.cluster.gone(c.owner)).To(BeTrue())
 	}
 
-	DescribeTable("can be taken once its row is of a resource that is gone",
+	DescribeTable("stays with the namespace of a leftover row once its resource is gone",
 		func(kind string, namespace string, claimed bool, _ string) {
 			c := contestedName(kind, namespace, claimed)
 			release(c)
-			c.takes()
+			if namespace == isolatedNamespace {
+				// Same namespace: the leftover row is the same-namespace resume.
+				c.takes()
+				return
+			}
+			// Another namespace's resource is refused; the leftover row binds
+			// the name to the owner's namespace until an administrator releases it.
+			c.refusedKeeps(isolatedNamespace)
+			c.refusedKeeps(isolatedNamespace)
 		},
 		contestedKinds)
 
-	DescribeTable("can be taken once its owner's namespace and name belong to another object",
+	DescribeTable("stays with the namespace of a leftover row once its namespace and name belong to another object",
 		func(kind string, namespace string, claimed bool, _ string) {
 			c := contestedName(kind, namespace, claimed)
 			release(c)
@@ -242,7 +266,11 @@ var _ = Describe("A recorded name", func() {
 			successor.SetResourceVersion("")
 			successor.SetUID("made-again")
 			Expect(c.cluster.client.Create(ctx, successor)).To(Succeed())
-			c.takes()
+			if namespace == isolatedNamespace {
+				c.takes()
+				return
+			}
+			c.refusedKeeps(isolatedNamespace)
 		},
 		contestedKinds)
 

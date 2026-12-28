@@ -347,4 +347,224 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(databaseSays(clusterB, bAgain)).To(Equal(messageInSync))
 		Expect(clusterB.adminConnection.DatabaseRecorded(server, "B", bAgain)).To(BeTrue())
 	})
+
+	It("T9a: an abandoned database row keeps the name for its namespace after the object is gone", func() {
+		server := serverDB()
+		const name = "abandoned_db"
+		const nsA, nsB = "keep-db-a", "keep-db-b"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		cluster := newIsolatedCluster()
+		allow(cluster, nsA, nsB)
+		owner := addDatabase(cluster, nsA, "abandoned-db-owner", "uid-abandoned-db-owner", name)
+		reconcileAll(cluster, 2, owner)
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		ownerRows, err := orm.DatabaseRows(server, testClusterID, string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		created := ownerRows[string(owner.UID)].CreatedAt
+		Expect(created.IsZero()).To(BeFalse())
+
+		// A's AdminConnection is removed, then A is deleted: the abandon branch
+		// releases the finalizer without dropping the schema or tombstoning,
+		// leaving A's owner row behind.
+		adminConnectionMissing(cluster, owner)
+		freshOwner := &mysqlv2alpha1.Database{}
+		Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(owner), freshOwner)).To(Succeed())
+		cluster.deleteResource(freshOwner)
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(cluster.gone(owner)).To(BeTrue())
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		key := orm.TombstoneKey(testClusterID, name)
+		rows, err := orm.DatabaseRows(server, testClusterID, string(owner.UID), key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(string(owner.UID)))
+		Expect(rows).ToNot(HaveKey(key))
+
+		// Dropped on the server directly: the leftover row still keeps the name.
+		execSQL(server, "DROP DATABASE `"+name+"`")
+		askerCluster := newIsolatedCluster()
+		allow(askerCluster, nsA, nsB)
+		asker := addDatabase(askerCluster, nsB, "abandoned-db-asker", "uid-abandoned-db-asker", name)
+		reconcileAll(askerCluster, 2, asker)
+		Expect(databaseSays(askerCluster, asker)).To(ContainSubstring(nsA))
+		Expect(databaseSays(askerCluster, asker)).To(ContainSubstring("ownership ledger"))
+		Expect(databaseOnServer(server, name)).To(BeFalse())
+		Expect(askerCluster.adminConnection.DatabaseRecorded(server, testClusterID, asker)).To(BeFalse())
+		rows, err = orm.DatabaseRows(server, testClusterID, string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(string(owner.UID)))
+		Expect(rows[string(owner.UID)].Namespace).To(Equal(nsA))
+
+		// A new resource in A's namespace resumes the name, carrying created_at.
+		resumer := addDatabase(askerCluster, nsA, "abandoned-db-resume", "uid-abandoned-db-resume", name)
+		reconcileAll(askerCluster, 2, resumer)
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		Expect(askerCluster.adminConnection.DatabaseRecorded(server, testClusterID, resumer)).To(BeTrue())
+		got, err := orm.DatabaseRows(server, testClusterID, string(resumer.UID), string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(got).To(HaveKey(string(resumer.UID)))
+		Expect(got).ToNot(HaveKey(string(owner.UID)))
+		Expect(got[string(resumer.UID)].CreatedAt).To(BeTemporally("~", created, time.Second))
+	})
+
+	It("T9a: an abandoned user row keeps the name for its namespace after the account is gone", func() {
+		server := serverDB()
+		const name = "abandoned-user"
+		const nsA, nsB = "keep-user-a", "keep-user-b"
+		DeferCleanup(forgetOnServer, server, []string{}, []string{name})
+
+		cluster := newIsolatedCluster()
+		allow(cluster, nsA, nsB)
+		owner := addUser(cluster, nsA, "abandoned-user-owner", "uid-abandoned-user-owner", name)
+		reconcileAll(cluster, 3, owner)
+		Expect(userOnServer(server, name)).To(BeTrue())
+		ownerRows, err := orm.UserRows(server, testClusterID, string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		created := ownerRows[string(owner.UID)].CreatedAt
+		Expect(created.IsZero()).To(BeFalse())
+
+		adminConnectionMissing(cluster, cluster.fetch(owner))
+		cluster.deleteResource(cluster.fetch(owner))
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(cluster.gone(owner)).To(BeTrue())
+		Expect(userOnServer(server, name)).To(BeTrue())
+		key := orm.TombstoneKey(testClusterID, name)
+		rows, err := orm.UserRows(server, testClusterID, string(owner.UID), key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(string(owner.UID)))
+		Expect(rows).ToNot(HaveKey(key))
+
+		execSQL(server, "DROP USER '"+name+"'")
+		askerCluster := newIsolatedCluster()
+		allow(askerCluster, nsA, nsB)
+		asker := addUser(askerCluster, nsB, "abandoned-user-asker", "uid-abandoned-user-asker", name)
+		reconcileAll(askerCluster, 3, asker)
+		Expect(userSays(askerCluster, asker)).To(ContainSubstring(nsA))
+		Expect(userSays(askerCluster, asker)).To(ContainSubstring("ownership ledger"))
+		Expect(userOnServer(server, name)).To(BeFalse())
+		Expect(askerCluster.adminConnection.UserRecorded(server, testClusterID, asker, name)).To(BeFalse())
+		rows, err = orm.UserRows(server, testClusterID, string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(string(owner.UID)))
+		Expect(rows[string(owner.UID)].Namespace).To(Equal(nsA))
+
+		resumer := addUser(askerCluster, nsA, "abandoned-user-resume", "uid-abandoned-user-resume", name)
+		reconcileAll(askerCluster, 3, resumer)
+		Expect(userOnServer(server, name)).To(BeTrue())
+		Expect(askerCluster.adminConnection.UserRecorded(server, testClusterID, resumer, name)).To(BeTrue())
+		got, err := orm.UserRows(server, testClusterID, string(resumer.UID), string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(got).To(HaveKey(string(resumer.UID)))
+		Expect(got).ToNot(HaveKey(string(owner.UID)))
+		Expect(got[string(resumer.UID)].CreatedAt).To(BeTemporally("~", created, time.Second))
+	})
+
+	It("T9b: an abandoned database row keeps the name while the schema survives", func() {
+		server := serverDB()
+		const name = "abandoned_survives_db"
+		const nsA, nsB = "survive-db-a", "survive-db-b"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		cluster := newIsolatedCluster()
+		allow(cluster, nsA, nsB)
+		owner := addDatabase(cluster, nsA, "survive-db-owner", "uid-survive-db-owner", name)
+		reconcileAll(cluster, 2, owner)
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		execSQL(server, "CREATE TABLE `"+name+"`.kept (v int)")
+		execSQL(server, "INSERT INTO `"+name+"`.kept VALUES (9)")
+		ownerRows, err := orm.DatabaseRows(server, testClusterID, string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		created := ownerRows[string(owner.UID)].CreatedAt
+
+		adminConnectionMissing(cluster, owner)
+		freshOwner := &mysqlv2alpha1.Database{}
+		Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(owner), freshOwner)).To(Succeed())
+		cluster.deleteResource(freshOwner)
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(cluster.gone(owner)).To(BeTrue())
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		key := orm.TombstoneKey(testClusterID, name)
+		rows, err := orm.DatabaseRows(server, testClusterID, string(owner.UID), key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(string(owner.UID)))
+		Expect(rows).ToNot(HaveKey(key))
+
+		askerCluster := newIsolatedCluster()
+		allow(askerCluster, nsA, nsB)
+		// B is refused: the existing schema is not B's.
+		inB := addDatabase(askerCluster, nsB, "survive-db-asker", "uid-survive-db-asker", name)
+		reconcileAll(askerCluster, 2, inB)
+		freshB := &mysqlv2alpha1.Database{}
+		Expect(askerCluster.client.Get(ctx, client.ObjectKeyFromObject(inB), freshB)).To(Succeed())
+		Expect(freshB.Status.Adopted).To(BeFalse())
+		Expect(freshB.Status.Message).To(Equal(messageNoPermission))
+		Expect(askerCluster.adminConnection.DatabaseRecorded(server, testClusterID, inB)).To(BeFalse())
+		Expect(tableCount(server, name)).To(Equal(int64(1)))
+
+		// A resource in A's namespace adopts it per C2's rules.
+		inA := addDatabase(askerCluster, nsA, "survive-db-adopt", "uid-survive-db-adopt", name)
+		reconcileAll(askerCluster, 3, inA, inB)
+		freshA := &mysqlv2alpha1.Database{}
+		Expect(askerCluster.client.Get(ctx, client.ObjectKeyFromObject(inA), freshA)).To(Succeed())
+		Expect(freshA.Status.Adopted).To(BeTrue())
+		Expect(tableCount(server, name)).To(Equal(int64(1)))
+		var value int
+		Expect(server.Raw("SELECT v FROM `" + name + "`.kept").Scan(&value).Error).To(Succeed())
+		Expect(value).To(Equal(9))
+		got, err := orm.DatabaseRows(server, testClusterID, string(inA.UID), string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(got).To(HaveKey(string(inA.UID)))
+		Expect(got).ToNot(HaveKey(string(owner.UID)))
+		Expect(got[string(inA.UID)].CreatedAt).To(BeTemporally("~", created, time.Second))
+	})
+
+	It("T9b: an abandoned user row keeps the name while the account survives", func() {
+		server := serverDB()
+		const name = "abandoned-survives-user"
+		const nsA, nsB = "survive-user-a", "survive-user-b"
+		DeferCleanup(forgetOnServer, server, []string{}, []string{name})
+
+		cluster := newIsolatedCluster()
+		allow(cluster, nsA, nsB)
+		owner := addUser(cluster, nsA, "survive-user-owner", "uid-survive-user-owner", name)
+		reconcileAll(cluster, 3, owner)
+		Expect(userOnServer(server, name)).To(BeTrue())
+		ownerRows, err := orm.UserRows(server, testClusterID, string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		created := ownerRows[string(owner.UID)].CreatedAt
+
+		adminConnectionMissing(cluster, cluster.fetch(owner))
+		cluster.deleteResource(cluster.fetch(owner))
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(cluster.gone(owner)).To(BeTrue())
+		Expect(userOnServer(server, name)).To(BeTrue())
+		key := orm.TombstoneKey(testClusterID, name)
+		rows, err := orm.UserRows(server, testClusterID, string(owner.UID), key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(string(owner.UID)))
+		Expect(rows).ToNot(HaveKey(key))
+
+		askerCluster := newIsolatedCluster()
+		allow(askerCluster, nsA, nsB)
+		secretB := secretIn(askerCluster, nsB, "survive-user-b-secret", "Passw0rd-B-1")
+		inB := addUserWithSecret(askerCluster, nsB, "survive-user-asker", "uid-survive-user-asker", name, secretB)
+		reconcileAll(askerCluster, 3, inB)
+		freshB := askerCluster.fetch(inB)
+		Expect(freshB.Status.Adopted).To(BeFalse())
+		Expect(freshB.Status.Message).To(Equal(messageInvalidUsername))
+		Expect(askerCluster.adminConnection.UserRecorded(server, testClusterID, inB, name)).To(BeFalse())
+		Expect(userOnServer(server, name)).To(BeTrue())
+
+		secretA := secretIn(askerCluster, nsA, "survive-user-a-secret", "Passw0rd-A-1")
+		inA := addUserWithSecret(askerCluster, nsA, "survive-user-adopt", "uid-survive-user-adopt", name, secretA)
+		reconcileAll(askerCluster, 5, inA, inB)
+		freshA := askerCluster.fetch(inA)
+		Expect(freshA.Status.Adopted).To(BeTrue())
+		Expect(askerCluster.adminConnection.UserRecorded(server, testClusterID, inA, name)).To(BeTrue())
+		got, err := orm.UserRows(server, testClusterID, string(inA.UID), string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(got).To(HaveKey(string(inA.UID)))
+		Expect(got).ToNot(HaveKey(string(owner.UID)))
+		Expect(got[string(inA.UID)].CreatedAt).To(BeTemporally("~", created, time.Second))
+	})
 })
