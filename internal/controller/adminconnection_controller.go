@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"slices"
 	"strings"
@@ -59,6 +60,8 @@ type AdminConnectionReconciler struct {
 	// Limits are how long the server is waited for and a failure remembered;
 	// zero fields mean the constants.
 	Limits orm.ConnectionLimits
+	// OperatorNamespace is the operator's own namespace, never reconciled.
+	OperatorNamespace string
 }
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections,verbs=get;list;watch
@@ -75,6 +78,12 @@ type AdminConnectionReconciler struct {
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.7.0/pkg/reconcile
 func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result,
 	err error) {
+
+	// Never reconcile in the operator's own namespace, even if a mapper or a
+	// requeue hands one over.
+	if r.OperatorNamespace != "" && req.Namespace == r.OperatorNamespace {
+		return ctrl.Result{}, nil
+	}
 
 	_ = r.Log.WithValues("AdminConnection", req.NamespacedName)
 
@@ -303,12 +312,18 @@ func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB,
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *AdminConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.OperatorNamespace == "" {
+		return errNoOperatorNamespace
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.AdminConnection{}).
 		// New credentials are used as soon as they are in the Secret.
 		Watches(&v1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.findObjectsForSecret), builder.OnlyMetadata).
 		// A changed endpoint ConfigMap is used as soon as it is written.
 		Watches(&v1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.findObjectsForConfigMap), builder.OnlyMetadata).
+		WithEventFilter(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			return r.OperatorNamespace == "" || obj.GetNamespace() != r.OperatorNamespace
+		})).
 		WithOptions(controllerOptions(r.RateLimiter)).
 		Complete(r)
 }
@@ -343,7 +358,7 @@ func (r *AdminConnectionReconciler) findObjectsForSecret(ctx context.Context, se
 func (r *AdminConnectionReconciler) findObjectsForConfigMap(ctx context.Context, configMap client.Object) []reconcile.Request {
 
 	adminConnections := &mysqlv2alpha1.AdminConnectionList{}
-	if err := r.Client.List(ctx, adminConnections); err != nil {
+	if err := r.Client.List(ctx, adminConnections, client.InNamespace(configMap.GetNamespace())); err != nil {
 		r.Log.Error(err, "Failed to list AdminConnections for a ConfigMap.", "ConfigMap", client.ObjectKeyFromObject(configMap))
 		return nil
 	}

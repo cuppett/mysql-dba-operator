@@ -124,6 +124,8 @@ type managerSetup struct {
 	// config is who the manager runs as; the administrator when nil.
 	config         *rest.Config
 	adminNamespace string
+	// operatorNamespace is the operator's own namespace; the suite's when empty.
+	operatorNamespace string
 	// watchNamespaces is --watch-namespaces; all of them when empty.
 	watchNamespaces []string
 	// client, when set, wraps the client each reconciler is given, told by the
@@ -210,10 +212,14 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 	as.Wrap(requests.wrap)
 
 	skip := true
+	operatorNamespace := setup.operatorNamespace
+	if operatorNamespace == "" {
+		operatorNamespace = "mysql-dba-operator-system"
+	}
 	mgr, err := ctrl.NewManager(as, ctrl.Options{
 		Scheme:     scheme.Scheme,
 		Client:     ClientOptions(),
-		Cache:      CacheOptions(setup.adminNamespace, setup.watchNamespaces),
+		Cache:      CacheOptions(setup.adminNamespace, operatorNamespace, setup.watchNamespaces),
 		Metrics:    metricsServer.Options{BindAddress: "0"},
 		Controller: config.Controller{SkipNameValidation: &skip},
 	})
@@ -234,21 +240,23 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 	connections := map[types.UID]*orm.ConnectionDefinition{}
 	Expect((&AdminConnectionReconciler{
 		Client: given("AdminConnection"), Scheme: mgr.GetScheme(), Connections: connections,
-		RateLimiter: limiter(), RecheckInterval: setup.recheck, Limits: setup.limits,
+		OperatorNamespace: operatorNamespace,
+		RateLimiter:       limiter(), RecheckInterval: setup.recheck, Limits: setup.limits,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseReconciler{
 		Client: given("Database"), Scheme: mgr.GetScheme(), Connections: connections,
-		AdminNamespace: setup.adminNamespace, RateLimiter: limiter(), RecheckInterval: setup.recheck,
-		Limits: setup.limits,
+		AdminNamespace: setup.adminNamespace, OperatorNamespace: operatorNamespace,
+		RateLimiter: limiter(), RecheckInterval: setup.recheck, Limits: setup.limits,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&DatabaseUserReconciler{
 		Client: given("DatabaseUser"), Scheme: mgr.GetScheme(), Connections: connections,
-		AdminNamespace: setup.adminNamespace, RateLimiter: limiter(), RecheckInterval: setup.recheck,
-		Limits: setup.limits,
+		AdminNamespace: setup.adminNamespace, OperatorNamespace: operatorNamespace,
+		RateLimiter: limiter(), RecheckInterval: setup.recheck, Limits: setup.limits,
 	}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&ConnectionReconciler{
 		Client: given("Connection"), Scheme: mgr.GetScheme(),
-		AdminNamespace: setup.adminNamespace, RateLimiter: limiter(), RecheckInterval: setup.recheck,
+		AdminNamespace: setup.adminNamespace, OperatorNamespace: operatorNamespace,
+		RateLimiter: limiter(), RecheckInterval: setup.recheck,
 	}).SetupWithManager(mgr)).To(Succeed())
 
 	running, cancelManager := context.WithCancel(ctx)

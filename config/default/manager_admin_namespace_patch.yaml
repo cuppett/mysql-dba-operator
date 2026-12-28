@@ -1,6 +1,7 @@
-# Tells the operator where central AdminConnections are. Without this flag the
-# operator refuses to start; it must not name the operator's own namespace, which
-# comes from NAMESPACE through the Downward API.
+# Tells the operator where central AdminConnections are. Without this flag, if it
+# names the operator's own namespace (NAMESPACE, set through the Downward API), or
+# if --watch-namespaces names it, the operator runs with no controllers or watches
+# and reports NotReady at /readyz until the configuration is fixed.
 - op: add
   path: /spec/template/spec/containers/0/args/-
   value: --admin-namespace=mysql-dba-operator-admin

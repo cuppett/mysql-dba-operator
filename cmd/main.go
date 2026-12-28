@@ -19,11 +19,11 @@ package main
 import (
 	"crypto/tls"
 	"flag"
+	"os"
+
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"go.uber.org/zap/zapcore"
 	"k8s.io/apimachinery/pkg/types"
-	"os"
-	"strings"
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
@@ -73,7 +73,8 @@ func main() {
 			"Required, and must not be the operator's own namespace (NAMESPACE, set through the Downward API). "+
 			"config/default passes mysql-dba-operator-admin.")
 	flag.StringVar(&watchNamespacesFlag, "watch-namespaces", "",
-		"Comma separated namespaces to serve; empty means all. The admin namespace is always included.")
+		"Comma separated namespaces to serve; empty means all. The admin namespace is always included. "+
+			"Must not name the operator's own namespace (NAMESPACE).")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", secureMetrics, "If the metrics endpoint should be served securely.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -90,18 +91,16 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
-	adminNamespace, err := resolveAdminNamespace(adminNamespaceFlag, os.Getenv)
-	if err != nil {
-		setupLog.Error(err, "unable to determine the admin namespace")
-		os.Exit(1)
+	scope, configErr := resolveNamespaceScope(adminNamespaceFlag, watchNamespacesFlag, os.Getenv)
+	if configErr != nil {
+		// A namespace misconfiguration is not fatal: run with no controllers and
+		// no watches, live at /healthz/live and NotReady at /readyz, so the pod is
+		// neither crash-looped nor doing partial work.
+		setupLog.Error(configErr, "invalid namespace configuration; starting with no controllers and no watches")
+	} else {
+		setupLog.Info("using namespaces", "admin", scope.AdminNamespace,
+			"operator", scope.OperatorNamespace, "watched", scope.WatchNamespaces)
 	}
-	watchNamespaces, err := parseWatchNamespaces(watchNamespacesFlag)
-	if err != nil {
-		setupLog.Error(err, "unable to determine the namespaces to watch")
-		os.Exit(1)
-	}
-	setupLog.Info("using namespaces", "admin", adminNamespace,
-		"operator", strings.TrimSpace(os.Getenv(namespaceVariable)), "watched", watchNamespaces)
 
 	disableHTTP2 := func(c *tls.Config) {
 		if enableHTTP2 {
@@ -124,7 +123,7 @@ func main() {
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		Client:                 controller.ClientOptions(),
-		Cache:                  controller.CacheOptions(adminNamespace, watchNamespaces),
+		Cache:                  controller.CacheOptions(scope.AdminNamespace, scope.OperatorNamespace, scope.WatchNamespaces),
 		Metrics:                metricsOptions,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
@@ -135,52 +134,67 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = (&controller.DatabaseReconciler{
-		Client:         mgr.GetClient(),
-		Log:            ctrl.Log.WithName("controller").WithName("Database"),
-		Scheme:         mgr.GetScheme(),
-		Connections:    connectionCache,
-		AdminNamespace: adminNamespace,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Database")
-		os.Exit(1)
-	}
+	if configErr == nil {
+		if err = (&controller.DatabaseReconciler{
+			Client:            mgr.GetClient(),
+			Log:               ctrl.Log.WithName("controller").WithName("Database"),
+			Scheme:            mgr.GetScheme(),
+			Connections:       connectionCache,
+			AdminNamespace:    scope.AdminNamespace,
+			OperatorNamespace: scope.OperatorNamespace,
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "Database")
+			os.Exit(1)
+		}
 
-	if err = (&controller.DatabaseUserReconciler{
-		Client:         mgr.GetClient(),
-		Log:            ctrl.Log.WithName("controller").WithName("DatabaseUser"),
-		Scheme:         mgr.GetScheme(),
-		Connections:    connectionCache,
-		AdminNamespace: adminNamespace,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "DatabaseUser")
-		os.Exit(1)
-	}
-	if err = (&controller.AdminConnectionReconciler{
-		Client:      mgr.GetClient(),
-		Log:         ctrl.Log.WithName("controller").WithName("AdminConnection"),
-		Scheme:      mgr.GetScheme(),
-		Connections: connectionCache,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AdminConnection")
-		os.Exit(1)
-	}
-	if err = (&controller.ConnectionReconciler{
-		Client:         mgr.GetClient(),
-		Log:            ctrl.Log.WithName("controller").WithName("Connection"),
-		Scheme:         mgr.GetScheme(),
-		AdminNamespace: adminNamespace,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Connection")
-		os.Exit(1)
+		if err = (&controller.DatabaseUserReconciler{
+			Client:            mgr.GetClient(),
+			Log:               ctrl.Log.WithName("controller").WithName("DatabaseUser"),
+			Scheme:            mgr.GetScheme(),
+			Connections:       connectionCache,
+			AdminNamespace:    scope.AdminNamespace,
+			OperatorNamespace: scope.OperatorNamespace,
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "DatabaseUser")
+			os.Exit(1)
+		}
+		if err = (&controller.AdminConnectionReconciler{
+			Client:            mgr.GetClient(),
+			Log:               ctrl.Log.WithName("controller").WithName("AdminConnection"),
+			Scheme:            mgr.GetScheme(),
+			Connections:       connectionCache,
+			OperatorNamespace: scope.OperatorNamespace,
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "AdminConnection")
+			os.Exit(1)
+		}
+		if err = (&controller.ConnectionReconciler{
+			Client:            mgr.GetClient(),
+			Log:               ctrl.Log.WithName("controller").WithName("Connection"),
+			Scheme:            mgr.GetScheme(),
+			AdminNamespace:    scope.AdminNamespace,
+			OperatorNamespace: scope.OperatorNamespace,
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "Connection")
+			os.Exit(1)
+		}
 	}
 	// +kubebuilder:scaffold:builder
 
-	if err := mgr.AddHealthzCheck("health", healthz.Ping); err != nil {
+	configChecker := namespaceConfigChecker(configErr)
+	if err := mgr.AddHealthzCheck("live", healthz.Ping); err != nil {
+		setupLog.Error(err, "unable to set up liveness check")
+		os.Exit(1)
+	}
+	if err := mgr.AddHealthzCheck("config", configChecker); err != nil {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("check", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("ping", healthz.Ping); err != nil {
+		setupLog.Error(err, "unable to set up ready ping check")
+		os.Exit(1)
+	}
+	if err := mgr.AddReadyzCheck("config", configChecker); err != nil {
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}

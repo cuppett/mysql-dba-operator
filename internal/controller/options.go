@@ -23,8 +23,11 @@ package controller
 // resolved, so the read always sees the current data.
 
 import (
+	"fmt"
+
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -37,9 +40,12 @@ func ClientOptions() client.Options {
 }
 
 // CacheOptions is what the manager's cache is built with. With no
-// watchNamespaces it covers the whole cluster; otherwise only those and the
-// admin namespace, so that the operator needs no access to any other.
-func CacheOptions(adminNamespace string, watchNamespaces []string) cache.Options {
+// watchNamespaces it covers the whole cluster except the operator's own
+// namespace; otherwise only those and the admin namespace, so that the operator
+// needs no access to any other. The operator namespace is never cached in either
+// mode: validation in cmd rejects a watch list naming it rather than dropping it
+// here.
+func CacheOptions(adminNamespace, operatorNamespace string, watchNamespaces []string) cache.Options {
 	options := cache.Options{
 		// A read of something nothing watches fails, rather than starting to
 		// cache every object of its kind.
@@ -56,8 +62,32 @@ func CacheOptions(adminNamespace string, watchNamespaces []string) cache.Options
 				options.DefaultNamespaces[namespace] = cache.Config{}
 			}
 		}
+		return options
+	}
+	// An empty DefaultNamespaces means every namespace. Adding the operator
+	// namespace beside cache.AllNamespaces makes the all-namespace informers
+	// filter with metadata.namespace!=<operator>, and gives the operator
+	// namespace its own informer whose label selector matches nothing.
+	if operatorNamespace != "" {
+		options.DefaultNamespaces = map[string]cache.Config{
+			cache.AllNamespaces: {},
+			operatorNamespace:   {LabelSelector: neverMatchSelector()},
+		}
 	}
 	return options
+}
+
+// neverMatchSelector is a label selector no object can match. labels.Nothing()
+// is not usable for this: its String() is "", so the cache's Selector.ApplyToList
+// sends an empty labelSelector and the API server returns everything in the
+// namespace. A contradictory pair of requirements serializes to a non-empty
+// query that the API server evaluates to no objects.
+func neverMatchSelector() labels.Selector {
+	selector, err := labels.Parse("mysql.apps.cuppett.dev/never=excluded,mysql.apps.cuppett.dev/never!=excluded")
+	if err != nil {
+		panic(fmt.Sprintf("invalid never-match selector: %v", err))
+	}
+	return selector
 }
 
 // stripSecretMetadata removes what can repeat a Secret's contents before it is

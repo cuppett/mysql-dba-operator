@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"time"
 )
@@ -55,6 +56,8 @@ type DatabaseReconciler struct {
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
+	// OperatorNamespace is the operator's own namespace, never reconciled.
+	OperatorNamespace string
 	// RateLimiter spaces out retries; nil means no further apart than
 	// recheckInterval.
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
@@ -103,6 +106,12 @@ func (r *DatabaseReconciler) saveStatus(ctx context.Context, loop *DatabaseLoopC
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.7.0/pkg/reconcile
 func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
+	// Never reconcile in the operator's own namespace, even if a mapper or a
+	// requeue hands one over.
+	if r.OperatorNamespace != "" && req.Namespace == r.OperatorNamespace {
+		return ctrl.Result{}, nil
+	}
+
 	_ = r.Log.WithValues("Database", req.NamespacedName)
 
 	loop := DatabaseLoopContext{}
@@ -689,6 +698,12 @@ func (r *DatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.AdminNamespace == "" {
 		return errNoAdminNamespace
 	}
+	if r.OperatorNamespace == "" {
+		return errNoOperatorNamespace
+	}
+	if r.AdminNamespace == r.OperatorNamespace {
+		return errAdminIsOperatorNamespace
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.Database{}).
 		Watches(&mysqlv2alpha1.AdminConnection{}, handler.EnqueueRequestsFromMapFunc(
@@ -696,6 +711,9 @@ func (r *DatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				return r.findObjectsForAdminConnection(ctx, a.(*mysqlv2alpha1.AdminConnection))
 			},
 		)).
+		WithEventFilter(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			return r.OperatorNamespace == "" || obj.GetNamespace() != r.OperatorNamespace
+		})).
 		WithOptions(controllerOptions(r.RateLimiter)).
 		Complete(r)
 }

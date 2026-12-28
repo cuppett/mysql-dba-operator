@@ -17,11 +17,14 @@ limitations under the License.
 package main
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 )
 
 const (
@@ -52,20 +55,10 @@ func parseWatchNamespaces(value string) ([]string, error) {
 	return namespaces, nil
 }
 
-// resolveAdminNamespace returns the central namespace for AdminConnections. The
-// admin namespace comes only from --admin-namespace, and the operator's own
-// namespace only from the NAMESPACE variable the deployment sets through the
-// Downward API. Both are required and must differ.
-func resolveAdminNamespace(flagValue string, getenv func(string) string) (string, error) {
-	adminNamespace := strings.TrimSpace(flagValue)
-	if adminNamespace == "" {
-		return "", fmt.Errorf("the admin namespace is required: set --admin-namespace")
-	}
-	if problems := validation.IsDNS1123Label(adminNamespace); len(problems) > 0 {
-		return "", fmt.Errorf("--admin-namespace gives %q, which is not a namespace name: %s",
-			adminNamespace, strings.Join(problems, "; "))
-	}
-
+// resolveOperatorNamespace returns the operator's own namespace. It comes only
+// from the NAMESPACE variable the deployment sets through the Downward API,
+// never from the service account namespace file.
+func resolveOperatorNamespace(getenv func(string) string) (string, error) {
 	ownNamespace := strings.TrimSpace(getenv(namespaceVariable))
 	if ownNamespace == "" {
 		return "", fmt.Errorf("the operator's own namespace is unknown: set %s through the Downward API",
@@ -75,10 +68,77 @@ func resolveAdminNamespace(flagValue string, getenv func(string) string) (string
 		return "", fmt.Errorf("the %s environment variable gives %q, which is not a namespace name: %s",
 			namespaceVariable, ownNamespace, strings.Join(problems, "; "))
 	}
+	return ownNamespace, nil
+}
 
-	if adminNamespace == ownNamespace {
+// resolveAdminNamespace checks --admin-namespace against the operator's own
+// namespace. Both are required and must differ; an unknown operator namespace is
+// reported by resolveOperatorNamespace rather than twice here.
+func resolveAdminNamespace(flagValue string, operatorNamespace string) (string, error) {
+	adminNamespace := strings.TrimSpace(flagValue)
+	if adminNamespace == "" {
+		return "", fmt.Errorf("the admin namespace is required: set --admin-namespace")
+	}
+	if problems := validation.IsDNS1123Label(adminNamespace); len(problems) > 0 {
+		return "", fmt.Errorf("--admin-namespace gives %q, which is not a namespace name: %s",
+			adminNamespace, strings.Join(problems, "; "))
+	}
+	if operatorNamespace != "" && adminNamespace == operatorNamespace {
 		return "", fmt.Errorf("--admin-namespace %q names the operator's own namespace %s=%q: they must differ",
-			adminNamespace, namespaceVariable, ownNamespace)
+			adminNamespace, namespaceVariable, operatorNamespace)
 	}
 	return adminNamespace, nil
+}
+
+// namespaceScope is the validated namespace configuration the operator runs
+// with. OperatorNamespace is excluded from every mode; AdminNamespace is where
+// central AdminConnections are shared from; WatchNamespaces is
+// --watch-namespaces, empty meaning all namespaces.
+type namespaceScope struct {
+	OperatorNamespace string
+	AdminNamespace    string
+	WatchNamespaces   []string
+}
+
+// resolveNamespaceScope validates all namespace settings together and joins
+// their errors, so a misconfigured operator logs every problem at once rather
+// than one per restart. When err is non-nil nothing in scope is safe to run with.
+func resolveNamespaceScope(adminFlag, watchFlag string, getenv func(string) string) (namespaceScope, error) {
+	var problems []error
+
+	operatorNamespace, operatorErr := resolveOperatorNamespace(getenv)
+	if operatorErr != nil {
+		problems = append(problems, operatorErr)
+	}
+
+	adminNamespace, adminErr := resolveAdminNamespace(adminFlag, operatorNamespace)
+	if adminErr != nil {
+		problems = append(problems, adminErr)
+	}
+
+	watchNamespaces, watchErr := parseWatchNamespaces(watchFlag)
+	if watchErr != nil {
+		problems = append(problems, watchErr)
+	} else if operatorNamespace != "" && slices.Contains(watchNamespaces, operatorNamespace) {
+		// Never drop it and carry on: a list naming the operator's own namespace
+		// would either watch it or fail cache sync on its limited RBAC.
+		problems = append(problems, fmt.Errorf(
+			"--watch-namespaces must not name the operator's own namespace %s=%q",
+			namespaceVariable, operatorNamespace))
+	}
+
+	if err := errors.Join(problems...); err != nil {
+		return namespaceScope{}, err
+	}
+	return namespaceScope{
+		OperatorNamespace: operatorNamespace,
+		AdminNamespace:    adminNamespace,
+		WatchNamespaces:   watchNamespaces,
+	}, nil
+}
+
+// namespaceConfigChecker reports the namespace configuration error to health
+// and readiness probes, and nil when the configuration is valid.
+func namespaceConfigChecker(configErr error) healthz.Checker {
+	return func(*http.Request) error { return configErr }
 }
