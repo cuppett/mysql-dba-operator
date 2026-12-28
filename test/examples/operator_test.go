@@ -122,8 +122,8 @@ func waitForMessage(t *testing.T, object client.Object, message func() string, w
 
 func TestUnlistedNamespaceIsRefused(t *testing.T) {
 	const unlisted = "tenant-unlisted"
-	// The admin namespace is the one the example's manager is told.
-	tenant, central := tenantNamespace(t), sharedManager.admin
+	// The admin namespace is the one the installed manager is told.
+	tenant, central := tenantNamespace(t), defaultManager.admin
 	connection := centralConnection(t)
 	if connection.AllowedNamespace(central, unlisted) {
 		t.Fatalf("the example allows %s", unlisted)

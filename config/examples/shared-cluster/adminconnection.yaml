@@ -2,7 +2,7 @@ apiVersion: mysql.apps.cuppett.dev/v2alpha1
 kind: AdminConnection
 metadata:
   name: shared
-  namespace: mysql-admin
+  namespace: mysql-dba-operator-admin
 spec:
   host: mysql.example.invalid # replace with your server
   port: 3306

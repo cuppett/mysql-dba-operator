@@ -1,23 +1,20 @@
 # A shared cluster: the platform team runs one database server for its tenants,
 # and each tenant creates its own databases and users on it.
 #
-# This installs the operator (config/default) along with the example. Adapt the
-# files before applying them: the host and credentials, the group names, the
-# namespaces and the NetworkPolicy's addresses are placeholders.
+# Adapt the files before applying them: the host and credentials, the group
+# names, the namespaces and the NetworkPolicy's addresses are placeholders.
 # docs/shared-clusters.md explains each part.
 #
-#   kustomize build config/crd | kubectl apply -f -
+# Install the operator first (config/default, or ../namespaced-install):
+#
 #   kustomize build config/examples/shared-cluster | kubectl apply -f -
 #
-# The CustomResourceDefinitions go first, as the objects of their kinds cannot
-# be applied until the API server serves them.
+# The admin namespace, mysql-dba-operator-admin, is not declared here: the
+# operator's install creates it, apart from the operator's own namespace.
 #
-# No namespace or namePrefix is set, so every name in these files is the one
-# applied.
+# No namespace or namePrefix is set, so every name here is the one applied.
 resources:
-- ../../default
-# The admin namespace, apart from the operator's.
-- admin-namespace.yaml
+# The admin namespace.
 - admin-credentials.yaml
 - adminconnection.yaml
 - platform-rbac.yaml
@@ -28,9 +25,3 @@ resources:
 - tenant-rbac.yaml
 - tenant-database.yaml
 - tenant-databaseuser.yaml
-
-patches:
-- path: manager-admin-namespace.yaml
-  target:
-    kind: Deployment
-    name: mysql-dba-operator-controller-manager

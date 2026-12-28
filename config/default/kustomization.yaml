@@ -1,31 +1,18 @@
-# Adds namespace to all resources.
-namespace: mysql-dba-operator-system
-
-# Value of this field is prepended to the
-# names of all resources, e.g. a deployment named
-# "wordpress" becomes "alices-wordpress".
-# Note that it should also match with the prefix (text before '-') of the namespace
-# field above.
-namePrefix: mysql-dba-operator-
-
-# Labels to add to all resources and selectors.
-#labels:
-#- includeSelectors: true
-#  pairs:
-#    someName: someValue
-
+# The default install: the operator, in mysql-dba-operator-system, and the admin
+# namespace, mysql-dba-operator-admin, where central AdminConnections and their
+# Secrets go. Permission to create Secrets or workloads in the operator's
+# namespace is permission to act as the operator, so the two are apart.
+#
+# The operator itself is built in ../operator, which sets its namespace and name
+# prefix. Neither is set here, as kustomize's namespace would rename the admin
+# namespace too. For the same reason, an overlay which sets one builds on
+# ../operator, and creates and names its own admin namespace.
 resources:
-- ../crd
-- ../rbac
-- ../manager
-# [PROMETHEUS] To enable prometheus monitor, uncomment all sections with 'PROMETHEUS'.
-#- ../prometheus
-# [METRICS] Expose the controller manager metrics service.
-- metrics_service.yaml
+- ../operator
+- admin_namespace.yaml
 
 patches:
-# [METRICS] The following patch will enable the metrics endpoint using HTTPS and the port :8443.
-# More info: https://book.kubebuilder.io/reference/metrics
-- path: manager_metrics_patch.yaml
+- path: manager_admin_namespace_patch.yaml
   target:
     kind: Deployment
+    name: mysql-dba-operator-controller-manager

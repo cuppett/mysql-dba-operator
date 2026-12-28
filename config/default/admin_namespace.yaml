@@ -1,0 +1,7 @@
+# The admin namespace: central AdminConnections and their Secrets. Who may create
+# either here decides which servers the operator manages and who may use them.
+# Run nothing here, and give no ServiceAccount here permissions.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mysql-dba-operator-admin

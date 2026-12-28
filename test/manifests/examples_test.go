@@ -14,6 +14,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -83,13 +84,27 @@ func TestNothingIsAddedToTheBuiltInRoles(t *testing.T) {
 
 // adminNamespaceFlag is what the manager is told with --admin-namespace, or
 // nothing, when it takes its own namespace.
-func adminNamespaceFlag(deployment appsv1.Deployment) string {
+func adminNamespaceFlag(deployment appsv1.Deployment) (value string) {
+	// The last one given counts.
 	for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
-		if value, found := strings.CutPrefix(arg, "--admin-namespace="); found {
-			return value
+		if given, found := strings.CutPrefix(arg, "--admin-namespace="); found {
+			value = given
 		}
 	}
-	return ""
+	return value
+}
+
+// installed is what a cluster holds with the example applied: the example's
+// objects, and config/default's too for one which is applied on top of it.
+func installed(t *testing.T, example string) []unstructured.Unstructured {
+	t.Helper()
+	objects := render(t, filepath.Join("config", "examples", example))
+	if slices.ContainsFunc(objects, func(object unstructured.Unstructured) bool {
+		return object.GetKind() == "Deployment"
+	}) {
+		return objects
+	}
+	return append(objects, render(t, filepath.Join("config", "default"))...)
 }
 
 // Whoever can create a Secret in a namespace can have a token issued for a
@@ -99,7 +114,7 @@ func adminNamespaceFlag(deployment appsv1.Deployment) string {
 func TestExamplesKeepTheAdminNamespaceApart(t *testing.T) {
 	own := deployment(t, filepath.Join("config", "default")).Namespace
 	for _, example := range examples(t) {
-		objects := render(t, filepath.Join("config", "examples", example))
+		objects := installed(t, example)
 
 		admin := own
 		for _, object := range objects {
@@ -157,13 +172,14 @@ func TestDefaultDeploymentLeavesTheExamplesOut(t *testing.T) {
 			namespaces++
 		}
 	}
-	if namespaces != 1 {
-		t.Errorf("config/default has %d namespaces, want 1", namespaces)
+	// The operator's and the admin namespace.
+	if namespaces != 2 {
+		t.Errorf("config/default has %d namespaces, want 2", namespaces)
 	}
 }
 
 func TestSharedClusterExample(t *testing.T) {
-	operator := deployment(t, filepath.Join("config", "examples", "shared-cluster"))
+	operator := deployment(t, filepath.Join("config", "default"))
 	admin := adminNamespaceFlag(operator)
 	var policies []networkingv1.NetworkPolicy
 	var connections []mysqlv2alpha1.AdminConnection

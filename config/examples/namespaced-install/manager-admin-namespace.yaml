@@ -1,4 +1,0 @@
-# Tells the operator where the central AdminConnections are.
-- op: add
-  path: /spec/template/spec/containers/0/args/-
-  value: --admin-namespace=mysql-admin

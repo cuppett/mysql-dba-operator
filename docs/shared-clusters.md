@@ -18,7 +18,7 @@ are in the `AdminConnection`'s namespace.
 
 | Flag | Meaning |
 |------|---------|
-| `--admin-namespace` | The admin namespace. Defaults to the operator's own, from the `NAMESPACE` variable the deployment sets, else from the service account. |
+| `--admin-namespace` | The admin namespace. `config/default` passes `mysql-dba-operator-admin`. Without the flag it is the operator's own namespace, from the `NAMESPACE` variable the deployment sets, else from the service account. |
 | `--watch-namespaces` | Comma separated namespaces to serve. Empty, the default, means all. The admin namespace is always included. |
 
 ## Who can define or change endpoints
@@ -33,27 +33,43 @@ Bind `adminconnection-editor-role` in a team's own namespace only as a
 deliberate decision to let that team run local `AdminConnection`s. The right
 also concerns availability: see [time limits](../README.md#time-limits).
 
-## The operator's own namespace
+## The two namespaces
 
-**Permission to create Secrets in the operator's namespace is permission to act
-as the operator.** Kubernetes issues a token for a service account into a Secret
-which asks for one, and the token carries the operator's permissions: with
-`config/default`, they include reading every Secret in the cluster. Permission
-to run Pods there amounts to the same.
+`config/default` creates two:
 
-Both examples therefore keep the admin namespace, `mysql-admin`, apart from the
-operator's, `mysql-dba-operator-system`, and name it with `--admin-namespace`.
-People who manage `AdminConnection`s need rights in `mysql-admin` only. Run
-nothing there, and give no service account there permissions.
+| Namespace | Holds |
+|-----------|-------|
+| `mysql-dba-operator-system` | The operator: its `Deployment`, service account and leader election `Lease` |
+| `mysql-dba-operator-admin` | Central `AdminConnection`s and their Secrets |
 
-**The default install puts the two together:** with `config/default` the
-operator's own namespace is the admin namespace. Choose who may create objects
-there with that in mind.
+They are separate because **permission to create Secrets in the operator's
+namespace is permission to act as the operator.** Kubernetes issues a token for
+a service account into a Secret which asks for one, and the token carries the
+operator's permissions: with `config/default`, they include reading every Secret
+in the cluster. Permission to run Pods there amounts to the same.
 
-To move from that to a separate admin namespace, recreate the central
-`AdminConnection`s and their Secrets in it, and change
-`adminConnection.namespace` in the resources which use them. Once the flag names
-another namespace, an `AdminConnection` in the operator's is no longer central.
+**Permission to create `AdminConnection`s or Secrets in the admin namespace is a
+trust decision.** An `AdminConnection` there chooses a server and which
+namespaces may use it, and can send the value of any Secret in the admin
+namespace to that server. Grant these rights only to people trusted to define
+database servers for others. Run nothing in the admin namespace, and give no
+service account there permissions.
+
+The operator takes the admin namespace from `--admin-namespace`, else from the
+`NAMESPACE` environment variable, else from its service account. The last two
+give its own namespace, so **an install without the flag puts the two
+together:** choose who may create objects there with that in mind.
+
+**Upgrading:** an `AdminConnection` in the operator's namespace is no longer
+central with `config/default`. Create each central one, with its Secrets, in
+`mysql-dba-operator-admin`, and change `adminConnection.namespace` in the
+resources which use it. To keep them elsewhere, set `--admin-namespace` to that
+namespace.
+
+**Overlays:** one which sets `namespace:` must build on `config/operator`, as on
+`config/default` kustomize would rename the admin namespace too. `config/operator`
+is the operator alone, so such an overlay also creates its admin namespace and
+passes `--admin-namespace`.
 
 ## Prefix patterns in `allowedNamespaces`
 
@@ -94,40 +110,31 @@ the operator then sets that value on the account. Whoever may create
 
 ## The shared-cluster example
 
-[`config/examples/shared-cluster`](../config/examples/shared-cluster/) installs
-the operator from `config/default`, with `mysql-admin` as the admin namespace,
-and adds:
+[`config/examples/shared-cluster`](../config/examples/shared-cluster/) adds to an
+installed operator:
 
-* in `mysql-admin`, a central `AdminConnection` with its Secret,
+* in `mysql-dba-operator-admin`, a central `AdminConnection` with its Secret,
   `allowedNamespaces` naming `tenant-a`;
 * bindings for the groups `platform-engineers` and `tenant-a-admins`;
 * in `tenant-a`, a sample `Database` and `DatabaseUser`;
 * in the operator's namespace, an egress `NetworkPolicy`.
 
-The host, credentials, group names, namespaces and addresses are placeholders.
-Change them, then apply the CustomResourceDefinitions and, once the API server
-serves them, the example:
+It is not part of `config/default`. The host, credentials, group names,
+namespaces and addresses are placeholders. Change them, then install the
+operator and apply the example:
 
 ```bash
-kustomize build config/crd | kubectl apply -f -
-kubectl wait --for=condition=Established \
-  crd/adminconnections.mysql.apps.cuppett.dev \
-  crd/databases.mysql.apps.cuppett.dev \
-  crd/databaseusers.mysql.apps.cuppett.dev
+kustomize build config/default | kubectl apply -f -
 kustomize build config/examples/shared-cluster | kubectl apply -f -
 ```
-
-It and the namespaced install below are alternatives: each installs the
-operator.
 
 ## Permissions namespace by namespace
 
 With `config/default` the operator's role is bound cluster-wide, so it can read
 every Secret in the cluster. [`config/examples/namespaced-install`](../config/examples/namespaced-install/)
-instead binds `manager-role` with a `RoleBinding` in the admin namespace,
-`mysql-admin`, and in each served namespace, and passes `--admin-namespace` and
-`--watch-namespaces`. In its own namespace the operator has only the leader
-election `Role`.
+instead binds `manager-role` with a `RoleBinding` in the admin namespace and in
+each served namespace, and passes `--watch-namespaces`. In its own namespace the
+operator has only the leader election `Role`.
 
 ```bash
 kustomize build config/examples/namespaced-install | kubectl apply -f -
