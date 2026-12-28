@@ -661,11 +661,13 @@ func (r *DatabaseReconciler) writeDatabaseRow(loop *DatabaseLoopContext, key str
 	}, own)
 }
 
-// This is the finalizer which will DROP the database from the server losing all data.
-// Only a database recorded as this resource's own is dropped. Once it is, a
-// tombstone keeps the name for this namespace: only a resource here may take it
-// again. It returns nil once the finalizer may be removed, and every step can
-// be repeated.
+// finalizeDatabase releases a Database. Only a database recorded as this
+// resource's own is affected. Under the Delete policy it is dropped from the
+// server (losing all data) and its database-level grants removed; under the
+// Retain policy both stay in place. Under either policy the name is then kept
+// for this namespace by a tombstone, and the owner row and intent notes are
+// removed. A resource that never owned a database leaves no tombstone. It
+// returns nil once the finalizer may be removed, and every step can be repeated.
 func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 
 	uid := string(loop.instance.UID)
@@ -683,19 +685,24 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 		return orm.DeleteDatabaseRows(loop.db, loop.clusterID, note)
 	}
 
-	// Grants go first, so a failure leaves nothing for a later database of the
-	// same name, and again after the drop for any made in between.
-	if err := removeDatabaseGrants(loop.db, loop.instance.Spec.Name); err != nil {
-		return err
-	}
-	if err := loop.db.Exec("DROP DATABASE IF EXISTS " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error; err != nil {
-		r.Log.Error(err, "Failed to drop database.", "Host", loop.adminConnection.Spec.Host,
-			"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.instance.Spec.Name)
-		return err
-	}
-	r.Log.Info("Successfully, deleted database", "Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
-	if err := removeDatabaseGrants(loop.db, loop.instance.Spec.Name); err != nil {
-		return err
+	if loop.instance.EffectiveReclaimPolicy(loop.adminConnection) == mysqlv2alpha1.ReclaimDelete {
+		// Grants go first, so a failure leaves nothing for a later database of
+		// the same name, and again after the drop for any made in between.
+		if err := removeDatabaseGrants(loop.db, loop.instance.Spec.Name); err != nil {
+			return err
+		}
+		if err := loop.db.Exec("DROP DATABASE IF EXISTS " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error; err != nil {
+			r.Log.Error(err, "Failed to drop database.", "Host", loop.adminConnection.Spec.Host,
+				"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.instance.Spec.Name)
+			return err
+		}
+		r.Log.Info("Successfully, deleted database", "Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
+		if err := removeDatabaseGrants(loop.db, loop.instance.Spec.Name); err != nil {
+			return err
+		}
+	} else {
+		r.Log.Info("Retaining database on the server", "Host", loop.adminConnection.Spec.Host,
+			"Name", loop.instance.Spec.Name)
 	}
 
 	// The tombstone keeps the name for this namespace. The owner row's
