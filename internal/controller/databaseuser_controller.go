@@ -787,16 +787,18 @@ func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, ar
 	return nil
 }
 
-// This is the finalizer which will DROP the user from the server. The account
-// this resource is using, status.username, is dropped when it is recorded as
-// its own, and so is what a step still noted was to make, unless another
-// resource claims the name. A tombstone keeps each dropped owned name for this
-// namespace: only a resource here may take it again. It returns nil once the
-// finalizer may be removed.
+// finalizeUser releases a DatabaseUser. The account this resource is using,
+// status.username, is affected when it is recorded as this resource's own:
+// dropped under the Delete policy, left in place (with its grants) under Retain.
+// What a step still noted was to make is dropped under Delete unless another
+// resource claims the name. Either way a tombstone keeps each recorded owned
+// name for this namespace: only a resource here may take it again. It returns
+// nil once the finalizer may be removed.
 func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 
 	uid := string(loop.instance.UID)
 	keys := []string{orm.CreateKey(uid), orm.RenameKey(uid)}
+	dropOnServer := loop.instance.EffectiveReclaimPolicy(loop.adminConnection) == mysqlv2alpha1.ReclaimDelete
 
 	drop := func(name string) error {
 		if err := r.runStmt(loop, "DROP USER IF EXISTS '"+mysqlv2alpha1.Escape(name)+"'"); err != nil {
@@ -822,7 +824,7 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 				"Host", loop.adminConnection.Spec.Host, "Name", username)
 		} else {
 			keys = append(keys, uid)
-			if exists != nil {
+			if dropOnServer && exists != nil {
 				if err := drop(username); err != nil {
 					return err
 				}
@@ -836,17 +838,19 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 	if err != nil {
 		return err
 	}
-	for _, noted := range []string{ledger.creating, ledger.renaming} {
-		if noted == "" || (noted == username && recorded) {
-			continue
-		}
-		claimed, err := otherUserClaim(loop, noted)
-		if err != nil {
-			return err
-		}
-		if !claimed {
-			if err := drop(noted); err != nil {
+	if dropOnServer {
+		for _, noted := range []string{ledger.creating, ledger.renaming} {
+			if noted == "" || (noted == username && recorded) {
+				continue
+			}
+			claimed, err := otherUserClaim(loop, noted)
+			if err != nil {
 				return err
+			}
+			if !claimed {
+				if err := drop(noted); err != nil {
+					return err
+				}
 			}
 		}
 	}
