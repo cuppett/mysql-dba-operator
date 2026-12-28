@@ -82,8 +82,7 @@ func TestNothingIsAddedToTheBuiltInRoles(t *testing.T) {
 	}
 }
 
-// adminNamespaceFlag is what the manager is told with --admin-namespace, or
-// nothing, when it takes its own namespace.
+// adminNamespaceFlag is what the manager is told with --admin-namespace.
 func adminNamespaceFlag(deployment appsv1.Deployment) (value string) {
 	// The last one given counts.
 	for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {

@@ -32,7 +32,8 @@ spec:
         args:
         - --leader-elect
         env:
-        # The admin namespace, unless --admin-namespace names another.
+        # The operator's own namespace, through the Downward API. The admin
+        # namespace must be a different one, passed with --admin-namespace.
         - name: NAMESPACE
           valueFrom:
             fieldRef:

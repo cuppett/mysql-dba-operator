@@ -17,9 +17,7 @@ limitations under the License.
 package main
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"slices"
 	"strings"
 
@@ -28,10 +26,8 @@ import (
 
 const (
 	// namespaceVariable names the environment variable that carries the
-	// operator's own namespace, set by the deployment.
+	// operator's own namespace, set by the deployment through the Downward API.
 	namespaceVariable = "NAMESPACE"
-	// serviceAccountNamespaceFile is where a pod finds its own namespace.
-	serviceAccountNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 )
 
 // parseWatchNamespaces reads the comma separated --watch-namespaces. No names,
@@ -56,45 +52,33 @@ func parseWatchNamespaces(value string) ([]string, error) {
 	return namespaces, nil
 }
 
-// resolveAdminNamespace returns the central namespace for AdminConnections: the
-// flag, else the operator's own namespace from the environment, else from its
-// service account. A source that is empty is passed over; one that names no
-// possible namespace is an error.
-func resolveAdminNamespace(flagValue string, getenv func(string) string,
-	readFile func(string) ([]byte, error)) (string, error) {
-
-	sources := []struct {
-		name string
-		read func() (string, error)
-	}{
-		{"--admin-namespace", func() (string, error) { return flagValue, nil }},
-		{"the " + namespaceVariable + " environment variable", func() (string, error) {
-			return getenv(namespaceVariable), nil
-		}},
-		{serviceAccountNamespaceFile, func() (string, error) {
-			content, err := readFile(serviceAccountNamespaceFile)
-			if errors.Is(err, fs.ErrNotExist) {
-				return "", nil
-			}
-			return string(content), err
-		}},
+// resolveAdminNamespace returns the central namespace for AdminConnections. The
+// admin namespace comes only from --admin-namespace, and the operator's own
+// namespace only from the NAMESPACE variable the deployment sets through the
+// Downward API. Both are required and must differ.
+func resolveAdminNamespace(flagValue string, getenv func(string) string) (string, error) {
+	adminNamespace := strings.TrimSpace(flagValue)
+	if adminNamespace == "" {
+		return "", fmt.Errorf("the admin namespace is required: set --admin-namespace")
+	}
+	if problems := validation.IsDNS1123Label(adminNamespace); len(problems) > 0 {
+		return "", fmt.Errorf("--admin-namespace gives %q, which is not a namespace name: %s",
+			adminNamespace, strings.Join(problems, "; "))
 	}
 
-	for _, source := range sources {
-		value, err := source.read()
-		if err != nil {
-			return "", fmt.Errorf("reading %s: %w", source.name, err)
-		}
-		if value = strings.TrimSpace(value); value == "" {
-			continue
-		}
-		if problems := validation.IsDNS1123Label(value); len(problems) > 0 {
-			return "", fmt.Errorf("%s gives %q, which is not a namespace name: %s",
-				source.name, value, strings.Join(problems, "; "))
-		}
-		return value, nil
+	ownNamespace := strings.TrimSpace(getenv(namespaceVariable))
+	if ownNamespace == "" {
+		return "", fmt.Errorf("the operator's own namespace is unknown: set %s through the Downward API",
+			namespaceVariable)
+	}
+	if problems := validation.IsDNS1123Label(ownNamespace); len(problems) > 0 {
+		return "", fmt.Errorf("the %s environment variable gives %q, which is not a namespace name: %s",
+			namespaceVariable, ownNamespace, strings.Join(problems, "; "))
 	}
 
-	return "", fmt.Errorf("the admin namespace is unknown: set --admin-namespace or the %s environment variable",
-		namespaceVariable)
+	if adminNamespace == ownNamespace {
+		return "", fmt.Errorf("--admin-namespace %q names the operator's own namespace %s=%q: they must differ",
+			adminNamespace, namespaceVariable, ownNamespace)
+	}
+	return adminNamespace, nil
 }

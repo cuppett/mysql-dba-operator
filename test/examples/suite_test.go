@@ -61,8 +61,7 @@ var (
 type manager struct {
 	// namespace is the operator's own.
 	namespace string
-	// admin is the admin namespace: --admin-namespace, or without it the
-	// operator's own.
+	// admin is the admin namespace, from --admin-namespace.
 	admin   string
 	account string
 	watched []string
