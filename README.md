@@ -454,9 +454,11 @@ return 500, so the pod stays Running/NotReady for log and status review rather t
 crash-looping. It begins reconciling only once the configuration is fixed and the
 process restarts.
 
-The operator's own namespace is never watched, cached, or reconciled: in
-watch-all mode it is excluded from the cache and from every watch and
-reconcile, and in scoped mode it is simply not in the watched set.
+The operator's own namespace contributes no objects to the cache or
+reconciliation: in watch-all mode every all-namespace informer filters it out
+with <code>metadata.namespace!=&lt;operator&gt;</code>, and the operator-namespace
+informer carries a label selector that matches nothing. In scoped mode it is
+simply not in the watched set.
 
 [Running on a shared cluster](docs/shared-clusters.md) covers who should be
 able to do what, prefix patterns, restricting the operator's egress, and two
@@ -526,8 +528,8 @@ For people there are <code>adminconnection-editor-role</code>,
 * <code>--watch-namespaces</code> must not name the operator's own namespace:
   doing so is a configuration error, not an entry that is dropped.
 * The operator's own namespace, from <code>NAMESPACE</code> set through the
-  Downward API, is excluded from the cache, watches and reconciliation, even
-  when watching all namespaces.
+  Downward API, contributes no objects to the cache, watches or reconciliation,
+  even when watching all namespaces.
 * On any namespace configuration error (missing or invalid <code>NAMESPACE</code>
   or <code>--admin-namespace</code>, equal admin and operator namespaces, or
   <code>--watch-namespaces</code> naming the operator's namespace) the operator

@@ -60,8 +60,8 @@ own namespace only from the `NAMESPACE` environment variable the deployment sets
 through the Downward API. The service account namespace file is never read. Both
 are required and must differ, and `--watch-namespaces` must not name the operator's
 own namespace — not as the only entry, one of many, duplicated, or padded with
-whitespace. The operator's own namespace is excluded from the cache, watches and
-reconciliation in every mode, including default watch-all mode.
+whitespace. The operator's own namespace contributes no objects to the cache,
+watches or reconciliation in every mode, including default watch-all mode.
 
 **On any namespace configuration error the operator does not exit.** That covers
 a missing or invalid `NAMESPACE`, a missing or invalid `--admin-namespace`, equal
