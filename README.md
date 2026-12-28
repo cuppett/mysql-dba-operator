@@ -441,8 +441,22 @@ other namespace is refused.
 
 | Flag | Meaning |
 |------|---------|
-| <code>--admin-namespace</code> | The admin namespace. Required: startup fails without it, or if it names the operator's own namespace. The operator's own namespace comes only from the <code>NAMESPACE</code> variable the deployment sets through the Downward API; the service account namespace file is no longer read. <code>config/default</code> passes <code>mysql-dba-operator-admin</code>. |
-| <code>--watch-namespaces</code> | Comma separated namespaces to serve. Empty (the default) means all. The admin namespace is always included. |
+| <code>--admin-namespace</code> | The admin namespace. Required: a configuration error without it, when not a DNS-1123 label, or when it names the operator's own namespace. The operator's own namespace comes only from the <code>NAMESPACE</code> variable the deployment sets through the Downward API; the service account namespace file is never read. <code>config/default</code> passes <code>mysql-dba-operator-admin</code>. |
+| <code>--watch-namespaces</code> | Comma separated namespaces to serve. Empty (the default) means all namespaces <strong>except</strong> the operator's own namespace. The admin namespace is always included. Must not name the operator's own namespace (<code>NAMESPACE</code>): doing so is a configuration error, never an entry to drop and continue with. |
+
+On any namespace configuration error — missing or invalid <code>NAMESPACE</code> or
+<code>--admin-namespace</code>, equal admin and operator namespaces, or an invalid
+<code>--watch-namespaces</code> list (an empty entry, a non-label name, or the operator's
+own namespace) — the operator does <strong>not</strong> exit. It logs every problem at
+once and starts with <strong>no controllers and no watches</strong>. Liveness stays 200 at
+<code>/healthz/live</code>, while <code>/readyz</code> and aggregated <code>/healthz</code>
+return 500, so the pod stays Running/NotReady for log and status review rather than
+crash-looping. It begins reconciling only once the configuration is fixed and the
+process restarts.
+
+The operator's own namespace is never watched, cached, or reconciled: in
+watch-all mode it is excluded from the cache and from every watch and
+reconcile, and in scoped mode it is simply not in the watched set.
 
 [Running on a shared cluster](docs/shared-clusters.md) covers who should be
 able to do what, prefix patterns, restricting the operator's egress, and two
@@ -458,8 +472,9 @@ Both use the default install's admin namespace.
 * A Secret is **read from the API server by name** when it is needed, and not
   kept. No Secret is ever listed to find one.
 * To notice changes, the operator **watches the metadata** of Secrets
-  (<code>PartialObjectMetadata</code>), in every namespace, or only in the
-  watched and admin namespaces when <code>--watch-namespaces</code> is set.
+  (<code>PartialObjectMetadata</code>), in every namespace except its own, or
+  only in the watched and admin namespaces when <code>--watch-namespaces</code>
+  is set.
 * **What is cached**, for every Secret in those namespaces, is its metadata
   without annotations, labels or managedFields: chiefly its name, namespace,
   UID and resourceVersion. Those three are removed as they can repeat a
@@ -494,8 +509,8 @@ Kubernetes garbage collection with its <code>DatabaseUser</code>.
 <code>manager-role</code> holds namespaced permissions only, so it can be bound
 by <code>RoleBinding</code> in the admin namespace and each watched namespace
 in place of the <code>ClusterRoleBinding</code>. Create a namespace's binding
-before adding it to <code>--watch-namespaces</code>: the operator does not
-start without access to every namespace it watches.
+before adding it to <code>--watch-namespaces</code>: without access to every
+namespace it watches, the cache fails to sync and the manager fails to start.
 <code>metrics-auth-role</code> stays bound cluster-wide. For leader election the
 operator also has a <code>Role</code> in its own namespace, for Leases and
 events.
@@ -508,8 +523,17 @@ For people there are <code>adminconnection-editor-role</code>,
 
 * <code>--admin-namespace</code> is required, and must not be the operator's own
   namespace.
-* The operator refuses to start when it names the operator's own namespace, or
-  when <code>NAMESPACE</code>, the operator's own namespace, is missing.
+* <code>--watch-namespaces</code> must not name the operator's own namespace:
+  doing so is a configuration error, not an entry that is dropped.
+* The operator's own namespace, from <code>NAMESPACE</code> set through the
+  Downward API, is excluded from the cache, watches and reconciliation, even
+  when watching all namespaces.
+* On any namespace configuration error (missing or invalid <code>NAMESPACE</code>
+  or <code>--admin-namespace</code>, equal admin and operator namespaces, or
+  <code>--watch-namespaces</code> naming the operator's namespace) the operator
+  does not exit. It runs with no controllers and no watches, stays live at
+  <code>/healthz/live</code>, and reports NotReady at <code>/readyz</code> and
+  <code>/healthz</code>.
 * The service account namespace file is no longer read.
 
 ## Changes in v0.3.0

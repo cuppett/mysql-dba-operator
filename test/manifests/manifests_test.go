@@ -132,3 +132,30 @@ func TestDefaultDeploymentPassesItsNamespace(t *testing.T) {
 	}
 	t.Fatal("the manager is not given NAMESPACE")
 }
+
+func TestProbesKeepLivenessSeparateFromReadiness(t *testing.T) {
+	directories := [][]string{
+		{"config", "manager"},
+		{"config", "default"},
+		{"config", "examples", "namespaced-install"},
+	}
+	for _, parts := range directories {
+		directory := filepath.Join(parts...)
+		manager := deployment(t, directory)
+		container := manager.Spec.Template.Spec.Containers[0]
+		if container.LivenessProbe == nil || container.LivenessProbe.HTTPGet == nil {
+			t.Fatalf("%s: manager has no HTTP liveness probe", directory)
+		}
+		// /healthz includes the config check and fails on a namespace
+		// configuration error; liveness must stay on ping-only /healthz/live.
+		if got, want := container.LivenessProbe.HTTPGet.Path, "/healthz/live"; got != want {
+			t.Errorf("%s: liveness probe path is %q, want %q", directory, got, want)
+		}
+		if container.ReadinessProbe == nil || container.ReadinessProbe.HTTPGet == nil {
+			t.Fatalf("%s: manager has no HTTP readiness probe", directory)
+		}
+		if got, want := container.ReadinessProbe.HTTPGet.Path, "/readyz"; got != want {
+			t.Errorf("%s: readiness probe path is %q, want %q", directory, got, want)
+		}
+	}
+}

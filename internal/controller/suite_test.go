@@ -65,6 +65,10 @@ var mysqlContainer *MySQLContainer
 // NAMESPACE the default install sets through the Downward API.
 const operatorNamespace = "mysql-dba-operator-system"
 
+// defaultOperatorNamespace is what a managerSetup gets when it sets none of
+// its own.
+const defaultOperatorNamespace = operatorNamespace
+
 func TestAPIs(t *testing.T) {
 	RegisterFailHandler(Fail)
 	if err := os.Setenv("NAMESPACE", operatorNamespace); err != nil {

@@ -18,8 +18,8 @@ are in the `AdminConnection`'s namespace.
 
 | Flag | Meaning |
 |------|---------|
-| `--admin-namespace` | The admin namespace. Required, and must differ from the operator's own namespace. `config/default` passes `mysql-dba-operator-admin`. |
-| `--watch-namespaces` | Comma separated namespaces to serve. Empty, the default, means all. The admin namespace is always included. |
+| `--admin-namespace` | The admin namespace. Required DNS-1123 label, and must differ from the operator's own namespace. `config/default` passes `mysql-dba-operator-admin`. |
+| `--watch-namespaces` | Comma separated namespaces to serve. Empty, the default, means all namespaces except the operator's own. The admin namespace is always included. Must not name the operator's own namespace. |
 
 ## Who can define or change endpoints
 
@@ -57,10 +57,21 @@ service account there permissions.
 
 The operator takes the admin namespace only from `--admin-namespace`, and its
 own namespace only from the `NAMESPACE` environment variable the deployment sets
-through the Downward API. The service account namespace file is no longer read.
-Both are required and must differ: **the operator refuses to start** when
-`--admin-namespace` is missing or names its own namespace, or when `NAMESPACE`
-is missing.
+through the Downward API. The service account namespace file is never read. Both
+are required and must differ, and `--watch-namespaces` must not name the operator's
+own namespace — not as the only entry, one of many, duplicated, or padded with
+whitespace. The operator's own namespace is excluded from the cache, watches and
+reconciliation in every mode, including default watch-all mode.
+
+**On any namespace configuration error the operator does not exit.** That covers
+a missing or invalid `NAMESPACE`, a missing or invalid `--admin-namespace`, equal
+admin and operator namespaces, an invalid `--watch-namespaces` entry (such as an
+empty entry from a trailing comma), or `--watch-namespaces` naming the operator's
+namespace. The operator logs every problem together and starts with **no
+controllers and no watches**. `/healthz/live` returns 200, while `/readyz` and
+aggregated `/healthz` return 500. The pod stays **Running/NotReady** instead of
+crash-looping, never reconciles in the meantime, and reconciles only after the
+configuration is fixed and the process restarts.
 
 **Upgrading:** an `AdminConnection` in the operator's namespace is no longer
 central with `config/default`. Create each central one, with its Secrets, in
@@ -148,9 +159,12 @@ the `ClusterRoleBinding` `mysql-dba-operator-manager-rolebinding` too: applying
 the example does not remove it.
 
 * **To add a namespace,** create it and its `RoleBinding` first, then add it to
-  `--watch-namespaces`. The operator does not start without access to every
-  namespace it watches. That includes a listed namespace which has been deleted,
-  and its `RoleBinding` with it, at the operator's next restart.
+  `--watch-namespaces`. Without access to every namespace it watches, the cache
+  fails to sync and the manager fails to start. That includes a listed namespace
+  which has been deleted, and its `RoleBinding` with it, at the operator's next
+  restart. Never list the operator's own namespace here: that is a namespace
+  configuration error, which leaves the operator Running/NotReady with no
+  controllers (see [The two namespaces](#the-two-namespaces)).
 * **To remove a namespace,** delete its `Database` and `DatabaseUser` resources
   first. Nothing handles their finalizers once it is no longer watched, which
   blocks their deletion and the namespace's.
