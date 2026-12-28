@@ -14,6 +14,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -194,5 +196,200 @@ var _ = Describe("Secrets and the manager's cache", func() {
 			secret.Data["password"] = []byte(password + "-next")
 		})
 		check()
+	})
+
+	It("excludes the operator namespace from watch-all cache and lists", func() {
+		const (
+			ownNS   = "cache-own-operator"
+			admin   = "cache-all-admin"
+			tenant  = "cache-all-tenant"
+			otherNS = "cache-all-other"
+		)
+		cluster := onSeparateCluster()
+		server := serverDB()
+		for _, namespace := range []string{ownNS, admin, tenant, otherNS} {
+			createNamespace(namespace)
+		}
+		DeferCleanup(forgetOnServer, server, []string{"cache_served", "cache_other"}, []string{})
+
+		// Start the manager first; the suite's manager watches a different API
+		// server and would reconcile objects in ownNS.
+		manager := cluster.start(managerSetup{adminNamespace: admin, operatorNamespace: ownNS})
+
+		central := createAdminConnection(admin, "central", tenant, otherNS)
+		servedDatabase := createDatabase(tenant, "served", "cache_served", refTo(central))
+		otherDatabase := createDatabase(otherNS, "other", "cache_other", refTo(central))
+
+		otherSecret := &v1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: "tenant-secret",
+				Labels:      map[string]string{"keep-label": "yes"},
+				Annotations: map[string]string{"keep-annotation": "yes"}},
+			Data: map[string][]byte{"password": []byte(testPassword)},
+		}
+		Expect(k8sClient.Create(ctx, otherSecret)).To(Succeed())
+		DeferCleanup(deleteAndWait, otherSecret)
+		tenantConfigMap := &v1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: "tenant-config"},
+			Data:       map[string]string{"db-host": "localhost"},
+		}
+		Expect(k8sClient.Create(ctx, tenantConfigMap)).To(Succeed())
+		DeferCleanup(deleteAndWait, tenantConfigMap)
+
+		// Objects in the operator's own namespace, created after the manager runs.
+		ownConnection := createAdminConnection(ownNS, "own-admin")
+		ownDatabase := newDatabase(ownNS, "own-database", "cache_own_db", refTo(ownConnection))
+		ownSecret := &v1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ownNS, Name: "own-secret",
+				Labels: map[string]string{"where": "operator"}, Annotations: map[string]string{"keep": "no"}},
+			Data: map[string][]byte{"password": []byte(testPassword)},
+		}
+		Expect(k8sClient.Create(ctx, ownSecret)).To(Succeed())
+		DeferCleanup(deleteAndWait, ownSecret)
+		ownConfigMap := &v1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ownNS, Name: "own-config"},
+			Data:       map[string]string{"db-host": "localhost"},
+		}
+		Expect(k8sClient.Create(ctx, ownConfigMap)).To(Succeed())
+		DeferCleanup(deleteAndWait, ownConfigMap)
+
+		cachedSecretMeta := func(key client.ObjectKey) *metav1.PartialObjectMetadata {
+			object := &metav1.PartialObjectMetadata{}
+			object.SetGroupVersionKind(v1.SchemeGroupVersion.WithKind("Secret"))
+			Expect(manager.GetCache().Get(ctx, key, object)).To(Succeed())
+			return object
+		}
+		cachedConfigMapMeta := func(key client.ObjectKey) *metav1.PartialObjectMetadata {
+			object := &metav1.PartialObjectMetadata{}
+			object.SetGroupVersionKind(v1.SchemeGroupVersion.WithKind("ConfigMap"))
+			Expect(manager.GetCache().Get(ctx, key, object)).To(Succeed())
+			return object
+		}
+
+		// Non-operator namespaces are cached, and Secret metadata is stripped.
+		Eventually(func(g Gomega) {
+			g.Expect(manager.GetCache().Get(ctx, client.ObjectKeyFromObject(central), &mysqlv2alpha1.AdminConnection{})).To(Succeed())
+			g.Expect(manager.GetCache().Get(ctx, client.ObjectKeyFromObject(servedDatabase), &mysqlv2alpha1.Database{})).To(Succeed())
+			g.Expect(manager.GetCache().Get(ctx, client.ObjectKeyFromObject(otherDatabase), &mysqlv2alpha1.Database{})).To(Succeed())
+			tenantSecret := cachedSecretMeta(client.ObjectKeyFromObject(otherSecret))
+			g.Expect(tenantSecret.UID).To(Equal(otherSecret.UID))
+			g.Expect(tenantSecret.Labels).To(BeEmpty(), "Secret transform no longer strips labels")
+			g.Expect(tenantSecret.Annotations).To(BeEmpty(), "Secret transform no longer strips annotations")
+			g.Expect(cachedConfigMapMeta(client.ObjectKeyFromObject(tenantConfigMap)).UID).To(Equal(tenantConfigMap.UID))
+		}, waitFor, pollEvery).Should(Succeed())
+
+		// Operator-namespace objects are never cached.
+		Consistently(func(g Gomega) {
+			notFound := func(key client.ObjectKey, obj client.Object) {
+				err := manager.GetCache().Get(ctx, key, obj)
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "cache Get %s/%s %T: %v", key.Namespace, key.Name, obj, err)
+			}
+			notFound(client.ObjectKeyFromObject(ownConnection), &mysqlv2alpha1.AdminConnection{})
+			notFound(client.ObjectKeyFromObject(ownDatabase), &mysqlv2alpha1.Database{})
+			notFound(client.ObjectKeyFromObject(ownSecret), func() *metav1.PartialObjectMetadata {
+				p := &metav1.PartialObjectMetadata{}
+				p.SetGroupVersionKind(v1.SchemeGroupVersion.WithKind("Secret"))
+				return p
+			}())
+			notFound(client.ObjectKeyFromObject(ownConfigMap), func() *metav1.PartialObjectMetadata {
+				p := &metav1.PartialObjectMetadata{}
+				p.SetGroupVersionKind(v1.SchemeGroupVersion.WithKind("ConfigMap"))
+				return p
+			}())
+
+			for _, list := range []client.ObjectList{
+				&mysqlv2alpha1.AdminConnectionList{}, &mysqlv2alpha1.DatabaseList{},
+				&mysqlv2alpha1.DatabaseUserList{}, &mysqlv2alpha1.ConnectionList{},
+			} {
+				g.Expect(manager.GetCache().List(ctx, list, client.InNamespace(ownNS))).To(Succeed())
+				count, err := apimeta.ExtractList(list)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(count).To(BeEmpty(), "%T listed items in the operator namespace", list)
+			}
+			secretList := &metav1.PartialObjectMetadataList{}
+			secretList.SetGroupVersionKind(v1.SchemeGroupVersion.WithKind("SecretList"))
+			g.Expect(manager.GetCache().List(ctx, secretList, client.InNamespace(ownNS))).To(Succeed())
+			g.Expect(secretList.Items).To(BeEmpty())
+
+			cmList := &metav1.PartialObjectMetadataList{}
+			cmList.SetGroupVersionKind(v1.SchemeGroupVersion.WithKind("ConfigMapList"))
+			g.Expect(manager.GetCache().List(ctx, cmList, client.InNamespace(ownNS))).To(Succeed())
+			g.Expect(cmList.Items).To(BeEmpty())
+		}, 3*time.Second, pollEvery).Should(Succeed())
+
+		// And none of the four kinds is reconciled there: finalizers and status stay untouched.
+		Consistently(func(g Gomega) {
+			freshDB := &mysqlv2alpha1.Database{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ownDatabase), freshDB)).To(Succeed())
+			g.Expect(freshDB.Finalizers).To(BeEmpty())
+			g.Expect(freshDB.Status.Message).To(BeEmpty())
+			freshAdmin := &mysqlv2alpha1.AdminConnection{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ownConnection), freshAdmin)).To(Succeed())
+			g.Expect(freshAdmin.Status.Message).To(BeEmpty())
+		}, 3*time.Second, pollEvery).Should(Succeed())
+		Expect(databaseOnServer(server, "cache_own_db")).To(BeFalse())
+
+		// API traffic: the all-namespace list/watch carries metadata.namespace!=<operator>,
+		// and the operator-namespace list/watch carries the contradictory selector.
+		ownFieldExclusions, neverLabels := 0, 0
+		for _, request := range manager.requests.all() {
+			if request.method != "GET" {
+				continue
+			}
+			fields := request.query.Get("fieldSelector")
+			labelsSelector := request.query.Get("labelSelector")
+			if strings.Contains(fields, "metadata.namespace!="+ownNS) {
+				ownFieldExclusions++
+			}
+			if strings.Contains(labelsSelector, "mysql.apps.cuppett.dev/never=excluded") &&
+				strings.Contains(labelsSelector, "mysql.apps.cuppett.dev/never!=excluded") {
+				neverLabels++
+			}
+		}
+		Expect(ownFieldExclusions).To(BeNumerically(">", 0), "no request carried fieldSelector excluding the operator namespace")
+		Expect(neverLabels).To(BeNumerically(">", 0), "no request carried the contradictory label selector")
+	})
+
+	It("excludes the operator namespace from scoped cache by never listing it", func() {
+		const (
+			admin   = "scoped-boundary-admin"
+			watched = "scoped-boundary-tenant"
+			ownNS   = "scoped-boundary-operator"
+		)
+		cluster := onSeparateCluster()
+		server := serverDB()
+		createNamespace(admin)
+		createNamespace(watched)
+		createNamespace(ownNS)
+		DeferCleanup(forgetOnServer, server, []string{"scoped_boundary_served"}, []string{})
+
+		manager := cluster.start(managerSetup{
+			adminNamespace: admin, operatorNamespace: ownNS, watchNamespaces: []string{watched},
+		})
+
+		adminConnection := createAdminConnection(admin, "central", watched)
+		adminDB := createDatabase(watched, "served", "scoped_boundary_served", refTo(adminConnection))
+		ownDB := newDatabase(ownNS, "own-database", "scoped_boundary_own", refTo(adminConnection))
+
+		Eventually(func(g Gomega) {
+			g.Expect(manager.GetCache().Get(ctx, client.ObjectKeyFromObject(adminDB), &mysqlv2alpha1.Database{})).To(Succeed())
+		}, waitFor, pollEvery).Should(Succeed())
+
+		err := manager.GetCache().Get(ctx, client.ObjectKeyFromObject(ownDB), &mysqlv2alpha1.Database{})
+		Expect(err).To(HaveOccurred(), "scoped cache returned an object from the operator namespace")
+		Expect(apierrors.IsNotFound(err)).To(BeFalse(), "expected namespace excluded from cache, got: %v", err)
+
+		Consistently(func(g Gomega) {
+			fresh := &mysqlv2alpha1.Database{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ownDB), fresh)).To(Succeed())
+			g.Expect(fresh.Finalizers).To(BeEmpty())
+			g.Expect(fresh.Status.Message).To(BeEmpty())
+		}, 3*time.Second, pollEvery).Should(Succeed())
+
+		for _, request := range manager.requests.all() {
+			if strings.HasPrefix(request.path, "/api/v1/namespaces/"+ownNS+"/") ||
+				strings.HasPrefix(request.path, "/apis/mysql.apps.cuppett.dev/v2alpha1/namespaces/"+ownNS+"/") {
+				Fail("scoped cache queried the operator namespace: " + request.path)
+			}
+		}
 	})
 })
