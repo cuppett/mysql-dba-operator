@@ -307,7 +307,7 @@ func (r *DatabaseUserReconciler) reconcileAccount(ctx context.Context, loop *Use
 	invalid := messageInvalidUsername
 	if loop.instance.Status.Username == "" {
 		claimable, err = loop.adminConnection.UserMine(loop.db, loop.clusterID, loop.instance,
-			r.userGone(ctx, loop, loop.instance.Spec.Username))
+			r.userGone(ctx))
 		if err != nil {
 			return err
 		}
@@ -354,14 +354,14 @@ func (r *DatabaseUserReconciler) reconcileUser(ctx context.Context, loop *UserLo
 	mine := false
 	if exists {
 		adopt, err = loop.adminConnection.UserAdoptable(loop.db, loop.clusterID, loop.instance,
-			loop.instance.Status.Username, r.userGone(ctx, loop, loop.instance.Status.Username))
+			loop.instance.Status.Username, r.userGone(ctx))
 		if err != nil {
 			return err
 		}
 	}
 	if exists && !adopt {
 		mine, err = loop.adminConnection.UserMine(loop.db, loop.clusterID, loop.instance,
-			r.userGone(ctx, loop, loop.instance.Status.Username))
+			r.userGone(ctx))
 		if err != nil {
 			return err
 		}
