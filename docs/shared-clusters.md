@@ -33,11 +33,27 @@ Bind `adminconnection-editor-role` in a team's own namespace only as a
 deliberate decision to let that team run local `AdminConnection`s. The right
 also concerns availability: see [time limits](../README.md#time-limits).
 
-Access to Secrets in the operator's own namespace is more than it looks: someone
-who can create Secrets there can have a token issued for the operator's service
-account. Where the people managing `AdminConnection`s should not have the
-operator's permissions, keep them in a namespace of their own and name it with
-`--admin-namespace`.
+## The operator's own namespace
+
+**Permission to create Secrets in the operator's namespace is permission to act
+as the operator.** Kubernetes issues a token for a service account into a Secret
+which asks for one, and the token carries the operator's permissions: with
+`config/default`, they include reading every Secret in the cluster. Permission
+to run Pods there amounts to the same.
+
+Both examples therefore keep the admin namespace, `mysql-admin`, apart from the
+operator's, `mysql-dba-operator-system`, and name it with `--admin-namespace`.
+People who manage `AdminConnection`s need rights in `mysql-admin` only. Run
+nothing there, and give no service account there permissions.
+
+**The default install puts the two together:** with `config/default` the
+operator's own namespace is the admin namespace. Choose who may create objects
+there with that in mind.
+
+To move from that to a separate admin namespace, recreate the central
+`AdminConnection`s and their Secrets in it, and change
+`adminConnection.namespace` in the resources which use them. Once the flag names
+another namespace, an `AdminConnection` in the operator's is no longer central.
 
 ## Prefix patterns in `allowedNamespaces`
 
@@ -78,26 +94,40 @@ the operator then sets that value on the account. Whoever may create
 
 ## The shared-cluster example
 
-[`config/examples/shared-cluster`](../config/examples/shared-cluster/) has a
-central `AdminConnection` with its Secret, `allowedNamespaces` naming
-`tenant-a`, bindings for the groups `platform-engineers` and `tenant-a-admins`,
-a sample `Database` and `DatabaseUser`, and an egress `NetworkPolicy`. It is not
-part of `config/default`.
+[`config/examples/shared-cluster`](../config/examples/shared-cluster/) installs
+the operator from `config/default`, with `mysql-admin` as the admin namespace,
+and adds:
+
+* in `mysql-admin`, a central `AdminConnection` with its Secret,
+  `allowedNamespaces` naming `tenant-a`;
+* bindings for the groups `platform-engineers` and `tenant-a-admins`;
+* in `tenant-a`, a sample `Database` and `DatabaseUser`;
+* in the operator's namespace, an egress `NetworkPolicy`.
 
 The host, credentials, group names, namespaces and addresses are placeholders.
-Change them, then install the operator and apply the example:
+Change them, then apply the CustomResourceDefinitions and, once the API server
+serves them, the example:
 
 ```bash
-kustomize build config/default | kubectl apply -f -
+kustomize build config/crd | kubectl apply -f -
+kubectl wait --for=condition=Established \
+  crd/adminconnections.mysql.apps.cuppett.dev \
+  crd/databases.mysql.apps.cuppett.dev \
+  crd/databaseusers.mysql.apps.cuppett.dev
 kustomize build config/examples/shared-cluster | kubectl apply -f -
 ```
+
+It and the namespaced install below are alternatives: each installs the
+operator.
 
 ## Permissions namespace by namespace
 
 With `config/default` the operator's role is bound cluster-wide, so it can read
 every Secret in the cluster. [`config/examples/namespaced-install`](../config/examples/namespaced-install/)
-instead binds `manager-role` with a `RoleBinding` in the admin namespace and in
-each served namespace, and passes `--watch-namespaces`:
+instead binds `manager-role` with a `RoleBinding` in the admin namespace,
+`mysql-admin`, and in each served namespace, and passes `--admin-namespace` and
+`--watch-namespaces`. In its own namespace the operator has only the leader
+election `Role`.
 
 ```bash
 kustomize build config/examples/namespaced-install | kubectl apply -f -
@@ -120,7 +150,7 @@ the example does not remove it.
 
 The operator connects to whatever host an `AdminConnection` names. A
 `NetworkPolicy` limits that: allow DNS, the API server and the approved database
-servers. The example's
+servers. The policy belongs in the operator's namespace. The example's
 [`networkpolicy.yaml`](../config/examples/shared-cluster/networkpolicy.yaml) has
 placeholder addresses, which must be changed before it is applied. Many network
 plugins match the API server's endpoint address and port (often 6443) rather

@@ -81,6 +81,71 @@ func TestNothingIsAddedToTheBuiltInRoles(t *testing.T) {
 	}
 }
 
+// adminNamespaceFlag is what the manager is told with --admin-namespace, or
+// nothing, when it takes its own namespace.
+func adminNamespaceFlag(deployment appsv1.Deployment) string {
+	for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
+		if value, found := strings.CutPrefix(arg, "--admin-namespace="); found {
+			return value
+		}
+	}
+	return ""
+}
+
+// Whoever can create a Secret in a namespace can have a token issued for a
+// ServiceAccount there. The people who manage AdminConnections create Secrets
+// in the admin namespace, so the examples keep it apart from the operator's and
+// put no ServiceAccount in it.
+func TestExamplesKeepTheAdminNamespaceApart(t *testing.T) {
+	own := deployment(t, filepath.Join("config", "default")).Namespace
+	for _, example := range examples(t) {
+		objects := render(t, filepath.Join("config", "examples", example))
+
+		admin := own
+		for _, object := range objects {
+			if object.GetKind() == "Deployment" {
+				var operator appsv1.Deployment
+				convert(t, object, &operator)
+				if flag := adminNamespaceFlag(operator); flag != "" {
+					admin = flag
+				}
+			}
+		}
+		if admin == own {
+			t.Errorf("%s: the admin namespace is the operator's, %s", example, own)
+		}
+
+		declared := false
+		for _, object := range objects {
+			switch object.GetKind() {
+			case "Namespace":
+				declared = declared || object.GetName() == admin
+			case "AdminConnection":
+				if object.GetNamespace() != admin {
+					t.Errorf("%s: AdminConnection %s is in %s, not the admin namespace %s",
+						example, object.GetName(), object.GetNamespace(), admin)
+				}
+			case "ServiceAccount", "Deployment", "Pod":
+				if object.GetNamespace() == admin {
+					t.Errorf("%s: the admin namespace holds %s %s", example, object.GetKind(), object.GetName())
+				}
+			case "RoleBinding", "ClusterRoleBinding":
+				var binding rbacv1.RoleBinding
+				convert(t, object, &binding)
+				for _, subject := range binding.Subjects {
+					if subject.Kind == rbacv1.ServiceAccountKind && subject.Namespace == admin {
+						t.Errorf("%s: %s gives permissions to a ServiceAccount of the admin namespace, %s",
+							example, object.GetName(), subject.Name)
+					}
+				}
+			}
+		}
+		if !declared {
+			t.Errorf("%s does not create its admin namespace, %s", example, admin)
+		}
+	}
+}
+
 // The examples are opted into; the default install has none of them.
 func TestDefaultDeploymentLeavesTheExamplesOut(t *testing.T) {
 	namespaces := 0
@@ -98,7 +163,8 @@ func TestDefaultDeploymentLeavesTheExamplesOut(t *testing.T) {
 }
 
 func TestSharedClusterExample(t *testing.T) {
-	operator := deployment(t, filepath.Join("config", "default"))
+	operator := deployment(t, filepath.Join("config", "examples", "shared-cluster"))
+	admin := adminNamespaceFlag(operator)
 	var policies []networkingv1.NetworkPolicy
 	var connections []mysqlv2alpha1.AdminConnection
 	var tenants []string
@@ -117,8 +183,8 @@ func TestSharedClusterExample(t *testing.T) {
 		}
 	}
 
-	if len(connections) != 1 || connections[0].Namespace != operator.Namespace {
-		t.Fatalf("want one AdminConnection in the operator's namespace: %+v", connections)
+	if len(connections) != 1 || connections[0].Namespace != admin {
+		t.Fatalf("want one AdminConnection in the admin namespace %q: %+v", admin, connections)
 	}
 	slices.Sort(tenants)
 	tenants = slices.Compact(tenants)
@@ -211,7 +277,7 @@ func TestNamespacedInstall(t *testing.T) {
 	}
 
 	// One binding in the admin namespace and in each watched one.
-	want := append([]string{operator.Namespace}, watched...)
+	want := append([]string{adminNamespaceFlag(operator)}, watched...)
 	slices.Sort(want)
 	slices.Sort(bound)
 	if !slices.Equal(bound, want) {

@@ -1,0 +1,6 @@
+# The admin namespace: central AdminConnections and their Secrets, apart from
+# the operator. Run nothing here, and give no ServiceAccount here permissions.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mysql-admin

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/onsi/gomega"
-	appsv1 "k8s.io/api/apps/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -123,7 +122,8 @@ func waitForMessage(t *testing.T, object client.Object, message func() string, w
 
 func TestUnlistedNamespaceIsRefused(t *testing.T) {
 	const unlisted = "tenant-unlisted"
-	tenant, central := tenantNamespace(t), adminNamespace(t)
+	// The admin namespace is the one the example's manager is told.
+	tenant, central := tenantNamespace(t), sharedManager.admin
 	connection := centralConnection(t)
 	if connection.AllowedNamespace(central, unlisted) {
 		t.Fatalf("the example allows %s", unlisted)
@@ -157,12 +157,10 @@ func TestUnlistedNamespaceIsRefused(t *testing.T) {
 }
 
 // install is config/examples/namespaced-install: its bindings made in the
-// cluster, and the manager's flags and identity.
+// cluster, its manager, and a configuration with the manager's identity.
 type install struct {
-	account *rest.Config
-	admin   string
-	watched []string
-	elect   bool
+	manager
+	as *rest.Config
 }
 
 // installNamespaced creates the Role and RoleBindings of the namespaced
@@ -181,29 +179,20 @@ var installNamespaced = sync.OnceValues(func() (install, error) {
 			err = client.IgnoreAlreadyExists(admin.Create(ctx, object.DeepCopy()))
 		case "Role", "RoleBinding":
 			err = admin.Create(ctx, object.DeepCopy())
-		case "Deployment":
-			var deployment appsv1.Deployment
-			if err = render.Into(object, &deployment); err != nil {
-				break
-			}
-			result.admin = deployment.Namespace
-			for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
-				if value, found := strings.CutPrefix(arg, "--watch-namespaces="); found {
-					result.watched = strings.Split(value, ",")
-				}
-				result.elect = result.elect || arg == "--leader-elect"
-			}
-			var user *envtest.AuthenticatedUser
-			user, err = env.AddUser(envtest.User{Name: "system:serviceaccount:" + deployment.Namespace + ":" +
-				deployment.Spec.Template.Spec.ServiceAccountName}, &rest.Config{QPS: 100, Burst: 200})
-			if err == nil {
-				result.account = user.Config()
-			}
 		}
 		if err != nil {
 			return result, err
 		}
 	}
+	if result.manager, err = managerIn(objects); err != nil {
+		return result, err
+	}
+	user, err := env.AddUser(envtest.User{Name: "system:serviceaccount:" + result.namespace + ":" + result.account},
+		&rest.Config{QPS: 100, Burst: 200})
+	if err != nil {
+		return result, err
+	}
+	result.as = user.Config()
 	return result, nil
 })
 
@@ -255,8 +244,8 @@ func TestNamespacedInstallRunsTheOperator(t *testing.T) {
 	const unserved = "tenant-unserved"
 	namespaceExists(t, unserved)
 
-	// The bindings reach the served namespaces and no other.
-	account, err := client.New(installed.account, client.Options{Scheme: scheme})
+	// The bindings reach the admin namespace and the served ones, and no other.
+	account, err := client.New(installed.as, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,16 +253,19 @@ func TestNamespacedInstallRunsTheOperator(t *testing.T) {
 	if err := account.List(ctx, &v1.SecretList{}); !apierrors.IsForbidden(err) {
 		t.Errorf("listing Secrets everywhere: got %v, want Forbidden", err)
 	}
-	if err := account.List(ctx, &v1.SecretList{}, client.InNamespace(unserved)); !apierrors.IsForbidden(err) {
-		t.Errorf("listing Secrets in an unserved namespace: got %v, want Forbidden", err)
+	for _, namespace := range []string{unserved, installed.namespace} {
+		if err := account.List(ctx, &v1.SecretList{}, client.InNamespace(namespace)); !apierrors.IsForbidden(err) {
+			t.Errorf("listing Secrets in %s: got %v, want Forbidden", namespace, err)
+		}
 	}
 
 	asked := &responses{}
-	mgr := newManager(t, asked.record(installed.account), installed.admin, ctrl.Options{
+	mgr := newManager(t, asked.record(installed.as), installed.admin, ctrl.Options{
 		Cache:          controller.CacheOptions(installed.admin, installed.watched),
 		LeaderElection: installed.elect,
-		// Outside a pod there is no namespace file to take it from.
-		LeaderElectionNamespace: installed.admin,
+		// In a pod it is the operator's own; here there is no namespace file
+		// to take it from.
+		LeaderElectionNamespace: installed.namespace,
 		LeaderElectionID:        leaderElectionID,
 	})
 	stop := start(t, mgr)
@@ -285,13 +277,13 @@ func TestNamespacedInstallRunsTheOperator(t *testing.T) {
 
 	g := gomega.NewWithT(t)
 	var lease coordinationv1.Lease
-	g.Expect(admin.Get(ctx, types.NamespacedName{Namespace: installed.admin, Name: leaderElectionID}, &lease)).
+	g.Expect(admin.Get(ctx, types.NamespacedName{Namespace: installed.namespace, Name: leaderElectionID}, &lease)).
 		To(gomega.Succeed())
 	g.Expect(lease.Spec.HolderIdentity).ToNot(gomega.BeNil())
 	// The event saying so is recorded with the core events rule.
 	g.Eventually(func(g gomega.Gomega) {
 		var events v1.EventList
-		g.Expect(admin.List(ctx, &events, client.InNamespace(installed.admin))).To(gomega.Succeed())
+		g.Expect(admin.List(ctx, &events, client.InNamespace(installed.namespace))).To(gomega.Succeed())
 		g.Expect(events.Items).To(gomega.ContainElement(gomega.HaveField("Reason", "LeaderElection")))
 	}, waitFor, pollEvery).Should(gomega.Succeed())
 
@@ -332,7 +324,7 @@ func TestNamespacedInstallNeedsEveryBinding(t *testing.T) {
 	namespaceExists(t, unbound)
 
 	watched := append([]string{unbound}, installed.watched...)
-	mgr := newManager(t, installed.account, installed.admin, ctrl.Options{
+	mgr := newManager(t, installed.as, installed.admin, ctrl.Options{
 		Cache:      controller.CacheOptions(installed.admin, watched),
 		Controller: config.Controller{CacheSyncTimeout: 5 * time.Second},
 	})

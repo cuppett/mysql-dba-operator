@@ -1,17 +1,16 @@
 # What platform engineers may do. The ClusterRoles are installed with the
 # operator, unbound.
 #
-# Someone who can create Secrets in the operator's own namespace can have a
-# token issued for the operator's service account. To keep platform engineers
-# from that, use another namespace for AdminConnections and name it with
-# --admin-namespace.
+# Their rights to AdminConnections and Secrets are in the admin namespace,
+# mysql-admin, and not in the operator's. Permission to create Secrets or
+# workloads in the operator's namespace is permission to act as the operator.
 
 # Manage AdminConnections, in the admin namespace only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: platform-adminconnections
-  namespace: mysql-dba-operator-system
+  namespace: mysql-admin
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -27,7 +26,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: adminconnection-secrets
-  namespace: mysql-dba-operator-system
+  namespace: mysql-admin
 rules:
 - apiGroups:
   - ""
@@ -46,7 +45,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: platform-secrets
-  namespace: mysql-dba-operator-system
+  namespace: mysql-admin
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
