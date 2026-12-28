@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -69,6 +70,7 @@ func onSeparateCluster() *separateCluster {
 type apiRequest struct {
 	method string
 	path   string
+	query  url.Values
 	watch  bool
 	accept string
 	status int
@@ -90,6 +92,7 @@ func (l *requestLog) wrap(next http.RoundTripper) http.RoundTripper {
 		made := apiRequest{
 			method: request.Method,
 			path:   request.URL.Path,
+			query:  request.URL.Query(),
 			watch:  request.URL.Query().Get("watch") == "true",
 			accept: request.Header.Get("Accept"),
 		}
@@ -214,7 +217,7 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 	skip := true
 	operatorNamespace := setup.operatorNamespace
 	if operatorNamespace == "" {
-		operatorNamespace = "mysql-dba-operator-system"
+		operatorNamespace = defaultOperatorNamespace
 	}
 	mgr, err := ctrl.NewManager(as, ctrl.Options{
 		Scheme:     scheme.Scheme,

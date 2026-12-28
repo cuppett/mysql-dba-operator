@@ -39,12 +39,11 @@ func ClientOptions() client.Options {
 	return client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&v1.Secret{}, &v1.ConfigMap{}}}}
 }
 
-// CacheOptions is what the manager's cache is built with. With no
-// watchNamespaces it covers the whole cluster except the operator's own
-// namespace; otherwise only those and the admin namespace, so that the operator
-// needs no access to any other. The operator namespace is never cached in either
-// mode: validation in cmd rejects a watch list naming it rather than dropping it
-// here.
+// CacheOptions is what the manager's cache is built with. In watch-all mode
+// (empty watchNamespaces) it covers every namespace except operatorNamespace; in
+// scoped mode it covers watchNamespaces and adminNamespace. The operator
+// namespace is never watched or cached in either mode. Validation in cmd rejects
+// a watchNamespaces entry naming operatorNamespace rather than dropping it here.
 func CacheOptions(adminNamespace, operatorNamespace string, watchNamespaces []string) cache.Options {
 	options := cache.Options{
 		// A read of something nothing watches fails, rather than starting to

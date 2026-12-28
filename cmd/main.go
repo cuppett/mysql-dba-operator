@@ -135,67 +135,15 @@ func main() {
 	}
 
 	if configErr == nil {
-		if err = (&controller.DatabaseReconciler{
-			Client:            mgr.GetClient(),
-			Log:               ctrl.Log.WithName("controller").WithName("Database"),
-			Scheme:            mgr.GetScheme(),
-			Connections:       connectionCache,
-			AdminNamespace:    scope.AdminNamespace,
-			OperatorNamespace: scope.OperatorNamespace,
-		}).SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", "Database")
-			os.Exit(1)
-		}
-
-		if err = (&controller.DatabaseUserReconciler{
-			Client:            mgr.GetClient(),
-			Log:               ctrl.Log.WithName("controller").WithName("DatabaseUser"),
-			Scheme:            mgr.GetScheme(),
-			Connections:       connectionCache,
-			AdminNamespace:    scope.AdminNamespace,
-			OperatorNamespace: scope.OperatorNamespace,
-		}).SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", "DatabaseUser")
-			os.Exit(1)
-		}
-		if err = (&controller.AdminConnectionReconciler{
-			Client:            mgr.GetClient(),
-			Log:               ctrl.Log.WithName("controller").WithName("AdminConnection"),
-			Scheme:            mgr.GetScheme(),
-			Connections:       connectionCache,
-			OperatorNamespace: scope.OperatorNamespace,
-		}).SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", "AdminConnection")
-			os.Exit(1)
-		}
-		if err = (&controller.ConnectionReconciler{
-			Client:            mgr.GetClient(),
-			Log:               ctrl.Log.WithName("controller").WithName("Connection"),
-			Scheme:            mgr.GetScheme(),
-			AdminNamespace:    scope.AdminNamespace,
-			OperatorNamespace: scope.OperatorNamespace,
-		}).SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", "Connection")
+		if err = setupControllers(mgr, scope, connectionCache); err != nil {
+			setupLog.Error(err, "unable to create controllers")
 			os.Exit(1)
 		}
 	}
 	// +kubebuilder:scaffold:builder
 
-	configChecker := namespaceConfigChecker(configErr)
-	if err := mgr.AddHealthzCheck("live", healthz.Ping); err != nil {
-		setupLog.Error(err, "unable to set up liveness check")
-		os.Exit(1)
-	}
-	if err := mgr.AddHealthzCheck("config", configChecker); err != nil {
-		setupLog.Error(err, "unable to set up health check")
-		os.Exit(1)
-	}
-	if err := mgr.AddReadyzCheck("ping", healthz.Ping); err != nil {
-		setupLog.Error(err, "unable to set up ready ping check")
-		os.Exit(1)
-	}
-	if err := mgr.AddReadyzCheck("config", configChecker); err != nil {
-		setupLog.Error(err, "unable to set up ready check")
+	if err := addHealthChecks(mgr, namespaceConfigChecker(configErr)); err != nil {
+		setupLog.Error(err, "unable to set up health checks")
 		os.Exit(1)
 	}
 
@@ -204,4 +152,62 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// setupControllers registers every controller with the validated namespace
+// scope. It is called only when the namespace configuration is valid.
+func setupControllers(mgr ctrl.Manager, scope namespaceScope,
+	connectionCache map[types.UID]*orm.ConnectionDefinition) error {
+	if err := (&controller.DatabaseReconciler{
+		Client:            mgr.GetClient(),
+		Log:               ctrl.Log.WithName("controller").WithName("Database"),
+		Scheme:            mgr.GetScheme(),
+		Connections:       connectionCache,
+		AdminNamespace:    scope.AdminNamespace,
+		OperatorNamespace: scope.OperatorNamespace,
+	}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := (&controller.DatabaseUserReconciler{
+		Client:            mgr.GetClient(),
+		Log:               ctrl.Log.WithName("controller").WithName("DatabaseUser"),
+		Scheme:            mgr.GetScheme(),
+		Connections:       connectionCache,
+		AdminNamespace:    scope.AdminNamespace,
+		OperatorNamespace: scope.OperatorNamespace,
+	}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := (&controller.AdminConnectionReconciler{
+		Client:            mgr.GetClient(),
+		Log:               ctrl.Log.WithName("controller").WithName("AdminConnection"),
+		Scheme:            mgr.GetScheme(),
+		Connections:       connectionCache,
+		OperatorNamespace: scope.OperatorNamespace,
+	}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	return (&controller.ConnectionReconciler{
+		Client:            mgr.GetClient(),
+		Log:               ctrl.Log.WithName("controller").WithName("Connection"),
+		Scheme:            mgr.GetScheme(),
+		AdminNamespace:    scope.AdminNamespace,
+		OperatorNamespace: scope.OperatorNamespace,
+	}).SetupWithManager(mgr)
+}
+
+// addHealthChecks serves liveness at /healthz/live from a ping alone, while both
+// aggregated /healthz and /readyz fail when configChecker reports a namespace
+// configuration error.
+func addHealthChecks(mgr ctrl.Manager, configChecker healthz.Checker) error {
+	if err := mgr.AddHealthzCheck("live", healthz.Ping); err != nil {
+		return err
+	}
+	if err := mgr.AddHealthzCheck("config", configChecker); err != nil {
+		return err
+	}
+	if err := mgr.AddReadyzCheck("ping", healthz.Ping); err != nil {
+		return err
+	}
+	return mgr.AddReadyzCheck("config", configChecker)
 }

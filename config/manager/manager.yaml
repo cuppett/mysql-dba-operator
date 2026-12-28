@@ -32,8 +32,9 @@ spec:
         args:
         - --leader-elect
         env:
-        # The operator's own namespace, through the Downward API. The admin
-        # namespace must be a different one, passed with --admin-namespace.
+        # The operator's own namespace, through the Downward API. It must differ
+        # from --admin-namespace and must not appear in --watch-namespaces;
+        # either is a configuration error that starts with no controllers.
         - name: NAMESPACE
           valueFrom:
             fieldRef:

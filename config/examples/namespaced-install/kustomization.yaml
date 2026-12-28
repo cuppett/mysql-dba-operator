@@ -9,8 +9,9 @@
 # namespace it needs the leader election Role and no more.
 #
 # To serve another namespace, create it and its RoleBinding first, then add it
-# to --watch-namespaces: the operator does not start without access to every
-# namespace it watches.
+# to --watch-namespaces. Never list the operator's own namespace there: that is
+# a configuration error that leaves the operator NotReady with no controllers.
+# Lacking RBAC in a watched namespace makes the cache fail to sync instead.
 #
 # The metrics endpoint's ClusterRoleBinding (tokenreviews and
 # subjectaccessreviews) stays, as does the leader election Role. Over an install
