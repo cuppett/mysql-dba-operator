@@ -30,6 +30,7 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(self.username) != has(self.baseName)",message="exactly one of username and baseName must be set"
 // +kubebuilder:validation:XValidation:rule="has(self.username) == has(oldSelf.username)",message="username and baseName cannot be interchanged"
 // +kubebuilder:validation:XValidation:rule="(!has(self.baseName) && !has(oldSelf.baseName)) || (has(self.baseName) && has(oldSelf.baseName) && self.baseName == oldSelf.baseName)",message="baseName is immutable"
+// +kubebuilder:validation:XValidation:rule="(!has(self.host) && !has(oldSelf.host)) || (has(self.host) && has(oldSelf.host) && self.host == oldSelf.host)",message="host is immutable"
 type DatabaseUserSpec struct {
 	// adminConnection identifies the AdminConnection managing the server
 	// this user lives on.
@@ -56,6 +57,19 @@ type DatabaseUserSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.matches('^[A-Za-z0-9_-]{1,21}$')",message="baseName must contain only letters, numbers, underscore and dash"
 	// +optional
 	BaseName string `json:"baseName,omitempty"`
+
+	// host is the host part of the account, as in 'username'@'host'. It
+	// defaults to '%', any host. Host patterns use the server's wildcards
+	// ('%' and '_'). It is immutable, as baseName is: changing it is
+	// rejected, not a move, and deleting and recreating the resource is
+	// the way to change it. The account's identity is the
+	// (username, host) pair: two resources may use the same username at
+	// different hosts.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=255
+	// +kubebuilder:validation:XValidation:rule="self.matches('^[A-Za-z0-9_.%_-]+$')",message="host must contain only letters, numbers, dot, dash, underscore and percent"
+	// +optional
+	Host string `json:"host,omitempty"`
 
 	// authentication configures how the user authenticates. An account is
 	// created only with a secretRef, or with a plugin which needs no password.

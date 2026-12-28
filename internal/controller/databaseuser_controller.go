@@ -100,6 +100,8 @@ type UserLoopContext struct {
 	// username is the account name this resource manages: spec.username,
 	// or the name generated from spec.baseName and the resource's UID.
 	username string
+	// host is the host part of the account: spec.host, or '%'.
+	host string
 }
 
 // saveStatus writes the status, unless it is what is stored already.
@@ -158,6 +160,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 	loop.stored = loop.instance.Status.DeepCopy()
 	loop.username = loop.instance.EffectiveUsername()
+	loop.host = loop.instance.EffectiveHost()
 	// However the pass ends from here on.
 	defer func() { result = recheck(result, err, loop.instance, r.RecheckInterval) }()
 
@@ -282,7 +285,7 @@ func (r *DatabaseUserReconciler) keepGrants(ctx context.Context, loop *UserLoopC
 		return false, nil
 	}
 	// Not userExists, which also writes to the status.
-	user, err := orm.UserExists(loop.db, username)
+	user, err := orm.UserExists(loop.db, username, loop.host)
 	if err != nil || user == nil {
 		return false, err
 	}
@@ -471,7 +474,7 @@ func (r *DatabaseUserReconciler) createSecret(ctx context.Context, loop *UserLoo
 
 func (r *DatabaseUserReconciler) userExists(loop *UserLoopContext) (bool, error) {
 
-	user, err := orm.UserExists(loop.db, loop.instance.Status.Username)
+	user, err := orm.UserExists(loop.db, loop.instance.Status.Username, loop.host)
 	if err != nil {
 		return false, err
 	}
@@ -495,7 +498,7 @@ func (r *DatabaseUserReconciler) userExists(loop *UserLoopContext) (bool, error)
 // whether the user was created, even when a later step failed.
 func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopContext) (bool, error) {
 
-	createQuery := "CREATE USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'"
+	createQuery := "CREATE USER " + mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host)
 	params := make([]interface{}, 0)
 
 	userDetails, err := r.userDetailString(loop, true)
@@ -540,7 +543,7 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 			loop.instance.Status.Username)
 		// Without a record the user would never be ours. It was created just
 		// now, so drop it and start over.
-		dropErr := r.runStmt(loop, "DROP USER '"+mysqlv2alpha1.Escape(loop.instance.Status.Username)+"'")
+		dropErr := r.runStmt(loop, "DROP USER "+mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host))
 		if dropErr == nil {
 			dropErr = orm.DeleteUserRows(loop.db, loop.clusterID, note)
 		}
@@ -589,8 +592,8 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 
 	// Tolerate a user rename
 	if loop.username != "" && loop.username != loop.instance.Status.Username {
-		renameQuery := "RENAME USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "' TO '" +
-			mysqlv2alpha1.Escape(loop.username) + "'"
+		renameQuery := "RENAME USER " + mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host) + " TO " +
+			mysqlv2alpha1.QuotedAccount(loop.username, loop.host)
 		// No account having the name does not make it free to take.
 		if err := r.nameFree(ctx, loop, loop.username); err != nil {
 			return false, err
@@ -623,8 +626,8 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 				loop.username)
 			// Without a record the renamed user would not be ours. Put the
 			// old name back and try again.
-			revertErr := r.runStmt(loop, "RENAME USER '"+mysqlv2alpha1.Escape(loop.username)+
-				"' TO '"+mysqlv2alpha1.Escape(loop.instance.Status.Username)+"'")
+			revertErr := r.runStmt(loop, "RENAME USER "+mysqlv2alpha1.QuotedAccount(loop.username, loop.host)+
+				" TO "+mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host))
 			if revertErr == nil {
 				revertErr = orm.DeleteUserRows(loop.db, loop.clusterID, note)
 			}
@@ -679,7 +682,7 @@ func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopCo
 		return false, nil
 	}
 
-	alterQuery := "ALTER USER '" + mysqlv2alpha1.Escape(loop.instance.Status.Username) + "'" + userDetails
+	alterQuery := "ALTER USER " + mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host) + userDetails
 	params := make([]interface{}, 0)
 	err = r.runStmt(loop, alterQuery, params...)
 	if err != nil {
@@ -720,7 +723,7 @@ func forgetApplied(loop *UserLoopContext) {
 // been created or altered, which may have changed its plugin. The settings are
 // recorded even when the server cannot be asked for the plugin's name.
 func recordNewAuthentication(loop *UserLoopContext) error {
-	user, err := orm.UserExists(loop.db, loop.instance.Status.Username)
+	user, err := orm.UserExists(loop.db, loop.instance.Status.Username, loop.host)
 	plugin := ""
 	if user != nil {
 		plugin = user.Plugin
@@ -868,7 +871,7 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 	dropOnServer := loop.instance.EffectiveReclaimPolicy(loop.adminConnection) == mysqlv2alpha1.ReclaimDelete
 
 	drop := func(name string) error {
-		if err := r.runStmt(loop, "DROP USER IF EXISTS '"+mysqlv2alpha1.Escape(name)+"'"); err != nil {
+		if err := r.runStmt(loop, "DROP USER IF EXISTS "+mysqlv2alpha1.QuotedAccount(name, loop.host)); err != nil {
 			return err
 		}
 		r.Log.Info("Successfully, deleted user", "Host", loop.adminConnection.Spec.Host, "Name", name)
@@ -878,7 +881,7 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 	username := loop.instance.Status.Username
 	recorded := false
 	if username != "" {
-		exists, err := orm.UserExists(loop.db, username)
+		exists, err := orm.UserExists(loop.db, username, loop.host)
 		if err != nil {
 			return err
 		}
@@ -935,6 +938,7 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 		owner.Namespace = loop.instance.Namespace
 		owner.Name = loop.instance.Name
 		owner.Username = username
+		owner.Host = loop.host
 		if err := orm.TombstoneUser(loop.db, loop.clusterID, owner); err != nil {
 			return err
 		}

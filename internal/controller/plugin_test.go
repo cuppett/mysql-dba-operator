@@ -63,7 +63,7 @@ func passwordlessPlugins(server *gorm.DB) []string {
 // pluginOnServer is the server's plugin column for the user.
 func pluginOnServer(server *gorm.DB) string {
 	GinkgoHelper()
-	user, err := orm.UserExists(server, pluginUser)
+	user, err := orm.UserExists(server, pluginUser, "%")
 	Expect(err).ToNot(HaveOccurred())
 	Expect(user).ToNot(BeNil())
 	return user.Plugin

@@ -57,7 +57,7 @@ func databaseOnServer(db *gorm.DB, name string) bool {
 // userOnServer reports whether the named user exists.
 func userOnServer(db *gorm.DB, name string) bool {
 	GinkgoHelper()
-	user, err := orm.UserExists(db, name)
+	user, err := orm.UserExists(db, name, "%")
 	Expect(err).ToNot(HaveOccurred())
 	return user != nil
 }

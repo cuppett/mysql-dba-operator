@@ -33,6 +33,34 @@ func TestTombstoneKey(t *testing.T) {
 	}
 }
 
+func TestTombstoneUserKey(t *testing.T) {
+	const clusterA = "11111111-2222-3333-4444-555555555555"
+	const clusterB = "99999999-8888-7777-6666-555555555555"
+
+	key := TombstoneUserKey(clusterA, "some_user", "%")
+	if len(key) != 36 {
+		t.Errorf("TombstoneUserKey length = %d, want 36 (the uuid column size)", len(key))
+	}
+	if got := TombstoneUserKey(clusterA, "some_user", "%"); got != key {
+		t.Errorf("TombstoneUserKey not deterministic: %q then %q", key, got)
+	}
+	if TombstoneUserKey(clusterA, "some_user", "10.244.%") == key {
+		t.Error("TombstoneUserKey does not differ per host")
+	}
+	if TombstoneUserKey(clusterB, "some_user", "%") == key {
+		t.Error("TombstoneUserKey does not differ per cluster id")
+	}
+	if TombstoneUserKey(clusterA, "other_user", "%") == key {
+		t.Error("TombstoneUserKey does not differ per name")
+	}
+	if TombstoneUserKey(clusterA, "some_user", "%") == TombstoneKey(clusterA, "some_user") {
+		t.Error("TombstoneUserKey collides with the database TombstoneKey")
+	}
+	if !IsTombstoneKey(key) {
+		t.Errorf("IsTombstoneKey(%q) = false, want true", key)
+	}
+}
+
 func TestIsTombstoneKeyRejectsOtherKeys(t *testing.T) {
 	uid := uuid.New().String()
 	for _, key := range []string{uid, CreateKey(uid), RenameKey(uid), "", "ts"} {

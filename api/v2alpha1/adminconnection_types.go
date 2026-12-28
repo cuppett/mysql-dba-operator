@@ -855,20 +855,22 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *Dat
 		names = append(names, user.Status.Username)
 	}
 
+	host := user.EffectiveHost()
 	for _, name := range names {
 		// If it doesn't exist, go ahead and take it — unless a tombstone of
-		// another namespace keeps the name, as DatabaseMine.
-		existing, err := orm.UserExists(gormDB, name)
+		// another namespace keeps the account, as DatabaseMine.
+		existing, err := orm.UserExists(gormDB, name, host)
 		if err != nil {
 			return false, err
 		}
 		if existing == nil {
-			records, err := orm.UserRecords(gormDB, clusterID, name)
+			records, err := orm.UserRecords(gormDB, clusterID, name, host)
 			if err != nil {
 				return false, err
 			}
 			for _, record := range records {
 				if orm.IsTombstoneKey(record.Uuid) && record.Username == name &&
+					strings.EqualFold(record.Host, host) &&
 					record.Namespace != user.Namespace {
 					return false, nil
 				}
@@ -903,7 +905,8 @@ func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user
 	if user.UID == "" || name == "" {
 		return false, nil
 	}
-	existing, err := orm.UserExists(gormDB, name)
+	host := user.EffectiveHost()
+	existing, err := orm.UserExists(gormDB, name, host)
 	if err != nil || existing == nil {
 		return false, err
 	}
@@ -911,7 +914,7 @@ func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user
 	if err != nil || recorded {
 		return false, err
 	}
-	records, err := orm.UserRecords(gormDB, clusterID, name)
+	records, err := orm.UserRecords(gormDB, clusterID, name, host)
 	if err != nil {
 		return false, err
 	}
@@ -923,7 +926,7 @@ func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user
 	uid := string(user.UID)
 	authorized := false
 	for _, record := range records {
-		if record.Username != name {
+		if record.Username != name || !strings.EqualFold(record.Host, host) {
 			continue
 		}
 		if orm.IsTombstoneKey(record.Uuid) {
@@ -958,7 +961,8 @@ func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user
 // a record of any resource; it authorizes adoption (see UserAdoptable).
 func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, clusterID string, user *DatabaseUser, name string) (bool, error) {
 
-	records, err := orm.UserRecords(gormDB, clusterID, name)
+	host := user.EffectiveHost()
+	records, err := orm.UserRecords(gormDB, clusterID, name, host)
 	if err != nil {
 		return false, err
 	}
@@ -967,7 +971,8 @@ func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, clusterID string, user 
 	for _, record := range records {
 		// The resource's own notes of steps in hand are not yet records, and a
 		// tombstone is a record of no resource.
-		if record.Username != name || record.Uuid == orm.CreateKey(string(user.UID)) ||
+		if record.Username != name || !strings.EqualFold(record.Host, host) ||
+			record.Uuid == orm.CreateKey(string(user.UID)) ||
 			record.Uuid == orm.RenameKey(string(user.UID)) || orm.IsTombstoneKey(record.Uuid) {
 			continue
 		}

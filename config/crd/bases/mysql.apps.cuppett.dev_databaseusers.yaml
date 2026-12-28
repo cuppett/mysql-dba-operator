@@ -213,6 +213,22 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: atomic
+              host:
+                description: |-
+                  host is the host part of the account, as in 'username'@'host'. It
+                  defaults to '%', any host. Host patterns use the server's wildcards
+                  ('%' and '_'). It is immutable, as baseName is: changing it is
+                  rejected, not a move, and deleting and recreating the resource is
+                  the way to change it. The account's identity is the
+                  (username, host) pair: two resources may use the same username at
+                  different hosts.
+                maxLength: 255
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: host must contain only letters, numbers, dot, dash, underscore
+                    and percent
+                  rule: self.matches('^[A-Za-z0-9_.%_-]+$')
               reclaimPolicy:
                 description: |-
                   reclaimPolicy is what happens to the account on the server when this
@@ -266,6 +282,9 @@ spec:
             - message: baseName is immutable
               rule: (!has(self.baseName) && !has(oldSelf.baseName)) || (has(self.baseName)
                 && has(oldSelf.baseName) && self.baseName == oldSelf.baseName)
+            - message: host is immutable
+              rule: (!has(self.host) && !has(oldSelf.host)) || (has(self.host) &&
+                has(oldSelf.host) && self.host == oldSelf.host)
           status:
             description: status of the DatabaseUser.
             properties:
