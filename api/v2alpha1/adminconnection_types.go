@@ -17,6 +17,7 @@ limitations under the License.
 package v2alpha1
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -301,10 +302,36 @@ func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client
 // serializes cache mutation and connection creation. See #228.
 var connectionCacheMu sync.Mutex
 
-// connectTimeout bounds how long a server may take to accept a connection and
-// answer a ping. Connections are made under connectionCacheMu, so without it
-// one unresponsive server would hold up every other one.
-const connectTimeout = 5 * time.Second
+// How long the operator waits on a server. Connections are made under
+// connectionCacheMu and each controller has one worker, so these also bound
+// how long one server can keep the others waiting.
+const (
+	// connectTimeout bounds how long a server may take to accept a connection
+	// and answer a ping.
+	connectTimeout = 5 * time.Second
+	// ConnectLimit bounds all of making a connection: dialing, the session's
+	// settings, and the control database and its migration. That is a handful
+	// of small statements, and every other server waits meanwhile.
+	ConnectLimit = 15 * time.Second
+	// StatementLimit bounds every other statement. Reading the catalogs and
+	// changing accounts and grants take milliseconds, so this leaves a loaded
+	// server ample room.
+	StatementLimit = 30 * time.Second
+	// LongStatementLimit bounds DROP DATABASE and ALTER DATABASE, which wait
+	// for the open transactions on the database's tables, and dropping one
+	// removes all its files.
+	LongStatementLimit = 5 * time.Minute
+)
+
+// withDefaults fills the zero fields with the constant of the same name, or
+// ConnectionFailureHold for FailureHold.
+func withDefaults(l orm.ConnectionLimits) orm.ConnectionLimits {
+	l.FailureHold = cmp.Or(l.FailureHold, ConnectionFailureHold)
+	l.Connect = cmp.Or(l.Connect, ConnectLimit)
+	l.Statement = cmp.Or(l.Statement, StatementLimit)
+	l.LongStatement = cmp.Or(l.LongStatement, LongStatementLimit)
+	return l
+}
 
 // ping checks the server is answering, within connectTimeout.
 func ping(ctx context.Context, db *sql.DB) error {
@@ -313,28 +340,27 @@ func ping(ctx context.Context, db *sql.DB) error {
 	return db.PingContext(ctx)
 }
 
-// ConnectionFailureHold is how long a failed attempt to connect is remembered.
-// Each attempt can take twice connectTimeout with connectionCacheMu held, and
-// every resource using the server asks, so a server that does not answer would
-// otherwise hold up those on every other one.
+// ConnectionFailureHold is how long a failed attempt to connect, or a
+// statement the server did not answer in time, is remembered. An attempt can
+// take as long as ConnectLimit with connectionCacheMu held, and every resource
+// using the server asks, so a server that does not answer would otherwise hold
+// up those on every other one.
 const ConnectionFailureHold = 30 * time.Second
 
 // GetDatabaseConnection handles setting up the database connection so the
-// caller is ready to talk to the server. After a failed attempt the same error
-// is returned at once for ConnectionFailureHold, unless the endpoint or the
-// credentials have changed.
+// caller is ready to talk to the server, under ctx. After a failed attempt, or
+// a statement the server did not answer in time, the same error is returned at
+// once for ConnectionFailureHold, unless the endpoint or the credentials have
+// changed.
 func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client client.Client, cache map[types.UID]*orm.ConnectionDefinition) (*gorm.DB, error) {
-	return in.GetDatabaseConnectionHolding(ctx, client, cache, 0)
+	return in.GetDatabaseConnectionWithin(ctx, client, cache, orm.ConnectionLimits{})
 }
 
-// GetDatabaseConnectionHolding is GetDatabaseConnection remembering a failure
-// for hold, or for ConnectionFailureHold when hold is zero.
-func (in *AdminConnection) GetDatabaseConnectionHolding(ctx context.Context, client client.Client,
-	cache map[types.UID]*orm.ConnectionDefinition, hold time.Duration) (*gorm.DB, error) {
+// GetDatabaseConnectionWithin is GetDatabaseConnection with other limits.
+func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, client client.Client,
+	cache map[types.UID]*orm.ConnectionDefinition, limits orm.ConnectionLimits) (*gorm.DB, error) {
 
-	if hold == 0 {
-		hold = ConnectionFailureHold
-	}
+	limits = withDefaults(limits)
 	// Deferred first, so it runs after the lock is released: closing a pool
 	// waits for the statements in progress on it.
 	var replaced []*gorm.DB
@@ -351,8 +377,19 @@ func (in *AdminConnection) GetDatabaseConnectionHolding(ctx context.Context, cli
 	}
 
 	conn, ok := cache[in.UID]
+	// A server that stopped answering on the pool counts as a failed
+	// connection, from when it did.
+	if ok && conn.DB != nil {
+		if since, unanswered := conn.Limits.Unanswered(); unanswered != nil {
+			replaced = append(replaced, conn.DB)
+			conn = &orm.ConnectionDefinition{
+				Config: conn.Config, AdminConnection: conn.AdminConnection, Failure: unanswered, FailedAt: since,
+			}
+			cache[in.UID] = conn
+		}
+	}
 	if ok && conn.Failure != nil {
-		if reflect.DeepEqual(conn.Config, dbConfig) && time.Since(conn.FailedAt) < hold {
+		if reflect.DeepEqual(conn.Config, dbConfig) && time.Since(conn.FailedAt) < limits.FailureHold {
 			return nil, conn.Failure
 		}
 		delete(cache, in.UID)
@@ -389,9 +426,10 @@ func (in *AdminConnection) GetDatabaseConnectionHolding(ctx context.Context, cli
 		delete(cache, in.UID)
 		name := types.NamespacedName{Namespace: in.Namespace, Name: in.Name}.String()
 		// One entry for a name: any other is of an object since deleted.
-		replaced = dropLocked(cache, name)
+		replaced = append(replaced, dropLocked(cache, name)...)
 
-		gormDB, err := in.createFreshConnection(ctx, dbConfig)
+		statements := orm.NewLimits(limits.Statement, limits.LongStatement)
+		gormDB, err := in.createFreshConnection(ctx, dbConfig, statements, limits.Connect)
 		if err != nil {
 			// A pass that was stopped says nothing about the server.
 			if ctx.Err() == nil {
@@ -401,11 +439,14 @@ func (in *AdminConnection) GetDatabaseConnectionHolding(ctx context.Context, cli
 			}
 			return nil, err
 		}
-		cache[in.UID] = &orm.ConnectionDefinition{DB: gormDB, Config: dbConfig, AdminConnection: name}
+		cache[in.UID] = &orm.ConnectionDefinition{
+			DB: gormDB, Config: dbConfig, AdminConnection: name, Limits: statements,
+		}
 
-		return gormDB, nil
+		return gormDB.WithContext(ctx), nil
 	} else {
-		return conn.DB, nil
+		// So that stopping the caller stops its statements.
+		return conn.DB.WithContext(ctx), nil
 	}
 }
 
@@ -441,9 +482,14 @@ func closeConnections(connections []*gorm.DB) {
 	}
 }
 
-func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig mysql.Config) (*gorm.DB, error) {
+func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig mysql.Config,
+	limits *orm.Limits, within time.Duration) (*gorm.DB, error) {
 
-	db, err := orm.OpenDB(dbConfig)
+	// Everything up to the return has one limit together.
+	limits.SettingUp(within)
+	defer limits.SetUp()
+
+	db, err := orm.OpenDB(dbConfig, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -472,8 +518,12 @@ func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig m
 	}
 
 	// Creating and switching to the control database.
-	in.switchDatabase(gormDB)
-	err = gormDB.AutoMigrate(&orm.ManagedDatabase{}, &orm.ManagedUser{})
+	in.switchDatabase(gormDB.WithContext(ctx))
+	err = gormDB.WithContext(ctx).AutoMigrate(&orm.ManagedDatabase{}, &orm.ManagedUser{})
+	// Some of the statements' errors are not looked at.
+	if _, unanswered := limits.Unanswered(); unanswered != nil {
+		err = unanswered
+	}
 	if err != nil {
 		err = fmt.Errorf("migrating the control database: %w", err)
 		defer func(db *sql.DB) {

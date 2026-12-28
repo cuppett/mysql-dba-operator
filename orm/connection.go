@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -61,8 +62,8 @@ func (e *SessionError) Error() string {
 
 // OpenDB returns a pool of connections to the server. Each connection in it,
 // whenever it is opened, has backslash escapes on and uses utf8mb4, or is not
-// used at all.
-func OpenDB(config mysql.Config) (*sql.DB, error) {
+// used at all, and everything asked over it has the time the limits give.
+func OpenDB(config mysql.Config, limits *Limits) (*sql.DB, error) {
 	// As sql.Open would read it.
 	parsed, err := mysql.ParseDSN(config.FormatDSN())
 	if err != nil {
@@ -80,23 +81,38 @@ func OpenDB(config mysql.Config) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sql.OpenDB(checkedConnector{connector}), nil
+	return sql.OpenDB(checkedConnector{Connector: connector, limits: limits}), nil
 }
 
 // checkedConnector hands out only connections whose session kept the settings,
 // which something between the operator and the server might not pass on.
-type checkedConnector struct{ driver.Connector }
+type checkedConnector struct {
+	driver.Connector
+	limits *Limits
+}
 
 func (c checkedConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := c.Connector.Connect(ctx)
+	// The greeting, the settings and the check are waited for too.
+	s, err := c.limits.limit(ctx, "")
 	if err != nil {
 		return nil, err
 	}
-	if err := checkSession(ctx, conn); err != nil {
-		_ = conn.Close()
-		return nil, err
+	defer s.cancel()
+
+	conn, err := c.Connector.Connect(s.ctx)
+	if err != nil {
+		return nil, s.outcome(err)
 	}
-	return conn, nil
+	if err := checkSession(s.ctx, conn); err != nil {
+		_ = conn.Close()
+		return nil, s.outcome(err)
+	}
+	own, ok := conn.(serverConn)
+	if !ok {
+		_ = conn.Close()
+		return nil, errors.New("the driver's connection cannot be limited")
+	}
+	return &limitedConn{serverConn: own, limits: c.limits}, nil
 }
 
 func checkSession(ctx context.Context, conn driver.Conn) error {

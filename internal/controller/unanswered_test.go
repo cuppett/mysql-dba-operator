@@ -153,7 +153,8 @@ var _ = Describe("A server that does not answer", func() {
 		DeferCleanup(mysqlv2alpha1.DropDatabaseConnections, cache,
 			types.NamespacedName{Namespace: "default", Name: adminConnection.Name})
 		connect := func() error {
-			_, err := adminConnection.GetDatabaseConnectionHolding(ctx, k8sClient, cache, hold)
+			_, err := adminConnection.GetDatabaseConnectionWithin(ctx, k8sClient, cache,
+				orm.ConnectionLimits{FailureHold: hold})
 			return err
 		}
 

@@ -55,9 +55,9 @@ type AdminConnectionReconciler struct {
 	// RecheckInterval is about how often each resource is checked again; zero
 	// means recheckInterval.
 	RecheckInterval time.Duration
-	// FailureHold is how long a failed connection is remembered; zero means
-	// ConnectionFailureHold.
-	FailureHold time.Duration
+	// Limits are how long the server is waited for and a failure remembered;
+	// zero fields mean the constants.
+	Limits orm.ConnectionLimits
 }
 
 // +kubebuilder:rbac:groups=mysql.apps.cuppett.dev,resources=adminconnections,verbs=get;list;watch
@@ -108,7 +108,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}()
 
 	// Establish the database connection
-	db, err := instance.GetDatabaseConnectionHolding(ctx, r.Client, r.Connections, r.FailureHold)
+	db, err := instance.GetDatabaseConnectionWithin(ctx, r.Client, r.Connections, r.Limits)
 	if err != nil {
 		instance.Status.Message = "Failed to connect or ping database"
 		var refused *orm.SessionError
@@ -197,7 +197,10 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Ch
 		})
 	}
 
-	defaults := r.charsetDefaultCollations(db, results)
+	defaults, err := r.charsetDefaultCollations(db, results)
+	if err != nil {
+		return toReturn, err
+	}
 
 	// In a fixed order, so that the same answer from the server is the same
 	// status.
@@ -226,7 +229,8 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Ch
 // fills any gaps. Row-map access must stay optional throughout: gorm
 // surfaces absent columns as nil and a bare type assertion panics the
 // reconcile.
-func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB, results []map[string]interface{}) map[string]string {
+func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB,
+	results []map[string]interface{}) (map[string]string, error) {
 
 	defaults := make(map[string]string)
 	known := make(map[string]bool)
@@ -246,7 +250,11 @@ func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB, result
 	tx := db.Raw("SHOW CHARACTER SET").Scan(&charsets)
 	if tx.Error != nil {
 		r.Log.Error(tx.Error, "Failed to query default collations via SHOW CHARACTER SET")
-		return defaults
+		// Without an answer, what was found so far is not the whole of it.
+		if !serverRefused(tx.Error) {
+			return nil, tx.Error
+		}
+		return defaults, nil
 	}
 	for _, row := range charsets {
 		charset, charsetOk := row["Charset"].(string)
@@ -258,7 +266,7 @@ func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB, result
 		}
 	}
 
-	return defaults
+	return defaults, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.

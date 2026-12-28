@@ -385,10 +385,28 @@ plugin changed by hand is put back only if
 
 A server that stops answering is reported in the status of its
 <code>AdminConnection</code> at the next check. A pass that fails is retried
-after increasing delays, never more than 10 minutes apart. A connection that
-fails is not attempted again for 30 seconds, unless the
-<code>AdminConnection</code>'s endpoint or credentials change, so that a
-server which does not answer does not hold up the others.
+after increasing delays, never more than 10 minutes apart.
+
+### Time limits
+
+Everything the operator asks of a server has a time limit:
+
+| What | Limit |
+|------|-------|
+| Connecting, including setting up the control database | 15 seconds in all |
+| A statement | 30 seconds |
+| <code>DROP DATABASE</code> and <code>ALTER DATABASE</code>, which can rightly take long | 5 minutes |
+
+A statement that runs out of time may still be carried out, and a later pass
+finds out what happened. Then, as after a failed connection, the operator sends
+that server nothing for 30 seconds, unless the <code>AdminConnection</code>'s
+endpoint or credentials change.
+
+Each controller works on one resource at a time, so while a server is being
+waited for, resources on other servers wait too, and **several servers that do
+not answer add up**. Give permission to create <code>AdminConnection</code>
+resources only to those trusted with the operator's time, or leave their
+namespaces out of <code>--watch-namespaces</code>.
 
 ## Namespaces
 

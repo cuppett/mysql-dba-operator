@@ -59,9 +59,9 @@ type DatabaseReconciler struct {
 	// RecheckInterval is about how often each resource is checked again; zero
 	// means recheckInterval.
 	RecheckInterval time.Duration
-	// FailureHold is how long a failed connection is remembered; zero means
-	// ConnectionFailureHold.
-	FailureHold time.Duration
+	// Limits are how long the server is waited for and a failure remembered;
+	// zero fields mean the constants.
+	Limits orm.ConnectionLimits
 }
 
 // DatabaseLoopContext Custom variables used for the reconciliation loops
@@ -134,8 +134,8 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	abandon := abandonable(loop.adminConnection, adminErr)
 	if adminErr == nil && loop.adminConnection != nil {
 		// Grabbing actual database connection here.
-		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionHolding(ctx, r.Client, r.Connections,
-			r.FailureHold)
+		loop.db, adminErr = loop.adminConnection.GetDatabaseConnectionWithin(ctx, r.Client, r.Connections,
+			r.Limits)
 		if adminErr != nil {
 			// This could be temporary, we have no way to really know.
 			loop.adminConnection = nil
@@ -439,6 +439,10 @@ func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseL
 	if err != nil {
 		return false, err
 	}
+	noted, err := creationNoted(loop)
+	if err != nil {
+		return false, err
+	}
 	if !recorded {
 		if err := r.noteDatabase(loop, note); err != nil {
 			return false, err
@@ -450,6 +454,14 @@ func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseL
 		r.Log.Error(tx.Error, "Failed to create database.", "Host", loop.adminConnection.Spec.Host,
 			"Database", client.ObjectKeyFromObject(loop.instance), "Name", loop.instance.Spec.Name)
 		if serverRefused(tx.Error) {
+			// Under a note already there, the database may be the work of an
+			// earlier attempt which got no answer. The note then stays for a
+			// later pass to settle.
+			if noted {
+				if schema, err := orm.DatabaseExists(loop.db, loop.instance.Spec.Name); err != nil || schema != nil {
+					return false, goerrors.Join(tx.Error, err)
+				}
+			}
 			return false, goerrors.Join(tx.Error, orm.DeleteDatabaseRows(loop.db, note))
 		}
 		return false, tx.Error
@@ -480,6 +492,48 @@ func (r *DatabaseReconciler) databaseCreate(ctx context.Context, loop *DatabaseL
 func recordApplied(database *mysqlv2alpha1.Database) {
 	database.Status.AppliedCharacterSet = database.Spec.CharacterSet
 	database.Status.AppliedCollate = database.Spec.Collate
+}
+
+// creationNoted reports whether this resource's creation of the database is
+// noted in the ledger.
+func creationNoted(loop *DatabaseLoopContext) (bool, error) {
+	key := orm.CreateKey(string(loop.instance.UID))
+	rows, err := orm.DatabaseRows(loop.db, key)
+	if err != nil {
+		return false, err
+	}
+	note, ok := rows[key]
+	return ok && note.DatabaseName == loop.instance.Spec.Name && note.Name == loop.instance.Name &&
+		note.Namespace == loop.instance.Namespace, nil
+}
+
+// dropPending drops the database whose creation is noted and which is not
+// there, unless another resource claims the name. The statement to create it
+// may have had no answer and still be running, ahead of this one on the server.
+func (r *DatabaseReconciler) dropPending(loop *DatabaseLoopContext) error {
+	noted, err := creationNoted(loop)
+	if err != nil || !noted {
+		return err
+	}
+	schema, err := orm.DatabaseExists(loop.db, loop.instance.Spec.Name)
+	if err != nil || schema != nil {
+		return err
+	}
+	naming, err := orm.ReadGrantNaming(loop.db)
+	if err != nil {
+		return err
+	}
+	claims, err := orm.DatabaseRecords(loop.db, loop.instance.Spec.Name)
+	if err != nil {
+		return err
+	}
+	for _, claim := range claims {
+		if claim.Uuid != orm.CreateKey(string(loop.instance.UID)) &&
+			naming.SameName(claim.DatabaseName, loop.instance.Spec.Name) {
+			return nil
+		}
+	}
+	return loop.db.Exec("DROP DATABASE IF EXISTS " + mysqlv2alpha1.QuoteIdentifier(loop.instance.Spec.Name)).Error
 }
 
 // recordDatabase notes in the ledger that the database belongs to this
@@ -522,6 +576,9 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 		return err
 	}
 	if !recorded {
+		if err := r.dropPending(loop); err != nil {
+			return err
+		}
 		r.Log.Info("Database does not belong to this resource, finalizing without dropping",
 			"Host", loop.adminConnection.Spec.Host, "Name", loop.instance.Spec.Name)
 		return orm.DeleteDatabaseRows(loop.db, note)
