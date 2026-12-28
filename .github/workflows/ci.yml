@@ -55,6 +55,10 @@ jobs:
 
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # make test installs kustomize, whose installer asks the GitHub API for the
+    # release. The token keeps that request off the anonymous rate limit.
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
 
     strategy:
       fail-fast: false
