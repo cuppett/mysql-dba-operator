@@ -118,6 +118,7 @@ func TestOperatorRolesAreExactlyWhatItUses(t *testing.T) {
 			"/secrets watch",
 			"/configmaps create", "/configmaps get", "/configmaps list", "/configmaps patch",
 			"/configmaps update", "/configmaps watch",
+			"/namespaces get",
 			own + "adminconnections get", own + "adminconnections list", own + "adminconnections watch",
 			own + "adminconnections/status update",
 			own + "connections get", own + "connections list", own + "connections watch",
@@ -145,6 +146,24 @@ func TestOperatorRolesAreExactlyWhatItUses(t *testing.T) {
 		slices.Sort(expected)
 		if got := permissions(roles[name].Rules); !slices.Equal(got, expected) {
 			t.Errorf("%s allows\n  %q\nwant\n  %q", name, got, expected)
+		}
+	}
+}
+
+// The cluster identity defaults to the UID of kube-system, so the operator may
+// read that one namespace and no other.
+func TestOperatorNamespaceReadIsKubeSystemOnly(t *testing.T) {
+	for name, role := range generatedRoles(t) {
+		for _, rule := range role.Rules {
+			if !slices.Contains(rule.Resources, "namespaces") {
+				continue
+			}
+			if !slices.Equal(rule.Verbs, []string{"get"}) {
+				t.Errorf("%s namespaces verbs = %q, want [get]", name, rule.Verbs)
+			}
+			if !slices.Equal(rule.ResourceNames, []string{"kube-system"}) {
+				t.Errorf("%s namespaces resourceNames = %q, want [kube-system]", name, rule.ResourceNames)
+			}
 		}
 	}
 }
