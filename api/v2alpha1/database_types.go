@@ -71,14 +71,14 @@ type DatabaseSpec struct {
 	// +kubebuilder:validation:MaxLength=64
 	Collate string `json:"collate,omitempty"`
 
-	// ReclaimPolicy is what deletion of this database does, split into two
+	// reclaimPolicy is what deletion of this database does, split into two
 	// independent axes: data (Retain leaves the database on the server,
 	// Delete drops it) and binding (Retain leaves a tombstone that keeps
 	// the name for this namespace, Delete frees the name for any cluster
 	// and namespace). Each axis defaults to the AdminConnection's
 	// `defaultReclaimPolicy`, else Delete.
 	// +optional
-	ReclaimPolicy *ReclaimPolicy `json:"reclaimPolicy,omitempty"`
+	ReclaimPolicy ReclaimPolicy `json:"reclaimPolicy,omitzero"`
 }
 
 // DatabaseStatus defines the observed state of Database.

@@ -155,9 +155,9 @@ func contestedName(kind string, namespace string, claimed bool) *contested {
 	// The owner's deletion leaves a tombstone: binding Retain.
 	switch o := c.owner.(type) {
 	case *mysqlv2alpha1.Database:
-		o.Spec.ReclaimPolicy = &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
+		o.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
 	case *mysqlv2alpha1.DatabaseUser:
-		o.Spec.ReclaimPolicy = &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
+		o.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
 	}
 
 	c.cluster = newIsolatedCluster(c.owner)

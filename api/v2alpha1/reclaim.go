@@ -36,15 +36,16 @@ const (
 // ReclaimPolicy is what deletion of a Database or DatabaseUser does,
 // split into two independent axes. Either axis may be left unset;
 // see EffectiveReclaimPolicy for the resolution order and defaults.
+// +kubebuilder:validation:MinProperties=1
 type ReclaimPolicy struct {
-	// Data is what happens to the database or account on the server:
+	// data is what happens to the database or account on the server:
 	// Retain leaves it in place (with its grants), Delete drops it.
 	// +optional
 	// +kubebuilder:validation:Enum=Retain;Delete
 	// +kubebuilder:validation:MaxLength=6
 	Data string `json:"data,omitempty"`
 
-	// Binding is what happens to the name in the ledger: Retain leaves a
+	// binding is what happens to the name in the ledger: Retain leaves a
 	// tombstone that keeps the name for this namespace, Delete writes
 	// no tombstone and frees the name for any cluster and namespace.
 	// +optional
@@ -77,17 +78,14 @@ func resolveAxis(specValue, defaultValue string) string {
 // EffectiveReclaimPolicy resolves the reclaim policy from the resource's
 // spec.reclaimPolicy, then the AdminConnection's spec.defaultReclaimPolicy,
 // axis by axis, then Delete for each axis left unset.
-func EffectiveReclaimPolicy(spec *ReclaimPolicy, adminConnection *AdminConnection) ReclaimPolicy {
-	var specPolicy, defaultPolicy ReclaimPolicy
-	if spec != nil {
-		specPolicy = *spec
-	}
-	if adminConnection != nil && adminConnection.Spec.DefaultReclaimPolicy != nil {
-		defaultPolicy = *adminConnection.Spec.DefaultReclaimPolicy
+func EffectiveReclaimPolicy(spec ReclaimPolicy, adminConnection *AdminConnection) ReclaimPolicy {
+	var defaultPolicy ReclaimPolicy
+	if adminConnection != nil {
+		defaultPolicy = adminConnection.Spec.DefaultReclaimPolicy
 	}
 	return ReclaimPolicy{
-		Data:    resolveAxis(specPolicy.Data, defaultPolicy.Data),
-		Binding: resolveAxis(specPolicy.Binding, defaultPolicy.Binding),
+		Data:    resolveAxis(spec.Data, defaultPolicy.Data),
+		Binding: resolveAxis(spec.Binding, defaultPolicy.Binding),
 	}
 }
 

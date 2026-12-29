@@ -172,7 +172,7 @@ var _ = Describe("Generated names from baseName", func() {
 			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "retained"},
 			Spec: mysqlv2alpha1.DatabaseSpec{
 				AdminConnection: refTo(admin), BaseName: "retained",
-				ReclaimPolicy: &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimRetain, Binding: mysqlv2alpha1.ReclaimRetain},
+				ReclaimPolicy: mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimRetain, Binding: mysqlv2alpha1.ReclaimRetain},
 			},
 		}
 		Expect(k8sClient.Create(ctx, retained)).To(Succeed())

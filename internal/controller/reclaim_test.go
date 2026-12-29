@@ -59,7 +59,7 @@ func userEffectivePolicy(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser) m
 	return fresh.EffectiveReclaimPolicy(admin)
 }
 
-func setDatabasePolicy(c *isolatedCluster, database *mysqlv2alpha1.Database, policy *mysqlv2alpha1.ReclaimPolicy) {
+func setDatabasePolicy(c *isolatedCluster, database *mysqlv2alpha1.Database, policy mysqlv2alpha1.ReclaimPolicy) {
 	GinkgoHelper()
 	fresh := &mysqlv2alpha1.Database{}
 	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(database), fresh)).To(Succeed())
@@ -67,7 +67,7 @@ func setDatabasePolicy(c *isolatedCluster, database *mysqlv2alpha1.Database, pol
 	Expect(c.client.Update(ctx, fresh)).To(Succeed())
 }
 
-func setUserPolicy(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser, policy *mysqlv2alpha1.ReclaimPolicy) {
+func setUserPolicy(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser, policy mysqlv2alpha1.ReclaimPolicy) {
 	GinkgoHelper()
 	fresh := &mysqlv2alpha1.DatabaseUser{}
 	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(user), fresh)).To(Succeed())
@@ -76,8 +76,8 @@ func setUserPolicy(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser, policy 
 }
 
 // reclaim builds a ReclaimPolicy tuple from its two axes.
-func reclaim(data, binding string) *mysqlv2alpha1.ReclaimPolicy {
-	return &mysqlv2alpha1.ReclaimPolicy{Data: data, Binding: binding}
+func reclaim(data, binding string) mysqlv2alpha1.ReclaimPolicy {
+	return mysqlv2alpha1.ReclaimPolicy{Data: data, Binding: binding}
 }
 
 // addUserWithSecret creates a DatabaseUser in namespace whose password comes

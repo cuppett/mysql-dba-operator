@@ -94,14 +94,14 @@ type DatabaseUserSpec struct {
 	// +optional
 	TlsOptions *TlsOptions `json:"tlsOptions,omitempty"`
 
-	// ReclaimPolicy is what deletion of this account does, split into two
+	// reclaimPolicy is what deletion of this account does, split into two
 	// independent axes: data (Retain leaves the account on the server,
 	// Delete drops it) and binding (Retain leaves a tombstone that keeps
 	// the name for this namespace, Delete frees the name for any cluster
 	// and namespace). Each axis defaults to the AdminConnection's
 	// `defaultReclaimPolicy`, else Delete.
 	// +optional
-	ReclaimPolicy *ReclaimPolicy `json:"reclaimPolicy,omitempty"`
+	ReclaimPolicy ReclaimPolicy `json:"reclaimPolicy,omitzero"`
 }
 
 // DatabaseUserAuthentication configures the identification of a database
