@@ -124,15 +124,16 @@ grant namespace-wide access by listing each namespace or by pinning
 down the set of prefixes that need it. A prefix pattern is only as strong as
 control over creating namespaces with that prefix.
 
-<code>defaultReclaimPolicy</code> (<code>Retain</code> or <code>Delete</code>,
-optional) sets the reclaim policy for <code>Database</code> and
-<code>DatabaseUser</code> resources that reference this
-<code>AdminConnection</code> and do not set their own
-<code>spec.reclaimPolicy</code>. When unset (or <code>Delete</code>), deletion
-drops operator-created databases/accounts; <code>Retain</code> leaves them on
-the server. Either way a tombstone keeps the name bound to the resource's
-namespace. Objects adopted by the resource default to <code>Retain</code> when
-neither this field nor the resource sets a policy.
+<code>defaultReclaimPolicy</code> (optional) sets the reclaim policy for
+<code>Database</code> and <code>DatabaseUser</code> resources that reference
+this <code>AdminConnection</code> and do not set their own
+<code>spec.reclaimPolicy</code>, axis by axis. <code>data</code> decides
+what happens to the database or account on the server (<code>Delete</code>
+drops it, <code>Retain</code> leaves it in place); <code>binding</code>
+decides what happens to the name in the ledger (<code>Retain</code> leaves
+a tombstone binding the name to the resource's namespace, <code>Delete</code>
+frees the name for any cluster and namespace). Each axis defaults to
+<code>Delete</code> when unset.
 
 With each <code>AdminConnection</code> an administrative database is created and
 updated to track the objects provisioned with this operator. This
@@ -326,10 +327,12 @@ What happens on adoption:
   database keeps its current character set and collation, which are read into
   <code>status</code>; an account keeps its password and authentication plugin.
   If the schema or account does not exist yet, it is created normally.
-* <strong>Default <code>Retain</code>:</strong> an adopted object has
-  <code>status.adopted: true</code> and defaults to <code>reclaimPolicy:
-  Retain</code> when neither its <code>spec.reclaimPolicy</code> nor the
-  <code>AdminConnection</code>'s <code>spec.defaultReclaimPolicy</code> is set.
+* <strong>Reclaim defaults:</strong> an adopted object has
+  <code>status.adopted: true</code> and resolves its reclaim policy like
+  any other object — <code>spec.reclaimPolicy</code>, then the
+  <code>AdminConnection</code>'s <code>defaultReclaimPolicy</code>, then
+  <code>Delete</code> on both axes — so set a policy explicitly to keep an
+  adopted database or account on deletion.
 * <strong>Grants:</strong> for an adopted <code>DatabaseUser</code>, the first
   <code>syncGrants</code> runs as it does for a created user: grants in
   <code>spec.databasePermissions</code> are applied, and database-level grants
@@ -452,7 +455,8 @@ spec:
   name: mydb
   characterSet: utf8mb4       /* Optional, see below */
   collate: utf8mb4_general_ci /* Optional, see below */
-  reclaimPolicy: Delete       /* Optional: Retain or Delete */
+  reclaimPolicy:             /* Optional: data and/or binding, Retain or Delete */
+    data: Delete
 </pre>
 
 Either of <code>characterSet</code> and <code>collate</code> may be given
@@ -489,16 +493,15 @@ surfaced as the <code>Valid</code> status condition, with reasons such as
 <code>CharsetNotSupported</code>, <code>CollationNotSupported</code> and
 <code>CollationNotDefault</code>.
 
-<code>reclaimPolicy</code> (<code>Retain</code> or <code>Delete</code>, optional)
-says what happens to the database on the server when this resource is deleted:
-<code>Delete</code> drops it, <code>Retain</code> leaves it (and its grants) in
-place. In both cases a tombstone keeps the name bound to this namespace.
-When unset it defaults to the <code>AdminConnection</code>'s
-<code>defaultReclaimPolicy</code>, and then to <code>Delete</code> — except for
-a database this resource adopted (see
-<a href="#ownership-ledger-administration">Ownership ledger administration</a>),
-where it defaults to <code>Retain</code>. The policy is mutable and only takes
-effect at deletion time.
+<code>reclaimPolicy</code> (optional) says what happens to this database when
+the resource is deleted, split into two independent axes: <code>data</code>
+(<code>Delete</code> drops the database and its database-level grants,
+<code>Retain</code> leaves it in place) and <code>binding</code>
+(<code>Retain</code> leaves a tombstone keeping the name bound to this
+namespace, <code>Delete</code> writes no tombstone and frees the name for any
+cluster and namespace). Each axis defaults to the <code>AdminConnection</code>'s
+<code>defaultReclaimPolicy</code>, then to <code>Delete</code>. The policy
+is mutable and only takes effect at deletion time.
 
 ### DatabaseUser
 
@@ -592,13 +595,14 @@ plus its number of <code>&#95;</code> characters is more than 64 cannot be grant
 for it alone on a server without <code>partial_revokes</code>, and reports
 <code>DatabaseNameTooLong</code>.
 
-<code>reclaimPolicy</code> (<code>Retain</code> or <code>Delete</code>, optional)
-works as it does on <code>Database</code>: <code>Delete</code> drops the account
-on deletion, <code>Retain</code> leaves the account (with its password and
-grants) in place, and both leave a tombstone bound to this namespace. It
-defaults to the <code>AdminConnection</code>'s <code>defaultReclaimPolicy</code>,
-else <code>Delete</code> (<code>Retain</code> for an adopted account). On an
-adopted account, the password is not reset until the referenced Secret changes
+<code>reclaimPolicy</code> (optional) works as it does on
+<code>Database</code>: <code>data</code> (<code>Delete</code> drops the
+account on deletion, <code>Retain</code> leaves it, with its password and
+grants, in place) and <code>binding</code> (<code>Retain</code> leaves a
+tombstone bound to this namespace, <code>Delete</code> frees the name for
+any cluster and namespace), defaulting to the <code>AdminConnection</code>'s
+<code>defaultReclaimPolicy</code>, then to <code>Delete</code> on both axes.
+On an adopted account, the password is not reset until the referenced Secret changes
 after adoption, and <code>databasePermissions</code> are reconciled on adoption
 as usual (undeclared database-level grants are revoked).
 

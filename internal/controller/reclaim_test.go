@@ -41,7 +41,7 @@ func quoteSQL(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
-func dbEffectivePolicy(c *isolatedCluster, database *mysqlv2alpha1.Database) string {
+func dbEffectivePolicy(c *isolatedCluster, database *mysqlv2alpha1.Database) mysqlv2alpha1.ReclaimPolicy {
 	GinkgoHelper()
 	fresh := &mysqlv2alpha1.Database{}
 	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(database), fresh)).To(Succeed())
@@ -50,7 +50,7 @@ func dbEffectivePolicy(c *isolatedCluster, database *mysqlv2alpha1.Database) str
 	return fresh.EffectiveReclaimPolicy(admin)
 }
 
-func userEffectivePolicy(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser) string {
+func userEffectivePolicy(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser) mysqlv2alpha1.ReclaimPolicy {
 	GinkgoHelper()
 	fresh := &mysqlv2alpha1.DatabaseUser{}
 	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(user), fresh)).To(Succeed())
@@ -59,7 +59,7 @@ func userEffectivePolicy(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser) s
 	return fresh.EffectiveReclaimPolicy(admin)
 }
 
-func setDatabasePolicy(c *isolatedCluster, database *mysqlv2alpha1.Database, policy string) {
+func setDatabasePolicy(c *isolatedCluster, database *mysqlv2alpha1.Database, policy *mysqlv2alpha1.ReclaimPolicy) {
 	GinkgoHelper()
 	fresh := &mysqlv2alpha1.Database{}
 	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(database), fresh)).To(Succeed())
@@ -67,12 +67,17 @@ func setDatabasePolicy(c *isolatedCluster, database *mysqlv2alpha1.Database, pol
 	Expect(c.client.Update(ctx, fresh)).To(Succeed())
 }
 
-func setUserPolicy(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser, policy string) {
+func setUserPolicy(c *isolatedCluster, user *mysqlv2alpha1.DatabaseUser, policy *mysqlv2alpha1.ReclaimPolicy) {
 	GinkgoHelper()
 	fresh := &mysqlv2alpha1.DatabaseUser{}
 	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(user), fresh)).To(Succeed())
 	fresh.Spec.ReclaimPolicy = policy
 	Expect(c.client.Update(ctx, fresh)).To(Succeed())
+}
+
+// reclaim builds a ReclaimPolicy tuple from its two axes.
+func reclaim(data, binding string) *mysqlv2alpha1.ReclaimPolicy {
+	return &mysqlv2alpha1.ReclaimPolicy{Data: data, Binding: binding}
 }
 
 // addUserWithSecret creates a DatabaseUser in namespace whose password comes
@@ -132,31 +137,37 @@ func reconcileAll(c *isolatedCluster, passes int, objects ...client.Object) {
 
 var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 
-	It("resolves the effective policy as spec -> AdminConnection default -> Retain (adopted) / Delete", func() {
+	It("resolves the effective policy axis by axis: spec -> AdminConnection default -> Delete", func() {
 		admin := &mysqlv2alpha1.AdminConnection{}
 		database := &mysqlv2alpha1.Database{}
-		Expect(database.EffectiveReclaimPolicy(nil)).To(Equal(mysqlv2alpha1.ReclaimDelete))
+		Expect(database.EffectiveReclaimPolicy(nil)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimDelete}))
+		// Adoption no longer changes the defaults.
 		database.Status.Adopted = true
-		Expect(database.EffectiveReclaimPolicy(nil)).To(Equal(mysqlv2alpha1.ReclaimRetain))
+		Expect(database.EffectiveReclaimPolicy(nil)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimDelete}))
 
-		admin.Spec.DefaultReclaimPolicy = mysqlv2alpha1.ReclaimRetain
+		// AdminConnection defaults, one axis at a time.
+		admin.Spec.DefaultReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, "")
 		database.Status.Adopted = false
-		Expect(database.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimRetain))
-		database.Status.Adopted = true
-		admin.Spec.DefaultReclaimPolicy = mysqlv2alpha1.ReclaimDelete
-		Expect(database.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimDelete))
+		Expect(database.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimRetain, Binding: mysqlv2alpha1.ReclaimDelete}))
+		admin.Spec.DefaultReclaimPolicy = reclaim("", mysqlv2alpha1.ReclaimRetain)
+		Expect(database.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}))
 
-		database.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRetain
-		Expect(database.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimRetain))
+		// Spec overrides only the axis it sets.
+		database.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimDelete, "")
+		Expect(database.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}))
 
 		user := &mysqlv2alpha1.DatabaseUser{}
-		Expect(user.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimDelete))
-		user.Status.Adopted = true
-		admin.Spec.DefaultReclaimPolicy = ""
-		Expect(user.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimRetain))
-		user.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimDelete
-		admin.Spec.DefaultReclaimPolicy = mysqlv2alpha1.ReclaimRetain
-		Expect(user.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimDelete))
+		admin.Spec.DefaultReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain)
+		Expect(user.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimRetain, Binding: mysqlv2alpha1.ReclaimRetain}))
+		user.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimDelete, "")
+		Expect(user.EffectiveReclaimPolicy(admin)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}))
 	})
 
 	// T4 (R4): brownfield adoption of a pre-existing schema and account through
@@ -215,9 +226,14 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(rows).To(HaveKey(string(inC.UID)))
 		Expect(rows[string(inC.UID)].Namespace).To(Equal(namespaceC))
 
-		// Adopted with neither spec nor AdminConnection policy set -> Retain.
-		Expect(dbEffectivePolicy(probe, inC)).To(Equal(mysqlv2alpha1.ReclaimRetain))
-		// And deleting it under that default leaves it in place.
+		// Adopted with neither spec nor AdminConnection policy set ->
+		// Delete on both axes, like any other object.
+		Expect(dbEffectivePolicy(probe, inC)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimDelete}))
+		// With Retain set on both axes, deleting it leaves it in place.
+		setDatabasePolicy(probe, inC, reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain))
+		Expect(dbEffectivePolicy(probe, inC)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimRetain, Binding: mysqlv2alpha1.ReclaimRetain}))
 		probe.deleteResource(freshC)
 		Expect(probe.reconcile(freshC)).To(Succeed())
 		Expect(probe.gone(freshC)).To(BeTrue())
@@ -327,8 +343,9 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(rows).ToNot(HaveKey(key))
 		Expect(rows).To(HaveKey(string(inC.UID)))
 
-		// Default policy for adopted user is Retain.
-		Expect(userEffectivePolicy(cluster, inC)).To(Equal(mysqlv2alpha1.ReclaimRetain))
+		// Default policy for an adopted user is Delete on both axes.
+		Expect(userEffectivePolicy(cluster, inC)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimDelete}))
 
 		// Rotating the Secret after adoption applies its new password.
 		freshSecret := &v1.Secret{}
@@ -351,8 +368,10 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		cluster := newIsolatedCluster()
 		allow(cluster, namespaceA, namespaceB)
 
-		// Source object in A, default Delete policy.
+		// Source object in A: data Delete, binding Retain, so a tombstone
+		// binds the name to A on deletion.
 		source := addDatabase(cluster, namespaceA, "source-db", "uid-source-a", name)
+		setDatabasePolicy(cluster, source, reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimRetain))
 		reconcileAll(cluster, 2, source)
 		Expect(databaseOnServer(server, name)).To(BeTrue())
 
@@ -435,6 +454,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		cluster := newIsolatedCluster()
 		allow(cluster, namespaceA, namespaceB)
 		source := addUser(cluster, namespaceA, "source-user", "uid-source-user-a", name)
+		setUserPolicy(cluster, source, reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimRetain))
 		reconcileAll(cluster, 3, source)
 		Expect(userOnServer(server, name)).To(BeTrue())
 
@@ -472,7 +492,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		cluster := newIsolatedCluster()
 		allow(cluster, otherTenant)
 		first := isolatedDatabase("retain-owner", name)
-		first.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRetain
+		first.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain)
 		Expect(cluster.client.Create(ctx, first)).To(Succeed())
 		reconcileAll(cluster, 2, first)
 		Expect(databaseOnServer(server, name)).To(BeTrue())
@@ -518,7 +538,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(ownerRows).ToNot(HaveKey(key))
 
 		// Now switch the recreated resource to Delete and delete it.
-		setDatabasePolicy(cluster, second, mysqlv2alpha1.ReclaimDelete)
+		setDatabasePolicy(cluster, second, reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimRetain))
 		freshSecond = &mysqlv2alpha1.Database{}
 		Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(second), freshSecond)).To(Succeed())
 		cluster.deleteResource(freshSecond)
@@ -546,7 +566,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		execSQL(server, "CREATE USER '"+name+"'@'%' IDENTIFIED BY '"+password+"'")
 		insertReservation(&isolatedCluster{db: server}, isolatedNamespace, name, true)
 		user, secret := isolatedUserWithPassword(name, "Secret-Not-The-Accounts-1")
-		user.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRetain
+		user.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain)
 		cluster := newIsolatedCluster(user, secret)
 		reconcileAll(cluster, 4, user)
 		Expect(cluster.fetch(user).Status.Adopted).To(BeTrue())
@@ -579,7 +599,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(ownerRows).To(HaveKey(string(second.UID)))
 
 		// Switch to Delete: the account and its grants go.
-		setUserPolicy(cluster, second, mysqlv2alpha1.ReclaimDelete)
+		setUserPolicy(cluster, second, reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimRetain))
 		cluster.deleteResource(cluster.fetch(second))
 		Expect(cluster.reconcile(second)).To(Succeed())
 		Expect(cluster.gone(second)).To(BeTrue())
@@ -601,23 +621,27 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		const userRetained = "default-retain-user"
 		DeferCleanup(forgetOnServer, server, []string{retained, overridden}, []string{userRetained})
 
-		Retain := mysqlv2alpha1.ReclaimRetain
 		specAdmin := &mysqlv2alpha1.AdminConnection{
-			Spec: mysqlv2alpha1.AdminConnectionSpec{DefaultReclaimPolicy: Retain},
+			Spec: mysqlv2alpha1.AdminConnectionSpec{
+				DefaultReclaimPolicy: reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain)},
 		}
-		Expect((&mysqlv2alpha1.Database{}).EffectiveReclaimPolicy(specAdmin)).To(Equal(mysqlv2alpha1.ReclaimRetain))
-		Expect((&mysqlv2alpha1.DatabaseUser{}).EffectiveReclaimPolicy(specAdmin)).To(Equal(mysqlv2alpha1.ReclaimRetain))
-		withOverride := &mysqlv2alpha1.Database{Spec: mysqlv2alpha1.DatabaseSpec{ReclaimPolicy: mysqlv2alpha1.ReclaimDelete}}
-		Expect(withOverride.EffectiveReclaimPolicy(specAdmin)).To(Equal(mysqlv2alpha1.ReclaimDelete))
+		Expect((&mysqlv2alpha1.Database{}).EffectiveReclaimPolicy(specAdmin)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimRetain, Binding: mysqlv2alpha1.ReclaimRetain}))
+		Expect((&mysqlv2alpha1.DatabaseUser{}).EffectiveReclaimPolicy(specAdmin)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimRetain, Binding: mysqlv2alpha1.ReclaimRetain}))
+		withOverride := &mysqlv2alpha1.Database{Spec: mysqlv2alpha1.DatabaseSpec{
+			ReclaimPolicy: reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimRetain)}}
+		Expect(withOverride.EffectiveReclaimPolicy(specAdmin)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}))
 
 		// End to end through the reconcilers.
 		d1 := isolatedDatabase("def-retain", retained)
 		d2 := isolatedDatabase("def-override", overridden)
-		d2.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimDelete
+		d2.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimRetain)
 		u1 := isolatedUser(userRetained)
 		cluster := newIsolatedCluster(d1, d2, u1)
 		changeAdminConnection(cluster, func(spec *mysqlv2alpha1.AdminConnectionSpec) {
-			spec.DefaultReclaimPolicy = mysqlv2alpha1.ReclaimRetain
+			spec.DefaultReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain)
 		})
 		reconcileAll(cluster, 3, d1, d2, u1)
 		Expect(databaseOnServer(server, retained)).To(BeTrue())
@@ -643,7 +667,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 				const name = "crash_retain_db"
 				DeferCleanup(forgetOnServer, server, []string{name}, []string{})
 				database := isolatedDatabase("crash-db", name)
-				database.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRetain
+				database.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain)
 				cluster := newIsolatedCluster(database)
 				reconcileAll(cluster, 2, database)
 
@@ -668,7 +692,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 			const name = "crash-retain-user"
 			DeferCleanup(forgetOnServer, server, []string{}, []string{name})
 			user := isolatedUser(name)
-			user.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRetain
+			user.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain)
 			cluster := newIsolatedCluster(user)
 			reconcileAll(cluster, 3, user)
 
@@ -695,7 +719,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		const name = "never_owned_retain"
 		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
 		database := isolatedDatabase("never-owned", name)
-		database.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRetain
+		database.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain)
 		cluster := newIsolatedCluster(database)
 		// Never reconciled as owner; refuse/never recorded.
 		cluster.deleteResource(database)
@@ -718,9 +742,10 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(databaseOnServer(server, name)).To(BeTrue())
 		fresh := &mysqlv2alpha1.Database{}
 		Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(database), fresh)).To(Succeed())
-		// Created, not adopted: effective policy is the default Delete.
+		// Created, not adopted: effective policy is the default Delete/Delete.
 		Expect(fresh.Status.Adopted).To(BeFalse())
-		Expect(fresh.EffectiveReclaimPolicy(cluster.adminConnection)).To(Equal(mysqlv2alpha1.ReclaimDelete))
+		Expect(fresh.EffectiveReclaimPolicy(cluster.adminConnection)).To(Equal(mysqlv2alpha1.ReclaimPolicy{
+			Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimDelete}))
 		key := orm.TombstoneKey(testClusterID, name)
 		rows, err := orm.DatabaseRows(server, testClusterID, key, string(database.UID))
 		Expect(err).ToNot(HaveOccurred())
@@ -811,13 +836,13 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		}))
 	})
 
-	It("Release on Database drops the database and writes no tombstone, freeing the name for another namespace", func() {
+	It("data: Delete, binding: Delete on Database drops the database and writes no tombstone, freeing the name for another namespace", func() {
 		server := serverDB()
 		const name = "release_db"
 		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
 
 		database := isolatedDatabase("release-owner", name)
-		database.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRelease
+		database.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimDelete)
 		cluster := newIsolatedCluster(database)
 		allow(cluster, otherTenant)
 		reconcileAll(cluster, 2, database)
@@ -840,13 +865,13 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(databaseSays(cluster, next)).To(Equal(messageInSync))
 	})
 
-	It("Release on DatabaseUser drops the account and writes no tombstone, freeing the name for another namespace", func() {
+	It("data: Delete, binding: Delete on DatabaseUser drops the account and writes no tombstone, freeing the name for another namespace", func() {
 		server := serverDB()
 		const name = "release-user"
 		DeferCleanup(forgetOnServer, server, []string{}, []string{name})
 
 		owner := isolatedUser(name)
-		owner.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRelease
+		owner.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimDelete)
 		cluster := newIsolatedCluster(owner)
 		allow(cluster, otherTenant)
 		Expect(cluster.reconcile(owner)).To(Succeed())
@@ -866,6 +891,37 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(userOnServer(server, name)).To(BeTrue())
 	})
 
+	It("data: Retain, binding: Delete on Database keeps the database but frees the name for another namespace", func() {
+		server := serverDB()
+		const name = "retain_free_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		database := isolatedDatabase("retain-free-owner", name)
+		database.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimDelete)
+		cluster := newIsolatedCluster(database)
+		allow(cluster, otherTenant)
+		reconcileAll(cluster, 2, database)
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+
+		cluster.deleteResource(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		Expect(cluster.gone(database)).To(BeTrue())
+		// Data survives, but no tombstone binds the name.
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		Expect(orm.DatabaseRecords(server, testClusterID, name)).To(BeEmpty())
+		rows, err := orm.DatabaseRows(server, testClusterID, orm.TombstoneKey(testClusterID, name))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).ToNot(HaveKey(orm.TombstoneKey(testClusterID, name)))
+
+		// Free means a different namespace can take the name once the
+		// surviving database is gone — no tombstone refuses it.
+		execSQL(server, "DROP DATABASE IF EXISTS `"+name+"`")
+		next := addDatabase(cluster, otherTenant, "retain-free-other", "uid-retain-free-other", name)
+		reconcileAll(cluster, 2, next)
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		Expect(databaseSays(cluster, next)).To(Equal(messageInSync))
+	})
+
 	It("keeps grants on a Retained database and removes them on a Deleted one", func() {
 		server := serverDB()
 		const name = "grants_retain_db"
@@ -874,7 +930,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		DeferCleanup(execSQL, server, "DROP USER IF EXISTS 'retain-grant-check'@'%'")
 
 		database := isolatedDatabase("grants-retain", name)
-		database.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRetain
+		database.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimRetain)
 		cluster := newIsolatedCluster(database)
 		reconcileAll(cluster, 2, database)
 		execSQL(server, "GRANT SELECT ON `"+name+"`.* TO 'retain-grant-check'@'%'")
@@ -889,7 +945,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		// Delete policy: database-level grants on it are removed with it.
 		next := addDatabase(cluster, isolatedNamespace, "grants-delete", "uid-grants-delete", name)
 		reconcileAll(cluster, 3, next)
-		setDatabasePolicy(cluster, next, mysqlv2alpha1.ReclaimDelete)
+		setDatabasePolicy(cluster, next, reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimRetain))
 		cluster.deleteResource(next)
 		Expect(cluster.reconcile(next)).To(Succeed())
 		grants, err = orm.DatabaseGrantsOn(server, []string{name})

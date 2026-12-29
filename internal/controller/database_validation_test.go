@@ -199,7 +199,7 @@ var _ = Describe("Database validation", func() {
 	})
 
 	Describe("Reclaim policy rules (enforced by CEL in the CRD schema)", func() {
-		newDatabaseForPolicy := func(name, policy string) *mysqlv2alpha1.Database {
+		newDatabaseForPolicy := func(name string, policy *mysqlv2alpha1.ReclaimPolicy) *mysqlv2alpha1.Database {
 			return &mysqlv2alpha1.Database{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: adminNamespace},
 				Spec: mysqlv2alpha1.DatabaseSpec{
@@ -209,7 +209,7 @@ var _ = Describe("Database validation", func() {
 				},
 			}
 		}
-		newUserForPolicy := func(name, policy string) *mysqlv2alpha1.DatabaseUser {
+		newUserForPolicy := func(name string, policy *mysqlv2alpha1.ReclaimPolicy) *mysqlv2alpha1.DatabaseUser {
 			return &mysqlv2alpha1.DatabaseUser{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: adminNamespace},
 				Spec: mysqlv2alpha1.DatabaseUserSpec{
@@ -219,7 +219,7 @@ var _ = Describe("Database validation", func() {
 				},
 			}
 		}
-		newAdminForPolicy := func(name, policy string) *mysqlv2alpha1.AdminConnection {
+		newAdminForPolicy := func(name string, policy *mysqlv2alpha1.ReclaimPolicy) *mysqlv2alpha1.AdminConnection {
 			return &mysqlv2alpha1.AdminConnection{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: adminNamespace},
 				Spec: mysqlv2alpha1.AdminConnectionSpec{
@@ -229,8 +229,10 @@ var _ = Describe("Database validation", func() {
 				},
 			}
 		}
-
-		DescribeTable("Database.spec.reclaimPolicy", func(policy string, valid bool) {
+		policy := func(data, binding string) *mysqlv2alpha1.ReclaimPolicy {
+			return &mysqlv2alpha1.ReclaimPolicy{Data: data, Binding: binding}
+		}
+		DescribeTable("Database.spec.reclaimPolicy", func(policy *mysqlv2alpha1.ReclaimPolicy, valid bool) {
 			database := newDatabaseForPolicy("cel-db-policy", policy)
 			err := k8sClient.Create(ctx, database)
 			if !valid {
@@ -240,15 +242,18 @@ var _ = Describe("Database validation", func() {
 			Expect(err).ToNot(HaveOccurred())
 			deleteAndWait(database)
 		},
-			Entry("is optional when omitted", "", true),
-			Entry("accepts Retain", mysqlv2alpha1.ReclaimRetain, true),
-			Entry("accepts Delete", mysqlv2alpha1.ReclaimDelete, true),
-			Entry("accepts Release", mysqlv2alpha1.ReclaimRelease, true),
-			Entry("refuses an unknown policy", "Purge", false),
-			Entry("refuses lower case", "retain", false),
+			Entry("is optional when omitted", (*mysqlv2alpha1.ReclaimPolicy)(nil), true),
+			Entry("accepts data: Retain", policy(mysqlv2alpha1.ReclaimRetain, ""), true),
+			Entry("accepts data: Delete", policy(mysqlv2alpha1.ReclaimDelete, ""), true),
+			Entry("accepts binding: Retain", policy("", mysqlv2alpha1.ReclaimRetain), true),
+			Entry("accepts binding: Delete", policy("", mysqlv2alpha1.ReclaimDelete), true),
+			Entry("accepts both axes", policy(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimDelete), true),
+			Entry("refuses an unknown data value", policy("Purge", ""), false),
+			Entry("refuses an unknown binding value", policy("", "Purge"), false),
+			Entry("refuses lower case data", policy("retain", ""), false),
+			Entry("refuses lower case binding", policy("", "retain"), false),
 		)
-
-		DescribeTable("DatabaseUser.spec.reclaimPolicy", func(policy string, valid bool) {
+		DescribeTable("DatabaseUser.spec.reclaimPolicy", func(policy *mysqlv2alpha1.ReclaimPolicy, valid bool) {
 			user := newUserForPolicy("cel-user-policy", policy)
 			err := k8sClient.Create(ctx, user)
 			if !valid {
@@ -258,15 +263,18 @@ var _ = Describe("Database validation", func() {
 			Expect(err).ToNot(HaveOccurred())
 			deleteAndWait(user)
 		},
-			Entry("is optional when omitted", "", true),
-			Entry("accepts Retain", mysqlv2alpha1.ReclaimRetain, true),
-			Entry("accepts Delete", mysqlv2alpha1.ReclaimDelete, true),
-			Entry("accepts Release", mysqlv2alpha1.ReclaimRelease, true),
-			Entry("refuses an unknown policy", "Purge", false),
-			Entry("refuses lower case", "retain", false),
+			Entry("is optional when omitted", (*mysqlv2alpha1.ReclaimPolicy)(nil), true),
+			Entry("accepts data: Retain", policy(mysqlv2alpha1.ReclaimRetain, ""), true),
+			Entry("accepts data: Delete", policy(mysqlv2alpha1.ReclaimDelete, ""), true),
+			Entry("accepts binding: Retain", policy("", mysqlv2alpha1.ReclaimRetain), true),
+			Entry("accepts binding: Delete", policy("", mysqlv2alpha1.ReclaimDelete), true),
+			Entry("accepts both axes", policy(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimDelete), true),
+			Entry("refuses an unknown data value", policy("Purge", ""), false),
+			Entry("refuses an unknown binding value", policy("", "Purge"), false),
+			Entry("refuses lower case data", policy("retain", ""), false),
+			Entry("refuses lower case binding", policy("", "retain"), false),
 		)
-
-		DescribeTable("AdminConnection.spec.defaultReclaimPolicy", func(policy string, valid bool) {
+		DescribeTable("AdminConnection.spec.defaultReclaimPolicy", func(policy *mysqlv2alpha1.ReclaimPolicy, valid bool) {
 			admin := newAdminForPolicy("cel-admin-policy", policy)
 			err := k8sClient.Create(ctx, admin)
 			if !valid {
@@ -276,12 +284,16 @@ var _ = Describe("Database validation", func() {
 			Expect(err).ToNot(HaveOccurred())
 			deleteAndWait(admin)
 		},
-			Entry("is optional when omitted", "", true),
-			Entry("accepts Retain", mysqlv2alpha1.ReclaimRetain, true),
-			Entry("accepts Delete", mysqlv2alpha1.ReclaimDelete, true),
-			Entry("accepts Release", mysqlv2alpha1.ReclaimRelease, true),
-			Entry("refuses an unknown policy", "Purge", false),
-			Entry("refuses lower case", "retain", false),
+			Entry("is optional when omitted", (*mysqlv2alpha1.ReclaimPolicy)(nil), true),
+			Entry("accepts data: Retain", policy(mysqlv2alpha1.ReclaimRetain, ""), true),
+			Entry("accepts data: Delete", policy(mysqlv2alpha1.ReclaimDelete, ""), true),
+			Entry("accepts binding: Retain", policy("", mysqlv2alpha1.ReclaimRetain), true),
+			Entry("accepts binding: Delete", policy("", mysqlv2alpha1.ReclaimDelete), true),
+			Entry("accepts both axes", policy(mysqlv2alpha1.ReclaimRetain, mysqlv2alpha1.ReclaimDelete), true),
+			Entry("refuses an unknown data value", policy("Purge", ""), false),
+			Entry("refuses an unknown binding value", policy("", "Purge"), false),
+			Entry("refuses lower case data", policy("retain", ""), false),
+			Entry("refuses lower case binding", policy("", "retain"), false),
 		)
 	})
 })

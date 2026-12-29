@@ -138,6 +138,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
 
 		owner := isolatedDatabase("ts-owner", name)
+		owner.Spec.ReclaimPolicy = &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
 		cluster := newIsolatedCluster(owner)
 		allow(cluster, otherTenant)
 		Expect(cluster.reconcile(owner)).To(Succeed())
@@ -172,6 +173,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		DeferCleanup(forgetOnServer, server, []string{}, []string{name})
 
 		owner := isolatedUser(name)
+		owner.Spec.ReclaimPolicy = &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
 		cluster := newIsolatedCluster(owner)
 		allow(cluster, otherTenant)
 		Expect(cluster.reconcile(owner)).To(Succeed())
@@ -202,6 +204,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
 
 		first := isolatedDatabase("resume-obj", name)
+		first.Spec.ReclaimPolicy = &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
 		cluster := newIsolatedCluster(first)
 		Expect(cluster.reconcile(first)).To(Succeed())
 		firstRows, err := orm.DatabaseRows(server, testClusterID, string(first.UID))
