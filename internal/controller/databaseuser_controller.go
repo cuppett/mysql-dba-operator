@@ -569,8 +569,8 @@ func (r *DatabaseUserReconciler) adoptUser(ctx context.Context, loop *UserLoopCo
 	if err := r.nameFree(ctx, loop, username); err != nil {
 		return err
 	}
-	// Mark adopted before writing the owner row, so a crash in between cannot
-	// leave an adopted account whose default policy is Delete.
+	// Mark adopted before writing the owner row, so a crash in between
+	// still reports the adoption.
 	loop.instance.Status.Adopted = true
 	if err := r.saveStatus(ctx, loop); err != nil {
 		return err
@@ -859,19 +859,18 @@ func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, ar
 
 // finalizeUser releases a DatabaseUser. The account this resource is using,
 // status.username, is affected when it is recorded as this resource's own:
-// dropped under the Delete and Release policies, left in place (with its
-// grants) under Retain. What a step still noted was to make is dropped under
-// Delete and Release unless another resource claims the name. Either way a
-// tombstone keeps each recorded owned name for this namespace: only a resource
-// here may take it again — except under Release, which writes no tombstone
-// and frees the name for any cluster and namespace. It returns nil once the
-// finalizer may be removed.
+// dropped under data: Delete, left in place (with its grants) under data:
+// Retain. What a step still noted was to make is dropped under data: Delete
+// unless another resource claims the name. A tombstone keeps each recorded
+// owned name for this namespace under binding: Retain; binding: Delete
+// writes no tombstone and frees the name for any cluster and namespace. It
+// returns nil once the finalizer may be removed.
 func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 
 	uid := string(loop.instance.UID)
 	keys := []string{orm.CreateKey(uid), orm.RenameKey(uid)}
 	policy := loop.instance.EffectiveReclaimPolicy(loop.adminConnection)
-	dropOnServer := mysqlv2alpha1.DropsOnDelete(policy)
+	dropOnServer := policy.DropsData()
 
 	drop := func(name string) error {
 		if err := r.runStmt(loop, "DROP USER IF EXISTS "+mysqlv2alpha1.QuotedAccount(name, loop.host)); err != nil {
@@ -931,9 +930,9 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 	// The tombstone keeps the name for this namespace, with the owner row's
 	// created_at, so a later resource here resumes the name's history. A name
 	// only noted, never recorded, was never owned and leaves no tombstone.
-	// Release drops the account and writes no tombstone: the name is free
-	// for any cluster and namespace.
-	if recorded && policy != mysqlv2alpha1.ReclaimRelease {
+	// Binding: Delete writes no tombstone: the name is free for any cluster
+	// and namespace.
+	if recorded && policy.KeepsBinding() {
 		rows, err := orm.UserRows(loop.db, loop.clusterID, uid)
 		if err != nil {
 			return err

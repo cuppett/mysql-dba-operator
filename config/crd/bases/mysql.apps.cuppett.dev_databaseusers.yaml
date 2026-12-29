@@ -231,20 +231,33 @@ spec:
                   rule: self.matches('^[A-Za-z0-9_.%_-]+$')
               reclaimPolicy:
                 description: |-
-                  reclaimPolicy is what happens to the account on the server when this
-                  resource is deleted. `Delete` drops the account on the server when this
-                  resource is deleted; `Retain` leaves it in place. In both cases the name
-                  stays bound to this namespace in the ownership ledger until an
-                  administrator releases it. `Release` drops the account and writes no
-                  tombstone, freeing the name for any cluster and namespace. Defaults to
-                  the AdminConnection's
-                  `defaultReclaimPolicy`, else `Delete` (`Retain` for an adopted account).
-                enum:
-                - Retain
-                - Delete
-                - Release
-                maxLength: 7
-                type: string
+                  ReclaimPolicy is what deletion of this account does, split into two
+                  independent axes: data (Retain leaves the account on the server,
+                  Delete drops it) and binding (Retain leaves a tombstone that keeps
+                  the name for this namespace, Delete frees the name for any cluster
+                  and namespace). Each axis defaults to the AdminConnection's
+                  `defaultReclaimPolicy`, else Delete.
+                properties:
+                  binding:
+                    description: |-
+                      Binding is what happens to the name in the ledger: Retain leaves a
+                      tombstone that keeps the name for this namespace, Delete writes
+                      no tombstone and frees the name for any cluster and namespace.
+                    enum:
+                    - Retain
+                    - Delete
+                    maxLength: 6
+                    type: string
+                  data:
+                    description: |-
+                      Data is what happens to the database or account on the server:
+                      Retain leaves it in place (with its grants), Delete drops it.
+                    enum:
+                    - Retain
+                    - Delete
+                    maxLength: 6
+                    type: string
+                type: object
               tlsOptions:
                 description: |-
                   tlsOptions controls the TLS requirements for this user, with or without

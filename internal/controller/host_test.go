@@ -161,6 +161,7 @@ var _ = Describe("DatabaseUser host scoping (#225)", func() {
 		scoped.Name = "twin-scoped"
 		scoped.UID = types.UID("user-twin-scoped")
 		scoped.Spec.Host = "10.244.%"
+		scoped.Spec.ReclaimPolicy = &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
 		cluster2 := newIsolatedCluster(scoped)
 		reconcileAll(cluster2, 2, scoped)
 		Expect(accountOnServer(server, name, "%")).To(BeTrue())

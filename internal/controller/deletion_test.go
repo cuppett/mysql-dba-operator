@@ -108,6 +108,13 @@ func provisioned(kind string, name string) (*isolatedCluster, client.Object, fun
 		remains = func() bool { return userOnServer(server, name) }
 		DeferCleanup(forgetOnServer, server, []string{}, []string{name})
 	}
+	// Tombstone-bearing deletion: binding Retain (data Delete).
+	switch o := object.(type) {
+	case *mysqlv2alpha1.Database:
+		o.Spec.ReclaimPolicy = &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
+	case *mysqlv2alpha1.DatabaseUser:
+		o.Spec.ReclaimPolicy = &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
+	}
 	cluster := newIsolatedCluster(object)
 	Expect(cluster.reconcile(object)).To(Succeed())
 	Expect(remains()).To(BeTrue())
@@ -265,6 +272,7 @@ var _ = Describe("Deleting resources", func() {
 	It("removes the grants on a database that was already dropped", func() {
 		server := serverDB()
 		database := isolatedDatabase("absent-db", "absentdb")
+		database.Spec.ReclaimPolicy = &mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimDelete, Binding: mysqlv2alpha1.ReclaimRetain}
 		user := isolatedUser("absent-user", allOn(database.Name))
 		cluster := newIsolatedCluster(database, user)
 		DeferCleanup(forgetOnServer, server, []string{"absentdb"}, []string{"absent-user"})

@@ -128,20 +128,34 @@ spec:
                 x-kubernetes-list-type: atomic
               defaultReclaimPolicy:
                 description: |-
-                  defaultReclaimPolicy is the default reclaim policy for Databases and
+                  DefaultReclaimPolicy is the default reclaim policy for Databases and
                   DatabaseUsers that reference this AdminConnection and do not set their
-                  own reclaimPolicy: `Delete` drops the database or account on the server
-                  when the resource is deleted; `Retain` leaves it in place. In both cases
-                  the name stays bound to the resource's namespace in the ownership ledger
-                  until an administrator releases it. `Release` drops it and writes no
-                  tombstone, freeing the name for any cluster and namespace. Defaults to
-                  `Delete` (`Retain` for an adopted object).
-                enum:
-                - Retain
-                - Delete
-                - Release
-                maxLength: 7
-                type: string
+                  own reclaimPolicy, resolved axis by axis: data (Retain leaves the
+                  database or account on the server, Delete drops it) and binding
+                  (Retain leaves a tombstone that keeps the name for this namespace,
+                  Delete frees the name for any cluster and namespace). Each axis
+                  defaults to Delete when unset here.
+                properties:
+                  binding:
+                    description: |-
+                      Binding is what happens to the name in the ledger: Retain leaves a
+                      tombstone that keeps the name for this namespace, Delete writes
+                      no tombstone and frees the name for any cluster and namespace.
+                    enum:
+                    - Retain
+                    - Delete
+                    maxLength: 6
+                    type: string
+                  data:
+                    description: |-
+                      Data is what happens to the database or account on the server:
+                      Retain leaves it in place (with its grants), Delete drops it.
+                    enum:
+                    - Retain
+                    - Delete
+                    maxLength: 6
+                    type: string
+                type: object
               endpointConfigMap:
                 description: |-
                   endpointConfigMap reads host (and optionally port) from a ConfigMap in

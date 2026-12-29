@@ -12,4 +12,6 @@ spec:
   # recreating the resource derives a different name.
   baseName: sample
   characterSet: utf8mb4
-  reclaimPolicy: Retain
+  reclaimPolicy:
+    data: Retain
+    binding: Retain
