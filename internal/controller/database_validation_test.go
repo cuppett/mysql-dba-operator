@@ -243,6 +243,7 @@ var _ = Describe("Database validation", func() {
 			Entry("is optional when omitted", "", true),
 			Entry("accepts Retain", mysqlv2alpha1.ReclaimRetain, true),
 			Entry("accepts Delete", mysqlv2alpha1.ReclaimDelete, true),
+			Entry("accepts Release", mysqlv2alpha1.ReclaimRelease, true),
 			Entry("refuses an unknown policy", "Purge", false),
 			Entry("refuses lower case", "retain", false),
 		)
@@ -260,6 +261,7 @@ var _ = Describe("Database validation", func() {
 			Entry("is optional when omitted", "", true),
 			Entry("accepts Retain", mysqlv2alpha1.ReclaimRetain, true),
 			Entry("accepts Delete", mysqlv2alpha1.ReclaimDelete, true),
+			Entry("accepts Release", mysqlv2alpha1.ReclaimRelease, true),
 			Entry("refuses an unknown policy", "Purge", false),
 			Entry("refuses lower case", "retain", false),
 		)
@@ -277,6 +279,7 @@ var _ = Describe("Database validation", func() {
 			Entry("is optional when omitted", "", true),
 			Entry("accepts Retain", mysqlv2alpha1.ReclaimRetain, true),
 			Entry("accepts Delete", mysqlv2alpha1.ReclaimDelete, true),
+			Entry("accepts Release", mysqlv2alpha1.ReclaimRelease, true),
 			Entry("refuses an unknown policy", "Purge", false),
 			Entry("refuses lower case", "retain", false),
 		)

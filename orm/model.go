@@ -242,6 +242,43 @@ func UserRecords(gormDB *gorm.DB, clusterID string, name string, host string) ([
 	return records, nil
 }
 
+// DatabaseTombstoneClaims returns every tombstone row for a database name,
+// from every cluster. Unlike DatabaseRecords it is not scoped by cluster_id:
+// a tombstone is a reservation of the name itself, so a cluster must see
+// another cluster's tombstone to refuse the name. The caller decides which
+// tombstones block it: only its own cluster's tombstone for its own
+// namespace is claimable. Owner and intent rows are not returned.
+func DatabaseTombstoneClaims(gormDB *gorm.DB, name string) ([]ManagedDatabase, error) {
+	var records []ManagedDatabase
+	if err := gormDB.Find(&records, "LOWER(database_name) = LOWER(?)", name).Error; err != nil {
+		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
+	}
+	claims := records[:0]
+	for _, record := range records {
+		if IsTombstoneKey(record.Uuid) {
+			claims = append(claims, record)
+		}
+	}
+	return claims, nil
+}
+
+// UserTombstoneClaims returns every tombstone row for one account, from
+// every cluster. As DatabaseTombstoneClaims, it is not scoped by cluster_id.
+func UserTombstoneClaims(gormDB *gorm.DB, name string, host string) ([]ManagedUser, error) {
+	var records []ManagedUser
+	if err := gormDB.Find(&records, "LOWER(username) = LOWER(?) AND LOWER(host) = LOWER(?)", name, host).Error; err != nil {
+		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
+	}
+	claims := records[:0]
+	for _, record := range records {
+		if IsTombstoneKey(record.Uuid) && strings.EqualFold(record.Username, name) &&
+			strings.EqualFold(record.Host, host) {
+			claims = append(claims, record)
+		}
+	}
+	return claims, nil
+}
+
 // A resource's ledger row, keyed by its UID, says what belongs to it. Before
 // creating or renaming anything it also writes a row under one of these keys,
 // naming what is about to exist, so that an interrupted step can be finished.

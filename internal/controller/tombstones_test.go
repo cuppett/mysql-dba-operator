@@ -275,6 +275,56 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(cluster.adminConnection.DatabaseRecorded(server, testClusterID, local)).To(BeTrue())
 	})
 
+	It("T8: a tombstone of another cluster keeps the name, in any namespace", func() {
+		server := serverDB()
+		const name = "foreign-tombstoned_db"
+		const otherCluster = "99999999-8888-7777-6666-555555555555"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		// Another cluster deleted Foo: its tombstone names this
+		// cluster's namespace, but it is another cluster's tombstone.
+		foreign := orm.ManagedDatabase{
+			Uuid: orm.TombstoneKey(otherCluster, name), ClusterId: otherCluster,
+			Namespace: isolatedNamespace, Name: "foreign-obj", DatabaseName: name,
+		}
+		Expect(server.Create(&foreign).Error).To(Succeed())
+
+		// Absent on the server: refused, nothing made or recorded.
+		local := isolatedDatabase("foreign-ts-asker", name)
+		cluster := newIsolatedCluster(local)
+		Expect(cluster.reconcile(local)).To(Succeed())
+		Expect(databaseSays(cluster, local)).To(Equal(messageNoPermission))
+		Expect(databaseOnServer(server, name)).To(BeFalse())
+		Expect(orm.DatabaseRecords(server, testClusterID, name)).To(BeEmpty())
+
+		// Present on the server (retained by the other cluster):
+		// refused as well, not adopted.
+		createTable(server, name)
+		Expect(cluster.reconcile(local)).To(Succeed())
+		Expect(databaseSays(cluster, local)).To(Equal(messageNoPermission))
+		Expect(cluster.adminConnection.DatabaseRecorded(server, testClusterID, local)).To(BeFalse())
+	})
+
+	It("T9: a tombstone of another cluster keeps a user's name", func() {
+		server := serverDB()
+		const name = "foreign-tombstoned-user"
+		const otherCluster = "99999999-8888-7777-6666-555555555555"
+		DeferCleanup(forgetOnServer, server, []string{}, []string{name})
+
+		foreign := orm.ManagedUser{
+			Uuid: orm.TombstoneUserKey(otherCluster, name, "%"), ClusterId: otherCluster,
+			Namespace: isolatedNamespace, Name: "foreign-obj", Username: name, Host: "%",
+		}
+		Expect(server.Create(&foreign).Error).To(Succeed())
+
+		cluster := newIsolatedCluster()
+		local := addUser(cluster, isolatedNamespace, name, "user-"+name, name)
+		Expect(cluster.reconcile(local)).To(Succeed())
+		Expect(userSays(cluster, local)).To(Equal(messageInvalidUsername))
+		Expect(userOnServer(server, name)).To(BeFalse())
+		Expect(orm.UserRecords(server, testClusterID, name, "%")).To(BeEmpty())
+	})
+
 	It("T7: migrates a legacy ledger in place, stamps the cluster id, and is idempotent", func() {
 		server := serverDB()
 		const name = "legacy_db"

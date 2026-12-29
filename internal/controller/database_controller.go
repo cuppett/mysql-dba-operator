@@ -725,10 +725,12 @@ func (r *DatabaseReconciler) writeDatabaseRow(loop *DatabaseLoopContext, key str
 // finalizeDatabase releases a Database. Only a database recorded as this
 // resource's own is affected. Under the Delete policy it is dropped from the
 // server (losing all data) and its database-level grants removed; under the
-// Retain policy both stay in place. Under either policy the name is then kept
-// for this namespace by a tombstone, and the owner row and intent notes are
-// removed. A resource that never owned a database leaves no tombstone. It
-// returns nil once the finalizer may be removed, and every step can be repeated.
+// Retain policy both stay in place. Under Delete and Retain the name is then
+// kept for this namespace by a tombstone, and the owner row and intent notes
+// are removed. Under Release the database is dropped and no tombstone is
+// written, so the name is free for any cluster and namespace. A resource
+// that never owned a database leaves no tombstone. It returns nil once the
+// finalizer may be removed, and every step can be repeated.
 func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 
 	uid := string(loop.instance.UID)
@@ -746,7 +748,8 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 		return orm.DeleteDatabaseRows(loop.db, loop.clusterID, note)
 	}
 
-	if loop.instance.EffectiveReclaimPolicy(loop.adminConnection) == mysqlv2alpha1.ReclaimDelete {
+	policy := loop.instance.EffectiveReclaimPolicy(loop.adminConnection)
+	if mysqlv2alpha1.DropsOnDelete(policy) {
 		// Grants go first, so a failure leaves nothing for a later database of
 		// the same name, and again after the drop for any made in between.
 		if err := removeDatabaseGrants(loop.db, loop.name); err != nil {
@@ -768,7 +771,11 @@ func (r *DatabaseReconciler) finalizeDatabase(loop *DatabaseLoopContext) error {
 
 	// The tombstone keeps the name for this namespace. The owner row's
 	// created_at carries to it, so a later resource here resumes the name's
-	// history.
+	// history. Release drops the database and writes no tombstone: the
+	// name is free for any cluster and namespace.
+	if policy == mysqlv2alpha1.ReclaimRelease {
+		return orm.DeleteDatabaseRows(loop.db, loop.clusterID, uid, note)
+	}
 	rows, err := orm.DatabaseRows(loop.db, loop.clusterID, uid)
 	if err != nil {
 		return err

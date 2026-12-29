@@ -859,16 +859,19 @@ func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, ar
 
 // finalizeUser releases a DatabaseUser. The account this resource is using,
 // status.username, is affected when it is recorded as this resource's own:
-// dropped under the Delete policy, left in place (with its grants) under Retain.
-// What a step still noted was to make is dropped under Delete unless another
-// resource claims the name. Either way a tombstone keeps each recorded owned
-// name for this namespace: only a resource here may take it again. It returns
-// nil once the finalizer may be removed.
+// dropped under the Delete and Release policies, left in place (with its
+// grants) under Retain. What a step still noted was to make is dropped under
+// Delete and Release unless another resource claims the name. Either way a
+// tombstone keeps each recorded owned name for this namespace: only a resource
+// here may take it again — except under Release, which writes no tombstone
+// and frees the name for any cluster and namespace. It returns nil once the
+// finalizer may be removed.
 func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 
 	uid := string(loop.instance.UID)
 	keys := []string{orm.CreateKey(uid), orm.RenameKey(uid)}
-	dropOnServer := loop.instance.EffectiveReclaimPolicy(loop.adminConnection) == mysqlv2alpha1.ReclaimDelete
+	policy := loop.instance.EffectiveReclaimPolicy(loop.adminConnection)
+	dropOnServer := mysqlv2alpha1.DropsOnDelete(policy)
 
 	drop := func(name string) error {
 		if err := r.runStmt(loop, "DROP USER IF EXISTS "+mysqlv2alpha1.QuotedAccount(name, loop.host)); err != nil {
@@ -928,7 +931,9 @@ func (r *DatabaseUserReconciler) finalizeUser(loop *UserLoopContext) error {
 	// The tombstone keeps the name for this namespace, with the owner row's
 	// created_at, so a later resource here resumes the name's history. A name
 	// only noted, never recorded, was never owned and leaves no tombstone.
-	if recorded {
+	// Release drops the account and writes no tombstone: the name is free
+	// for any cluster and namespace.
+	if recorded && policy != mysqlv2alpha1.ReclaimRelease {
 		rows, err := orm.UserRows(loop.db, loop.clusterID, uid)
 		if err != nil {
 			return err

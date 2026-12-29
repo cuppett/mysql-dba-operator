@@ -152,6 +152,19 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 		}
 		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name})
 	}
+	// A tombstone of another cluster keeps the name, whatever
+	// namespace it names: only this cluster's tombstone for this
+	// namespace is claimable. The own-cluster loop above already
+	// refused a tombstone of another namespace here.
+	foreign, err := orm.DatabaseTombstoneClaims(loop.db, loop.name)
+	if err != nil {
+		return err
+	}
+	for _, claim := range foreign {
+		if naming.SameName(claim.DatabaseName, loop.name) && claim.ClusterId != loop.clusterID {
+			return fmt.Errorf("%w: %q", errNameKept, claim.Namespace)
+		}
+	}
 	if own {
 		return nil
 	}
@@ -218,6 +231,18 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 			continue
 		}
 		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name})
+	}
+	// As for databases, a tombstone of another cluster keeps the
+	// account, whatever namespace it names.
+	foreign, err := orm.UserTombstoneClaims(loop.db, username, loop.host)
+	if err != nil {
+		return err
+	}
+	for _, claim := range foreign {
+		if claim.Username == username && strings.EqualFold(claim.Host, loop.host) &&
+			claim.ClusterId != loop.clusterID {
+			return fmt.Errorf("%w: %q", errNameKept, claim.Namespace)
+		}
 	}
 	if own {
 		return nil

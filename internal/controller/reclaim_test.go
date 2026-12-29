@@ -811,6 +811,61 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		}))
 	})
 
+	It("Release on Database drops the database and writes no tombstone, freeing the name for another namespace", func() {
+		server := serverDB()
+		const name = "release_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		database := isolatedDatabase("release-owner", name)
+		database.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRelease
+		cluster := newIsolatedCluster(database)
+		allow(cluster, otherTenant)
+		reconcileAll(cluster, 2, database)
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+
+		cluster.deleteResource(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		Expect(cluster.gone(database)).To(BeTrue())
+		Expect(databaseOnServer(server, name)).To(BeFalse())
+		// No owner row and no tombstone: the name is free outright.
+		Expect(orm.DatabaseRecords(server, testClusterID, name)).To(BeEmpty())
+		rows, err := orm.DatabaseRows(server, testClusterID, orm.TombstoneKey(testClusterID, name))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).ToNot(HaveKey(orm.TombstoneKey(testClusterID, name)))
+
+		// Another namespace, same cluster, takes the name at once.
+		next := addDatabase(cluster, otherTenant, "release-other", "uid-release-other", name)
+		reconcileAll(cluster, 2, next)
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		Expect(databaseSays(cluster, next)).To(Equal(messageInSync))
+	})
+
+	It("Release on DatabaseUser drops the account and writes no tombstone, freeing the name for another namespace", func() {
+		server := serverDB()
+		const name = "release-user"
+		DeferCleanup(forgetOnServer, server, []string{}, []string{name})
+
+		owner := isolatedUser(name)
+		owner.Spec.ReclaimPolicy = mysqlv2alpha1.ReclaimRelease
+		cluster := newIsolatedCluster(owner)
+		allow(cluster, otherTenant)
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(userOnServer(server, name)).To(BeTrue())
+
+		cluster.deleteResource(cluster.fetch(owner))
+		Expect(cluster.reconcile(owner)).To(Succeed())
+		Expect(cluster.gone(owner)).To(BeTrue())
+		Expect(userOnServer(server, name)).To(BeFalse())
+		Expect(orm.UserRecords(server, testClusterID, name, "%")).To(BeEmpty())
+		rows, err := orm.UserRows(server, testClusterID, orm.TombstoneUserKey(testClusterID, name, "%"))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).ToNot(HaveKey(orm.TombstoneUserKey(testClusterID, name, "%")))
+
+		next := addUser(cluster, otherTenant, "release-other-user", "user-release-other", name)
+		reconcileAll(cluster, 3, next)
+		Expect(userOnServer(server, name)).To(BeTrue())
+	})
+
 	It("keeps grants on a Retained database and removes them on a Deleted one", func() {
 		server := serverDB()
 		const name = "grants_retain_db"
