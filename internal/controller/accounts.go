@@ -130,6 +130,18 @@ func couldBeOwn(loop *UserLoopContext, username string) (bool, error) {
 	if err != nil || user == nil {
 		return false, err
 	}
+	// A tombstone of another cluster keeps the account, as in
+	// nameFree: an interrupted step here does not claim it.
+	foreign, err := orm.UserTombstoneClaims(loop.db, username, loop.host)
+	if err != nil {
+		return false, err
+	}
+	for _, claim := range foreign {
+		if claim.Username == username && strings.EqualFold(claim.Host, loop.host) &&
+			claim.ClusterId != loop.clusterID {
+			return false, nil
+		}
+	}
 	claimed, err := otherUserClaim(loop, username)
 	return !claimed && err == nil, err
 }
@@ -354,6 +366,18 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 	naming, err := orm.ReadGrantNaming(loop.db)
 	if err != nil {
 		return false, err
+	}
+	// A tombstone of another cluster keeps the name: an interrupted
+	// creation here does not claim a database another cluster
+	// released.
+	foreign, err := orm.DatabaseTombstoneClaims(loop.db, loop.name)
+	if err != nil {
+		return false, err
+	}
+	for _, claim := range foreign {
+		if naming.SameName(claim.DatabaseName, loop.name) && claim.ClusterId != loop.clusterID {
+			return false, orm.DeleteDatabaseRows(loop.db, loop.clusterID, orm.CreateKey(uid))
+		}
 	}
 	claims, err := orm.DatabaseRecords(loop.db, loop.clusterID, loop.name)
 	if err != nil {

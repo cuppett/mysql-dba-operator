@@ -126,11 +126,12 @@ type AdminConnectionSpec struct {
 	// own reclaimPolicy: `Delete` drops the database or account on the server
 	// when the resource is deleted; `Retain` leaves it in place. In both cases
 	// the name stays bound to the resource's namespace in the ownership ledger
-	// until an administrator releases it. Defaults to `Delete` (`Retain` for an
-	// adopted object).
+	// until an administrator releases it. `Release` drops it and writes no
+	// tombstone, freeing the name for any cluster and namespace. Defaults to
+	// `Delete` (`Retain` for an adopted object).
 	// +optional
-	// +kubebuilder:validation:Enum=Retain;Delete
-	// +kubebuilder:validation:MaxLength=6
+	// +kubebuilder:validation:Enum=Retain;Delete;Release
+	// +kubebuilder:validation:MaxLength=7
 	DefaultReclaimPolicy string `json:"defaultReclaimPolicy,omitempty"`
 }
 
@@ -701,6 +702,40 @@ func (in *AdminConnection) AllowedNamespace(adminNamespace, namespace string) bo
 	return false
 }
 
+// databaseNameKeptByTombstone reports whether a tombstone keeps the database
+// name for someone other than this cluster's resource in its namespace.
+// A tombstone is a reservation of the name itself, so tombstones of every
+// cluster count: only a tombstone of this cluster for this namespace is
+// claimable. Owner and intent rows are not consulted here.
+func databaseNameKeptByTombstone(gormDB *gorm.DB, clusterID string, namespace string, name string,
+	sameName func(a string, b string) bool) (bool, error) {
+	claims, err := orm.DatabaseTombstoneClaims(gormDB, name)
+	if err != nil {
+		return false, err
+	}
+	for _, claim := range claims {
+		if sameName(claim.DatabaseName, name) && (claim.ClusterId != clusterID || claim.Namespace != namespace) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// userNameKeptByTombstone is databaseNameKeptByTombstone for one account.
+func userNameKeptByTombstone(gormDB *gorm.DB, clusterID string, namespace string, name string, host string) (bool, error) {
+	claims, err := orm.UserTombstoneClaims(gormDB, name, host)
+	if err != nil {
+		return false, err
+	}
+	for _, claim := range claims {
+		if claim.Username == name && strings.EqualFold(claim.Host, host) &&
+			(claim.ClusterId != clusterID || claim.Namespace != namespace) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // DatabaseMine reports whether the database referenced by the Database
 // resource is unowned, owned by this resource, or an existing database this
 // resource may adopt under a tombstone/reservation of its namespace. rowGone,
@@ -709,9 +744,10 @@ func (in *AdminConnection) AllowedNamespace(adminNamespace, namespace string) bo
 func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, database *Database,
 	rowGone ...orm.DatabaseRowGone) (bool, error) {
 
-	// If it doesn't exist, go ahead and take it — unless a tombstone of another
-	// namespace keeps the name. nameFree is asked before every create and
-	// rename and carries that rule; this is belt and braces.
+	// If it doesn't exist, go ahead and take it — unless a tombstone of
+	// another cluster or namespace keeps the name. nameFree is asked
+	// before every create and rename and carries that rule; this is
+	// belt and braces.
 	schema, err := orm.DatabaseExists(gormDB, database.EffectiveName())
 	if err != nil {
 		return false, err
@@ -721,15 +757,10 @@ func (in *AdminConnection) DatabaseMine(gormDB *gorm.DB, clusterID string, datab
 		if err != nil {
 			return false, err
 		}
-		records, err := orm.DatabaseRecords(gormDB, clusterID, database.EffectiveName())
-		if err != nil {
-			return false, err
-		}
-		for _, record := range records {
-			if orm.IsTombstoneKey(record.Uuid) && naming.SameName(record.DatabaseName, database.EffectiveName()) &&
-				record.Namespace != database.Namespace {
-				return false, nil
-			}
+		kept, err := databaseNameKeptByTombstone(gormDB, clusterID, database.Namespace,
+			database.EffectiveName(), naming.SameName)
+		if err != nil || kept {
+			return !kept, err
 		}
 		return true, nil
 	}
@@ -765,6 +796,13 @@ func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, 
 	}
 	naming, err := orm.ReadGrantNaming(gormDB)
 	if err != nil {
+		return false, err
+	}
+	// A tombstone of another cluster keeps the name even when this
+	// cluster's own tombstone authorizes adoption.
+	kept, err := databaseNameKeptByTombstone(gormDB, clusterID, database.Namespace,
+		database.EffectiveName(), naming.SameName)
+	if err != nil || kept {
 		return false, err
 	}
 	records, err := orm.DatabaseRecords(gormDB, clusterID, database.EffectiveName())
@@ -864,16 +902,9 @@ func (in *AdminConnection) UserMine(gormDB *gorm.DB, clusterID string, user *Dat
 			return false, err
 		}
 		if existing == nil {
-			records, err := orm.UserRecords(gormDB, clusterID, name, host)
-			if err != nil {
-				return false, err
-			}
-			for _, record := range records {
-				if orm.IsTombstoneKey(record.Uuid) && record.Username == name &&
-					strings.EqualFold(record.Host, host) &&
-					record.Namespace != user.Namespace {
-					return false, nil
-				}
+			kept, err := userNameKeptByTombstone(gormDB, clusterID, user.Namespace, name, host)
+			if err != nil || kept {
+				return !kept, err
 			}
 			continue
 		}
@@ -912,6 +943,12 @@ func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user
 	}
 	recorded, err := in.UserRecorded(gormDB, clusterID, user, name)
 	if err != nil || recorded {
+		return false, err
+	}
+	// A tombstone of another cluster keeps the account even when this
+	// cluster's own tombstone authorizes adoption.
+	kept, err := userNameKeptByTombstone(gormDB, clusterID, user.Namespace, name, host)
+	if err != nil || kept {
 		return false, err
 	}
 	records, err := orm.UserRecords(gormDB, clusterID, name, host)

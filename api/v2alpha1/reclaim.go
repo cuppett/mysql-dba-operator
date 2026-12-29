@@ -23,9 +23,21 @@ const (
 	// resource is deleted.
 	ReclaimRetain = "Retain"
 	// ReclaimDelete drops the database or account on the server when the
-	// resource is deleted.
+	// resource is deleted, and leaves a tombstone binding the name to
+	// its namespace.
 	ReclaimDelete = "Delete"
+	// ReclaimRelease drops the database or account on the server when the
+	// resource is deleted, and writes no tombstone: the name is free
+	// for any cluster and namespace once the resource is gone.
+	ReclaimRelease = "Release"
 )
+
+// DropsOnDelete reports whether the policy drops the database or account
+// on the server when the resource is deleted: Delete and Release both
+// drop; only Release also frees the name.
+func DropsOnDelete(policy string) bool {
+	return policy == ReclaimDelete || policy == ReclaimRelease
+}
 
 // EffectiveReclaimPolicy resolves the reclaim policy from the resource's
 // spec.reclaimPolicy, then the AdminConnection's spec.defaultReclaimPolicy

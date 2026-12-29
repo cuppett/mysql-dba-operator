@@ -133,12 +133,14 @@ spec:
                   own reclaimPolicy: `Delete` drops the database or account on the server
                   when the resource is deleted; `Retain` leaves it in place. In both cases
                   the name stays bound to the resource's namespace in the ownership ledger
-                  until an administrator releases it. Defaults to `Delete` (`Retain` for an
-                  adopted object).
+                  until an administrator releases it. `Release` drops it and writes no
+                  tombstone, freeing the name for any cluster and namespace. Defaults to
+                  `Delete` (`Retain` for an adopted object).
                 enum:
                 - Retain
                 - Delete
-                maxLength: 6
+                - Release
+                maxLength: 7
                 type: string
               endpointConfigMap:
                 description: |-

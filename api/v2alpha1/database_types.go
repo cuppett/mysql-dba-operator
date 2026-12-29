@@ -75,11 +75,13 @@ type DatabaseSpec struct {
 	// resource is deleted. `Delete` drops the database on the server when this
 	// resource is deleted; `Retain` leaves it in place. In both cases the name
 	// stays bound to this namespace in the ownership ledger until an
-	// administrator releases it. Defaults to the AdminConnection's
+	// administrator releases it. `Release` drops the database and writes no
+	// tombstone, freeing the name for any cluster and namespace. Defaults to
+	// the AdminConnection's
 	// `defaultReclaimPolicy`, else `Delete` (`Retain` for an adopted database).
 	// +optional
-	// +kubebuilder:validation:Enum=Retain;Delete
-	// +kubebuilder:validation:MaxLength=6
+	// +kubebuilder:validation:Enum=Retain;Delete;Release
+	// +kubebuilder:validation:MaxLength=7
 	ReclaimPolicy string `json:"reclaimPolicy,omitempty"`
 }
 
