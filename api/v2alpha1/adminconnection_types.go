@@ -121,7 +121,7 @@ type AdminConnectionSpec struct {
 	// +kubebuilder:validation:items:XValidation:rule="self.matches('^[a-z0-9](([-a-z0-9]*[a-z0-9])?|[-a-z0-9]*\\\\*)$')",message="must be a namespace name or a prefix pattern ending in *"
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
 
-	// DefaultReclaimPolicy is the default reclaim policy for Databases and
+	// defaultReclaimPolicy is the default reclaim policy for Databases and
 	// DatabaseUsers that reference this AdminConnection and do not set their
 	// own reclaimPolicy, resolved axis by axis: data (Retain leaves the
 	// database or account on the server, Delete drops it) and binding
@@ -129,7 +129,7 @@ type AdminConnectionSpec struct {
 	// Delete frees the name for any cluster and namespace). Each axis
 	// defaults to Delete when unset here.
 	// +optional
-	DefaultReclaimPolicy *ReclaimPolicy `json:"defaultReclaimPolicy,omitempty"`
+	DefaultReclaimPolicy ReclaimPolicy `json:"defaultReclaimPolicy,omitzero"`
 }
 
 // Charset is a character set offered by the database server.

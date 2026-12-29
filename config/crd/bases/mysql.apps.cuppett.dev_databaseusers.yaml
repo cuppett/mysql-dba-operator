@@ -231,16 +231,17 @@ spec:
                   rule: self.matches('^[A-Za-z0-9_.%_-]+$')
               reclaimPolicy:
                 description: |-
-                  ReclaimPolicy is what deletion of this account does, split into two
+                  reclaimPolicy is what deletion of this account does, split into two
                   independent axes: data (Retain leaves the account on the server,
                   Delete drops it) and binding (Retain leaves a tombstone that keeps
                   the name for this namespace, Delete frees the name for any cluster
                   and namespace). Each axis defaults to the AdminConnection's
                   `defaultReclaimPolicy`, else Delete.
+                minProperties: 1
                 properties:
                   binding:
                     description: |-
-                      Binding is what happens to the name in the ledger: Retain leaves a
+                      binding is what happens to the name in the ledger: Retain leaves a
                       tombstone that keeps the name for this namespace, Delete writes
                       no tombstone and frees the name for any cluster and namespace.
                     enum:
@@ -250,7 +251,7 @@ spec:
                     type: string
                   data:
                     description: |-
-                      Data is what happens to the database or account on the server:
+                      data is what happens to the database or account on the server:
                       Retain leaves it in place (with its grants), Delete drops it.
                     enum:
                     - Retain
