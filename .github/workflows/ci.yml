@@ -60,8 +60,10 @@ jobs:
       fail-fast: false
       matrix:
         images:
+        - 'mariadb:10.11'
         - 'mariadb:11.4'
         - 'mariadb:11.8'
+        - 'mariadb:12.3'
         - 'mysql:8.4'
         - 'mysql:9.7'
         kubernetes:
