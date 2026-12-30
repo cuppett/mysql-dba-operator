@@ -89,6 +89,17 @@ def main():
         if not crd.get("specDescriptors") or not crd.get("statusDescriptors"):
             errors.append(f"CSV owned CRD {crd.get('name')} missing specDescriptors or statusDescriptors")
 
+    # The manager egress NetworkPolicy must be bundled and select the manager pod.
+    pol_path = manifests_dir / "mysql-dba-operator-networkpolicy.json"
+    if not pol_path.exists():
+        errors.append("bundle does not ship the manager NetworkPolicy")
+    else:
+        pol = json.loads(pol_path.read_text())
+        sel = ((pol.get("spec") or {}).get("podSelector") or {}).get("matchLabels") or {}
+        tmpl_labels = ((csv["spec"]["install"]["spec"]["deployments"][0]["spec"]["template"]["metadata"] or {}).get("labels")) or {}
+        if sel != {"control-plane": "controller-manager"} or not sel.items() <= tmpl_labels.items():
+            errors.append(f"NetworkPolicy podSelector {sel} does not match the CSV manager pod labels {tmpl_labels}")
+
     # The manager image must be digest-pinned in containerImage and the deployment.
     if "@sha256:" not in csv_ann.get("containerImage", ""):
         errors.append(f"containerImage is not digest-pinned: {csv_ann.get('containerImage')}")

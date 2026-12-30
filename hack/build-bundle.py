@@ -100,6 +100,19 @@ def main():
     for crd in crd_paths:
         shutil.copy2(crd, out / "manifests" / crd.name)
 
+    # Ship the manager egress NetworkPolicy with the bundle so OLM applies it
+    # too (the plain install gets it via config/default). Strip the namespace:
+    # OLM places bundle manifests in the CSV's target namespace.
+    pol_path = ROOT / "config" / "network-policy" / "manager-egress-policy.yaml"
+    if not pol_path.exists():
+        sys.exit(f"missing required input {pol_path}")
+    policies = [d for d in yq_json_docs(pol_path) if d and d.get("kind") == "NetworkPolicy"]
+    if len(policies) != 1:
+        sys.exit(f"expected 1 NetworkPolicy in {pol_path}, found {len(policies)}")
+    pol = policies[0]
+    pol.setdefault("metadata", {}).pop("namespace", None)
+    (out / "manifests" / "mysql-dba-operator-networkpolicy.json").write_text(json.dumps(pol, indent=2) + "\n")
+
     csv_name = f"{PKG}.v{version}"
 
     alm_examples = [
