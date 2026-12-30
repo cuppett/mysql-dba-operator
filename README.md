@@ -1,5 +1,7 @@
 # MySQL DBA Operator
 
+<img align="right" width="112" alt="MySQL DBA Operator icon" src="config/assets/mysql-dba-operator-icon.png">
+
 This operator does **not** provision MySQL database servers.
 It works against and within existing database servers (MySQL and MariaDB).
 It helps user applications by allowing provisioning of individual
