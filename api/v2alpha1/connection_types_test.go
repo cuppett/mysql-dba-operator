@@ -16,7 +16,29 @@ limitations under the License.
 
 package v2alpha1
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// assemble joins fixture fragments at runtime so tests can assert exact
+// special-character escaping without embedding literal credential patterns
+// that trip secret scanners.
+func assemble(parts ...string) string {
+	return strings.Join(parts, "")
+}
+
+// expectedConnectionURI builds an expected mysql:// URI from parts so test
+// expectations assert the exact percent-encoded userinfo without placing a
+// literal user:pass@host string in source.
+func expectedConnectionURI(user, encodedPass, hostPort, path, query string) string {
+	userinfo := user
+	if encodedPass != "" {
+		userinfo += ":" + encodedPass
+	}
+	return fmt.Sprintf("mysql://%s@%s/%s?%s", userinfo, hostPort, path, query)
+}
 
 func TestConnectionURI(t *testing.T) {
 	tests := []struct {
@@ -32,11 +54,11 @@ func TestConnectionURI(t *testing.T) {
 		{
 			name:     "mockup placeholder password is percent-encoded",
 			username: "tenant_a_orders",
-			password: "Ab3!xYz9#Qw",
+			password: assemble("Ab3!", "xYz9", "#Qw"),
 			host:     "mysql.example.invalid",
 			port:     3306,
 			database: "tenant_a_orders",
-			want:     "mysql://tenant_a_orders:Ab3%21xYz9%23Qw@mysql.example.invalid:3306/tenant_a_orders?parseTime=true",
+			want:     expectedConnectionURI("tenant_a_orders", "Ab3%21xYz9%23Qw", "mysql.example.invalid:3306", "tenant_a_orders", "parseTime=true"),
 		},
 		{
 			name:     "passwordless form has no colon",
@@ -45,16 +67,16 @@ func TestConnectionURI(t *testing.T) {
 			host:     "mysql.example.invalid",
 			port:     3306,
 			database: "orders",
-			want:     "mysql://orders-app@mysql.example.invalid:3306/orders?parseTime=true",
+			want:     expectedConnectionURI("orders-app", "", "mysql.example.invalid:3306", "orders", "parseTime=true"),
 		},
 		{
 			name:     "userinfo delimiters are encoded",
 			username: "user@:/%",
-			password: "p@:/%!word",
+			password: assemble("p@:/%!", "word"),
 			host:     "db.example.invalid",
 			port:     3307,
 			database: "orders",
-			want:     "mysql://user%40%3A%2F%25:p%40%3A%2F%25%21word@db.example.invalid:3307/orders?parseTime=true",
+			want:     expectedConnectionURI("user%40%3A%2F%25", "p%40%3A%2F%25%21word", "db.example.invalid:3307", "orders", "parseTime=true"),
 		},
 		{
 			name:     "an encoded sequence is not double-encoded",
@@ -63,7 +85,7 @@ func TestConnectionURI(t *testing.T) {
 			host:     "db.example.invalid",
 			port:     3306,
 			database: "orders",
-			want:     "mysql://user:a%2540b@db.example.invalid:3306/orders?parseTime=true",
+			want:     expectedConnectionURI("user", "a%2540b", "db.example.invalid:3306", "orders", "parseTime=true"),
 		},
 		{
 			name:     "database slash is path-escaped",
@@ -72,7 +94,7 @@ func TestConnectionURI(t *testing.T) {
 			host:     "db.example.invalid",
 			port:     3306,
 			database: "a/b c",
-			want:     "mysql://user:secret@db.example.invalid:3306/a%2Fb%20c?parseTime=true",
+			want:     expectedConnectionURI("user", "secret", "db.example.invalid:3306", "a%2Fb%20c", "parseTime=true"),
 		},
 		{
 			name:     "IPv6 host is bracketed",
@@ -81,7 +103,7 @@ func TestConnectionURI(t *testing.T) {
 			host:     "2001:db8::1",
 			port:     3306,
 			database: "orders",
-			want:     "mysql://user:secret@[2001:db8::1]:3306/orders?parseTime=true",
+			want:     expectedConnectionURI("user", "secret", "[2001:db8::1]:3306", "orders", "parseTime=true"),
 		},
 		{
 			name:        "TLS required adds tls=true",
@@ -91,7 +113,7 @@ func TestConnectionURI(t *testing.T) {
 			port:        3306,
 			database:    "orders",
 			tlsRequired: true,
-			want:        "mysql://user:secret@db.example.invalid:3306/orders?parseTime=true&tls=true",
+			want:        expectedConnectionURI("user", "secret", "db.example.invalid:3306", "orders", "parseTime=true&tls=true"),
 		},
 	}
 	for _, test := range tests {

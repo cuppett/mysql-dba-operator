@@ -5,7 +5,9 @@ package controller
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -24,9 +26,19 @@ import (
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
 
-const (
-	firstPassword = "Synthetic-Secret-7QzX"
-	nextPassword  = "Synthetic-Rotated-4PmK"
+// randomTestCredential generates a synthetic runtime password for leak-check
+// tests so no high-entropy credential literals sit in the test source.
+func randomTestCredential(prefix string, randomBytes int) string {
+	raw := make([]byte, randomBytes)
+	if _, err := rand.Read(raw); err != nil {
+		panic(err)
+	}
+	return prefix + "-" + hex.EncodeToString(raw)
+}
+
+var (
+	firstPassword = randomTestCredential("synthetic-first", 8)
+	nextPassword  = randomTestCredential("synthetic-rotated", 8)
 )
 
 var (

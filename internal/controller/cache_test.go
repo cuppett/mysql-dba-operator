@@ -136,7 +136,9 @@ var _ = Describe("Secrets and the manager's cache", func() {
 
 	It("keeps nothing of a Secret that could hold its contents", func() {
 		const namespace = "cache-contents"
-		const password = "Cached-Nowhere-9fQ"
+		// 6 + 12 = 18 ASCII [a-z0-9-] bytes so standard base64 has no '=', '+',
+		// or '/' and stays a valid Kubernetes label value below.
+		password := randomTestCredential("cache", 6)
 		encoded := base64.StdEncoding.EncodeToString([]byte(password))
 		cluster := onSeparateCluster()
 		createNamespace(namespace)
