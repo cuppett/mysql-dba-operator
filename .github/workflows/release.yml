@@ -114,7 +114,9 @@ jobs:
         with:
           subject-name: ${{ steps.meta.outputs.manager_image }}
           subject-digest: ${{ steps.build-manager.outputs.digest }}
-          push-to-registry: true
+          # Keep attestations in GitHub's attestation store only. Pushing them
+          # to GHCR adds sha256-<digest> tags to the package page.
+          push-to-registry: false
 
       - name: Discover previous CSV in existing catalog and generate OLM bundle
         id: gen-bundle
@@ -157,7 +159,9 @@ jobs:
         with:
           subject-name: ${{ steps.meta.outputs.bundle_image }}
           subject-digest: ${{ steps.build-bundle.outputs.digest }}
-          push-to-registry: true
+          # Keep attestations in GitHub's attestation store only. Pushing them
+          # to GHCR adds sha256-<digest> tags to the package page.
+          push-to-registry: false
 
       - name: Extract opm and build validated File-Based Catalog (FBC)
         env:
@@ -201,7 +205,9 @@ jobs:
         with:
           subject-name: ${{ steps.meta.outputs.catalog_image }}
           subject-digest: ${{ steps.build-catalog.outputs.digest }}
-          push-to-registry: true
+          # Keep attestations in GitHub's attestation store only. Pushing them
+          # to GHCR adds sha256-<digest> tags to the package page.
+          push-to-registry: false
 
       - name: Render install manifests and publish GitHub Release
         env:
