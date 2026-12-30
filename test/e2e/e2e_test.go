@@ -22,7 +22,6 @@ package e2e
 import (
 	"encoding/base64"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -198,11 +197,25 @@ spec:
 	})
 
 	AfterAll(func() {
+		// Delete the custom resources while the manager is still running so
+		// their finalizers are processed. `make undeploy` removes the manager
+		// and the CRDs together; if a CR is still around its finalizer can
+		// never be cleared and kubectl delete blocks until the test timeout.
+		By("removing the provisioned resources")
+		for _, args := range [][]string{
+			{"-n", tenantNamespace, "connection", "orders-app"},
+			{"-n", tenantNamespace, "databaseuser", "orders-app"},
+			{"-n", tenantNamespace, "database", "orders"},
+			{"-n", otherNamespace, "database", "refused"},
+			{"-n", adminNamespace, "adminconnection", "db1"},
+		} {
+			_, _ = run("kubectl", append([]string{"delete", "--ignore-not-found", "--timeout=60s"}, args...)...)
+		}
+
 		By("undeploying the manager")
 		_, _ = makeRun("undeploy", "ignore-not-found=true")
 		for _, ns := range []string{serverNamespace, tenantNamespace, otherNamespace, adminNamespace} {
-			cmd := exec.Command("kubectl", "delete", "namespace", ns, "--ignore-not-found")
-			_, _ = cmd.CombinedOutput()
+			_, _ = run("kubectl", "delete", "namespace", ns, "--ignore-not-found", "--wait=false")
 		}
 	})
 

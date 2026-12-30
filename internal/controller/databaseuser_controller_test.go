@@ -118,7 +118,11 @@ var _ = Describe("DatabaseUser", func() {
 
 			err = k8sClient.Get(ctx, databaseNamespacedName, databaseUser)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(databaseUser.Status.Message).To(Equal("Created user"))
+			// The recreate reconcile reports "Created user"; a follow-up
+			// reconcile (triggered by the status/spec write) may already have
+			// altered the user again. Both are healthy terminal states; the
+			// invariant is that the user exists and is owned, checked above.
+			Expect(databaseUser.Status.Message).To(Or(Equal("Created user"), Equal("User altered")))
 
 			Expect(ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)).To(BeTrue())
 
