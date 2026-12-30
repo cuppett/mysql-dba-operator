@@ -22,7 +22,9 @@ limitations under the License.
 package e2e
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,6 +74,24 @@ func makeRun(args ...string) (string, error) {
 		return "", err
 	}
 	return makeRun(append([]string{"-C", root}, args...)...)
+}
+
+// repoRoot returns the repository root (go test starts in this package's directory).
+func repoRoot() string {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	Expect(err).NotTo(HaveOccurred())
+	return root
+}
+
+// runStream is run with output mirrored to the Ginkgo writer, for long
+// subprocesses whose progress should be visible in the test log.
+func runStream(name string, args ...string) (string, error) {
+	var buf bytes.Buffer
+	cmd := exec.Command(name, args...)
+	cmd.Stdout = io.MultiWriter(&buf, GinkgoWriter)
+	cmd.Stderr = cmd.Stdout
+	err := cmd.Run()
+	return strings.TrimSpace(buf.String()), err
 }
 
 // kubectl applies a manifest passed on standard input.
