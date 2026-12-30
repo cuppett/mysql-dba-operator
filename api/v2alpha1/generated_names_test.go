@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -19,7 +18,7 @@ func TestGeneratedSuffix(t *testing.T) {
 		t.Fatalf("suffix length = %d, want 10 (%q)", len(a), a)
 	}
 	for _, r := range a {
-		if !(r >= 'a' && r <= 'z' || r >= '2' && r <= '7') {
+		if (r < 'a' || r > 'z') && (r < '2' || r > '7') {
 			t.Fatalf("suffix %q contains %q, outside [a-z2-7]", a, r)
 		}
 	}
@@ -56,7 +55,7 @@ func TestGeneratedNames(t *testing.T) {
 }
 
 func TestEffectiveNames(t *testing.T) {
-	db := &Database{ObjectMeta: metav1.ObjectMeta{UID: types.UID(uidA)}, Spec: DatabaseSpec{Name: "explicit"}}
+	db := &Database{UID: types.UID(uidA), Spec: DatabaseSpec{Name: "explicit"}}
 	if got := db.EffectiveName(); got != "explicit" {
 		t.Fatalf("explicit EffectiveName = %q", got)
 	}
@@ -64,7 +63,7 @@ func TestEffectiveNames(t *testing.T) {
 	if got := db.EffectiveName(); got != GeneratedDatabaseName("orders", uidA) {
 		t.Fatalf("generated EffectiveName = %q", got)
 	}
-	u := &DatabaseUser{ObjectMeta: metav1.ObjectMeta{UID: types.UID(uidB)}, Spec: DatabaseUserSpec{Username: "explicit"}}
+	u := &DatabaseUser{UID: types.UID(uidB), Spec: DatabaseUserSpec{Username: "explicit"}}
 	if got := u.EffectiveUsername(); got != "explicit" {
 		t.Fatalf("explicit EffectiveUsername = %q", got)
 	}

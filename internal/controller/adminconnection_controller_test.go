@@ -61,7 +61,7 @@ func waitForReady(adminConnection *mysqlv2alpha1.AdminConnection, status metav1.
 func endpointConfigMap(namespace string) *v1.ConfigMap {
 	GinkgoHelper()
 	configMap := &v1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "endpoints"},
+		Namespace: namespace, Name: "endpoints",
 		Data: map[string]string{
 			"db-host": ServerAdminConnection.Spec.Host,
 			"db-port": strconv.Itoa(int(ServerAdminConnection.Spec.Port)),
@@ -77,7 +77,7 @@ func endpointConfigMap(namespace string) *v1.ConfigMap {
 func configMapAdminConnection(namespace string) *mysqlv2alpha1.AdminConnection {
 	GinkgoHelper()
 	adminConnection := &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "server"},
+		Namespace: namespace, Name: "server",
 		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			EndpointConfigMap: mysqlv2alpha1.EndpointConfigMapRef{
 				Name: "endpoints", HostKey: "db-host", PortKey: "db-port",
@@ -142,8 +142,8 @@ var _ = Describe("AdminConnection endpoint from a ConfigMap", func() {
 			createNamespace(namespace)
 			if createConfigMap {
 				configMap := &v1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "endpoints"},
-					Data:       data,
+					Namespace: namespace, Name: "endpoints",
+					Data: data,
 				}
 				Expect(k8sClient.Create(ctx, configMap)).To(Succeed())
 				DeferCleanup(deleteAndWait, configMap)
@@ -165,8 +165,8 @@ var _ = Describe("AdminConnection endpoint from a ConfigMap", func() {
 				}
 			}
 			return &mysqlv2alpha1.AdminConnection{
-				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-				Spec:       spec,
+				Namespace: namespace, Name: name,
+				Spec: spec,
 			}
 		}
 		reconciler := &AdminConnectionReconciler{Client: fake.NewClientBuilder().WithScheme(scheme.Scheme).
@@ -178,10 +178,10 @@ var _ = Describe("AdminConnection endpoint from a ConfigMap", func() {
 			).Build()}
 		about := func(namespace, name string) []reconcile.Request {
 			return reconciler.findObjectsForConfigMap(context.Background(),
-				&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}})
+				&metav1.PartialObjectMetadata{Namespace: namespace, Name: name})
 		}
 		request := func(namespace, name string) reconcile.Request {
-			return reconcile.Request{NamespacedName: client.ObjectKey{Namespace: namespace, Name: name}}
+			return reconcile.Request{Namespace: namespace, Name: name}
 		}
 
 		Expect(about("one", "endpoints")).To(ConsistOf(request("one", "matches")))

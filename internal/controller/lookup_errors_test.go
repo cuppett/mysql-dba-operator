@@ -125,18 +125,16 @@ var _ = Describe("Server lookup errors", func() {
 		user := isolatedUser("rotating-user")
 		user.Spec.Authentication = &mysqlv2alpha1.DatabaseUserAuthentication{
 			SecretRef: &v1.SecretKeySelector{
-				LocalObjectReference: v1.LocalObjectReference{Name: "rotating"}, Key: "password",
+				Name: "rotating", Key: "password",
 			},
 		}
 		controller := true
 		secret := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "rotating", Namespace: isolatedNamespace,
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "DatabaseUser",
-					Name: user.Name, UID: user.UID, Controller: &controller,
-				}},
-			},
+			Name: "rotating", Namespace: isolatedNamespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "DatabaseUser",
+				Name: user.Name, UID: user.UID, Controller: &controller,
+			}},
 			Data: map[string][]byte{"password": []byte("first-password")},
 		}
 		cluster := newIsolatedCluster(user, secret)

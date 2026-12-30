@@ -8,7 +8,6 @@ import (
 	"gorm.io/gorm"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -24,7 +23,7 @@ var _ = Describe("AdminConnection_Types", func() {
 		DescribeTable("Namespace rules",
 			func(namespaceList []string, name string, good bool) {
 				adminConnection := &mysqlv2alpha1.AdminConnection{
-					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unused"},
+					Namespace: "default", Name: "unused",
 				}
 				adminConnection.Spec.AllowedNamespaces = namespaceList
 				condition := adminConnection.AllowedNamespace("default", name)
@@ -52,7 +51,7 @@ var _ = Describe("AdminConnection_Types", func() {
 		DescribeTable("Entries accepted by the CRD schema",
 			func(entry string, accepted bool) {
 				adminConnection := &mysqlv2alpha1.AdminConnection{
-					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "entries"},
+					Namespace: "default", Name: "entries",
 					Spec: mysqlv2alpha1.AdminConnectionSpec{
 						Host:              "db.example.invalid",
 						AllowedNamespaces: []string{entry},
@@ -81,7 +80,7 @@ var _ = Describe("AdminConnection_Types", func() {
 		DescribeTable("count only in the admin namespace",
 			func(adminNamespace string, namespace string, good bool) {
 				adminConnection := &mysqlv2alpha1.AdminConnection{
-					ObjectMeta: metav1.ObjectMeta{Namespace: "local", Name: "unused"},
+					Namespace: "local", Name: "unused",
 				}
 				adminConnection.Spec.AllowedNamespaces = []string{"listed", "pre*"}
 				Expect(adminConnection.AllowedNamespace(adminNamespace, namespace)).To(Equal(good))
@@ -110,11 +109,9 @@ var _ = Describe("AdminConnection_Types", func() {
 
 			newUID := uuid.New()
 			database = &mysqlv2alpha1.Database{
-				ObjectMeta: metav1.ObjectMeta{
-					UID:       types.UID(newUID.String()),
-					Namespace: "default",
-					Name:      "test",
-				},
+				UID:       types.UID(newUID.String()),
+				Namespace: "default",
+				Name:      "test",
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					// A name no other spec uses: a second claim on a name
 					// means it is not owned.
@@ -136,13 +133,13 @@ var _ = Describe("AdminConnection_Types", func() {
 		JustBeforeEach(func() {
 			if saveGormDb {
 				tx := gormDB.Create(managedDatabase)
-				Expect(tx.Error).To(BeNil())
+				Expect(tx.Error).ToNot(HaveOccurred())
 			}
 
 			if createDb {
 				createQuery := "CREATE DATABASE `" + database.Spec.Name + "`"
 				tx := gormDB.Exec(createQuery)
-				Expect(tx.Error).To(BeNil())
+				Expect(tx.Error).ToNot(HaveOccurred())
 			}
 		})
 
@@ -150,7 +147,7 @@ var _ = Describe("AdminConnection_Types", func() {
 			if createDb {
 				dropQuery := "DROP DATABASE IF EXISTS `" + database.Spec.Name + "`"
 				tx := gormDB.Exec(dropQuery)
-				Expect(tx.Error).To(BeNil())
+				Expect(tx.Error).ToNot(HaveOccurred())
 			}
 			// Only this spec's own record.
 			Expect(gormDB.Delete(&orm.ManagedDatabase{}, "uuid = ?", managedDatabase.Uuid).Error).To(Succeed())
@@ -282,11 +279,9 @@ var _ = Describe("AdminConnection_Types", func() {
 
 			newUID := uuid.New()
 			user = &mysqlv2alpha1.DatabaseUser{
-				ObjectMeta: metav1.ObjectMeta{
-					UID:       types.UID(newUID.String()),
-					Namespace: "default",
-					Name:      "test",
-				},
+				UID:       types.UID(newUID.String()),
+				Namespace: "default",
+				Name:      "test",
 				Spec: mysqlv2alpha1.DatabaseUserSpec{
 					Username: "mine-check",
 				},
@@ -306,13 +301,13 @@ var _ = Describe("AdminConnection_Types", func() {
 		JustBeforeEach(func() {
 			if saveGormDb {
 				tx := gormDB.Create(managedUser)
-				Expect(tx.Error).To(BeNil())
+				Expect(tx.Error).ToNot(HaveOccurred())
 			}
 
 			if createUser {
 				createQuery := "CREATE USER '" + mysqlv2alpha1.Escape(user.Spec.Username) + "'"
 				tx := gormDB.Exec(createQuery)
-				Expect(tx.Error).To(BeNil())
+				Expect(tx.Error).ToNot(HaveOccurred())
 			}
 		})
 
@@ -320,7 +315,7 @@ var _ = Describe("AdminConnection_Types", func() {
 			if createUser {
 				dropQuery := "DROP USER IF EXISTS '" + mysqlv2alpha1.Escape(user.Spec.Username) + "'"
 				tx := gormDB.Exec(dropQuery)
-				Expect(tx.Error).To(BeNil())
+				Expect(tx.Error).ToNot(HaveOccurred())
 			}
 			// Only this spec's own record.
 			Expect(gormDB.Delete(&orm.ManagedUser{}, "uuid = ?", managedUser.Uuid).Error).To(Succeed())
@@ -425,14 +420,14 @@ var _ = Describe("AdminConnection.ResolveEndpoint", func() {
 
 	connection := func(spec mysqlv2alpha1.AdminConnectionSpec) *mysqlv2alpha1.AdminConnection {
 		return &mysqlv2alpha1.AdminConnection{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "server"},
-			Spec:       spec,
+			Namespace: namespace, Name: "server",
+			Spec: spec,
 		}
 	}
 	endpoints := func(data map[string]string) *v1.ConfigMap {
 		return &v1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "endpoints"},
-			Data:       data,
+			Namespace: namespace, Name: "endpoints",
+			Data: data,
 		}
 	}
 	ref := func(hostKey, portKey string) mysqlv2alpha1.EndpointConfigMapRef {
@@ -512,8 +507,8 @@ var _ = Describe("AdminConnection.ResolveEndpoint", func() {
 	It("reads only from its own namespace", func() {
 		ac := connection(mysqlv2alpha1.AdminConnectionSpec{EndpointConfigMap: ref("db-host", "")})
 		elsewhere := &v1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "elsewhere", Name: "endpoints"},
-			Data:       map[string]string{"db-host": "other.example.invalid"},
+			Namespace: "elsewhere", Name: "endpoints",
+			Data: map[string]string{"db-host": "other.example.invalid"},
 		}
 		_, _, err := resolve(ac, elsewhere)
 		Expect(err).To(HaveOccurred())
@@ -524,8 +519,8 @@ var _ = Describe("AdminConnectionSpec endpoint admission (CEL)", func() {
 	DescribeTable("host and endpointConfigMap rules",
 		func(spec mysqlv2alpha1.AdminConnectionSpec, accepted bool) {
 			adminConnection := &mysqlv2alpha1.AdminConnection{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "endpoint-cel"},
-				Spec:       spec,
+				Namespace: "default", Name: "endpoint-cel",
+				Spec: spec,
 			}
 			err := k8sClient.Create(ctx, adminConnection, client.DryRunAll)
 			if accepted {
@@ -574,8 +569,8 @@ var _ = Describe("AdminConnectionSpec endpoint admission (CEL)", func() {
 
 	It("does not default an omitted inline port to 3306 on the object", func() {
 		adminConnection := &mysqlv2alpha1.AdminConnection{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "no-port-default"},
-			Spec:       mysqlv2alpha1.AdminConnectionSpec{Host: "db.example.invalid"},
+			Namespace: "default", Name: "no-port-default",
+			Spec: mysqlv2alpha1.AdminConnectionSpec{Host: "db.example.invalid"},
 		}
 		Expect(k8sClient.Create(ctx, adminConnection)).To(Succeed())
 		DeferCleanup(deleteAndWait, adminConnection)

@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"strconv"
 
+	"time"
+
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"github.com/go-logr/logr"
@@ -41,7 +43,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"time"
 )
 
 const (
@@ -127,7 +128,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 
 	// Fetch the Database instance
 	loop.instance = &mysqlv2alpha1.Database{}
-	err = r.Client.Get(ctx, req.NamespacedName, loop.instance)
+	err = r.Get(ctx, req.NamespacedName, loop.instance)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// Request object not found, could have been deleted after reconcile request.
@@ -228,11 +229,11 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 				Message:            refusalMessage(r.AdminNamespace),
 				ObservedGeneration: loop.instance.Generation,
 			})
-			loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
+			loop.instance.Status.Message = msgFurtherReconcileFailed
 			return ctrl.Result{}, r.saveStatus(ctx, &loop)
 		}
 		r.Log.Error(adminErr, "Failed to obtain AdminConnection or connection to database")
-		loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
+		loop.instance.Status.Message = msgFurtherReconcileFailed
 		if endpointErr != nil {
 			// Endpoint resolution failed: say why through Valid and leave any
 			// ConfigMap already written alone (last good projection).
@@ -454,7 +455,7 @@ func (r *DatabaseReconciler) syncEndpointConfigMap(ctx context.Context, loop *Da
 		name = loop.name
 	}
 	configMap := &v1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: loop.instance.Namespace, Name: loop.instance.Name},
+		Namespace: loop.instance.Namespace, Name: loop.instance.Name,
 	}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
 		if err := controllerutil.SetControllerReference(loop.instance, configMap, r.Scheme); err != nil {
@@ -537,8 +538,7 @@ func (r *DatabaseReconciler) refusedName(loop *DatabaseLoopContext, err error) s
 	switch {
 	case goerrors.Is(err, errNameKept):
 		message = messageNoPermission
-		var kept *nameKeptError
-		if goerrors.As(err, &kept) {
+		if kept, ok := goerrors.AsType[*nameKeptError](err); ok {
 			message = fmt.Sprintf("%s The name is kept for namespace %q by a leftover ownership row; "+
 				"an administrator can release it in the ownership ledger.", messageNoPermission, kept.namespace)
 		}
@@ -823,7 +823,7 @@ func (r *DatabaseReconciler) findObjectsForAdminConnection(ctx context.Context, 
 
 	// List all Database objects
 	databaseList := &mysqlv2alpha1.DatabaseList{}
-	err := r.Client.List(ctx, databaseList, &client.ListOptions{})
+	err := r.List(ctx, databaseList, &client.ListOptions{})
 	if err != nil {
 		// handle error, perhaps log it
 		return nil

@@ -85,7 +85,7 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 	status := fetchAdminConnection().Status
 
 	adminConnection := &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{Name: "server", Namespace: isolatedNamespace, UID: "isolated-server"},
+		Name: "server", Namespace: isolatedNamespace, UID: "isolated-server",
 		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			Host: ServerAdminConnection.Spec.Host,
 			Port: ServerAdminConnection.Spec.Port,
@@ -136,10 +136,8 @@ func requestFor(object client.Object) reconcile.Request {
 
 func isolatedDatabase(name string, databaseName string) *mysqlv2alpha1.Database {
 	return &mysqlv2alpha1.Database{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: isolatedNamespace, UID: types.UID("database-" + name),
-			Finalizers: []string{dbFinalizer},
-		},
+		Name: name, Namespace: isolatedNamespace, UID: types.UID("database-" + name),
+		Finalizers: []string{dbFinalizer},
 		Spec: mysqlv2alpha1.DatabaseSpec{
 			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
 			Name:            databaseName,
@@ -149,10 +147,8 @@ func isolatedDatabase(name string, databaseName string) *mysqlv2alpha1.Database 
 
 func isolatedUser(username string, permissions ...mysqlv2alpha1.DatabasePermission) *mysqlv2alpha1.DatabaseUser {
 	return &mysqlv2alpha1.DatabaseUser{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: username, Namespace: isolatedNamespace, UID: types.UID("user-" + username),
-			Finalizers: []string{userFinalizer},
-		},
+		Name: username, Namespace: isolatedNamespace, UID: types.UID("user-" + username),
+		Finalizers: []string{userFinalizer},
 		Spec: mysqlv2alpha1.DatabaseUserSpec{
 			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
 			Username:        username,
@@ -169,7 +165,7 @@ func isolatedUser(username string, permissions ...mysqlv2alpha1.DatabasePermissi
 func generatedPassword(secretName string) *mysqlv2alpha1.DatabaseUserAuthentication {
 	return &mysqlv2alpha1.DatabaseUserAuthentication{
 		SecretRef: &v1.SecretKeySelector{
-			LocalObjectReference: v1.LocalObjectReference{Name: secretName}, Key: "password",
+			Name: secretName, Key: "password",
 		},
 	}
 }
@@ -182,18 +178,16 @@ func isolatedUserWithPassword(username string, password string,
 	user := isolatedUser(username, permissions...)
 	user.Spec.Authentication = &mysqlv2alpha1.DatabaseUserAuthentication{
 		SecretRef: &v1.SecretKeySelector{
-			LocalObjectReference: v1.LocalObjectReference{Name: username}, Key: "password",
+			Name: username, Key: "password",
 		},
 	}
 	controller := true
 	secret := &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: username, Namespace: isolatedNamespace,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "DatabaseUser",
-				Name: user.Name, UID: user.UID, Controller: &controller,
-			}},
-		},
+		Name: username, Namespace: isolatedNamespace,
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "DatabaseUser",
+			Name: user.Name, UID: user.UID, Controller: &controller,
+		}},
 		Data: map[string][]byte{"password": []byte(password)},
 	}
 	return user, secret
@@ -228,21 +222,7 @@ func failStatements(db *gorm.DB, matches func(*gorm.Statement) bool) {
 	Expect(db.Callback().Raw().Before("gorm:raw").Register("test:fail", fail)).To(Succeed())
 }
 
-// failWrites makes every insert, update and delete on the table fail.
-func failWrites(db *gorm.DB, table string) {
-	GinkgoHelper()
-	fail := func(tx *gorm.DB) {
-		if tx.Statement.Table == table {
-			_ = tx.AddError(errInjected)
-		}
-	}
-	Expect(db.Callback().Create().Before("gorm:create").Register("test:fail", fail)).To(Succeed())
-	Expect(db.Callback().Update().Before("gorm:update").Register("test:fail", fail)).To(Succeed())
-	Expect(db.Callback().Delete().Before("gorm:delete").Register("test:fail", fail)).To(Succeed())
-}
-
-// recoverStatements removes the failures added by failStatements and
-// failWrites.
+// recoverStatements removes the failures added by failStatements.
 func recoverStatements(db *gorm.DB) {
 	GinkgoHelper()
 	Expect(db.Callback().Query().Remove("test:fail")).To(Succeed())

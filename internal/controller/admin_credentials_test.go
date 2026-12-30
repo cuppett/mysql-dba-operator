@@ -46,19 +46,19 @@ func credentialsFrom(namespace string, username string,
 	password string) (*mysqlv2alpha1.AdminConnection, *v1.Secret) {
 	GinkgoHelper()
 	secret := &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "administrator"},
-		Data:       map[string][]byte{"username": []byte(username), "password": []byte(password)},
+		Namespace: namespace, Name: "administrator",
+		Data: map[string][]byte{"username": []byte(username), "password": []byte(password)},
 	}
 	Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 	DeferCleanup(deleteAndWait, secret)
 
 	key := func(name string) mysqlv2alpha1.SecretKeySource {
 		return mysqlv2alpha1.SecretKeySource{SecretKeyRef: &v1.SecretKeySelector{
-			LocalObjectReference: v1.LocalObjectReference{Name: secret.Name}, Key: name,
+			Name: secret.Name, Key: name,
 		}}
 	}
 	adminConnection := &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "server"},
+		Namespace: namespace, Name: "server",
 		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			Host:          ServerAdminConnection.Spec.Host,
 			Port:          ServerAdminConnection.Spec.Port,
@@ -138,12 +138,12 @@ var _ = Describe("Administrator credentials", func() {
 	It("concern only the AdminConnections of their namespace that name them", func() {
 		source := func(name string) mysqlv2alpha1.SecretKeySource {
 			return mysqlv2alpha1.SecretKeySource{SecretKeyRef: &v1.SecretKeySelector{
-				LocalObjectReference: v1.LocalObjectReference{Name: name}, Key: "value",
+				Name: name, Key: "value",
 			}}
 		}
 		connection := func(namespace string, name string, user string, password string) *mysqlv2alpha1.AdminConnection {
 			return &mysqlv2alpha1.AdminConnection{
-				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+				Namespace: namespace, Name: name,
 				Spec: mysqlv2alpha1.AdminConnectionSpec{
 					Host: "server", AdminUser: source(user), AdminPassword: source(password),
 				},
@@ -153,14 +153,14 @@ var _ = Describe("Administrator credentials", func() {
 			WithObjects(
 				connection("one", "both", "user", "password"),
 				connection("one", "shared", "other-user", "password"),
-				&mysqlv2alpha1.AdminConnection{ObjectMeta: metav1.ObjectMeta{Namespace: "one", Name: "none"}},
+				&mysqlv2alpha1.AdminConnection{Namespace: "one", Name: "none"},
 			).Build()}
 		about := func(namespace string, name string) []reconcile.Request {
 			return reconciler.findObjectsForSecret(context.Background(),
-				&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}})
+				&metav1.PartialObjectMetadata{Namespace: namespace, Name: name})
 		}
 		request := func(name string) reconcile.Request {
-			return reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "one", Name: name}}
+			return reconcile.Request{Namespace: "one", Name: name}
 		}
 
 		Expect(about("one", "user")).To(ConsistOf(request("both")))
@@ -183,8 +183,8 @@ var _ = Describe("Administrator credentials", func() {
 
 		adminConnection, secret := credentialsFrom(namespace, username, testPassword)
 		waitForMessage(adminConnection, messagePinged)
-		unrelated := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "unrelated"}}
-		namesake := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: elsewhere, Name: secret.Name}}
+		unrelated := &v1.Secret{Namespace: namespace, Name: "unrelated"}
+		namesake := &v1.Secret{Namespace: elsewhere, Name: secret.Name}
 		for _, other := range []*v1.Secret{unrelated, namesake} {
 			Expect(k8sClient.Create(ctx, other)).To(Succeed())
 			DeferCleanup(deleteAndWait, other)

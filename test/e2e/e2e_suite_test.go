@@ -1,0 +1,97 @@
+//go:build e2e
+// +build e2e
+
+/*
+Copyright 2026 Stephen Cuppett.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package e2e runs the operator against a real Kind cluster: the built manager
+// image, the default install, and a MariaDB server running in-cluster.
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var (
+	// managerImage is the image under test, built locally and loaded into Kind.
+	managerImage = "example.com/mysql-dba-operator:e2e"
+	// mysqlImage is the database server the suite provisions objects in.
+	mysqlImage = "docker.io/library/mariadb:11.4"
+	// containerTool builds the manager image (podman or docker).
+	containerTool = "podman"
+)
+
+func envOr(name, fallback string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// TestE2E runs the end-to-end suite against the Kind cluster make
+// setup-test-e2e created.
+func TestE2E(t *testing.T) {
+	RegisterFailHandler(Fail)
+	_, _ = fmt.Fprintf(GinkgoWriter, "Starting mysql-dba-operator e2e test suite\n")
+	RunSpecs(t, "e2e suite")
+}
+
+// run executes a command in the repository root, returning combined output.
+func run(name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+// kubectl applies a manifest passed on standard input.
+func kubectlApply(manifest string, args ...string) (string, error) {
+	all := append([]string{"apply", "-f", "-"}, args...)
+	cmd := exec.Command("kubectl", all...)
+	cmd.Stdin = strings.NewReader(manifest)
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+var _ = BeforeSuite(func() {
+	managerImage = envOr("E2E_MANAGER_IMAGE", managerImage)
+	mysqlImage = envOr("E2E_MYSQL_IMAGE", mysqlImage)
+	containerTool = envOr("CONTAINER_TOOL", containerTool)
+
+	By("building the manager image")
+	out, err := run("make", "docker-build", fmt.Sprintf("IMG=%s", managerImage), fmt.Sprintf("CONTAINER_TOOL=%s", containerTool))
+	Expect(err).NotTo(HaveOccurred(), "Failed to build the manager image: %s", out)
+
+	By("loading the manager image into the Kind cluster")
+	cluster := envOr("KIND_CLUSTER", "mysql-dba-operator-test-e2e")
+	out, err = run("kind", "load", "docker-image", managerImage, "--name", cluster)
+	Expect(err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind: %s", out)
+
+	By("installing the CRDs")
+	out, err = run("make", "install")
+	Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs: %s", out)
+})
+
+var _ = AfterSuite(func() {
+	By("removing the CRDs")
+	_, _ = run("make", "uninstall", "ignore-not-found=true")
+})

@@ -7,7 +7,6 @@ import (
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -21,8 +20,8 @@ import (
 func createGeneratedDatabase(namespace, name, baseName string, ref mysqlv2alpha1.AdminConnectionRef) *mysqlv2alpha1.Database {
 	GinkgoHelper()
 	database := &mysqlv2alpha1.Database{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       mysqlv2alpha1.DatabaseSpec{AdminConnection: ref, BaseName: baseName},
+		Namespace: namespace, Name: name,
+		Spec: mysqlv2alpha1.DatabaseSpec{AdminConnection: ref, BaseName: baseName},
 	}
 	Expect(k8sClient.Create(ctx, database)).To(Succeed())
 	DeferCleanup(func() { deleteAndWait(database) })
@@ -34,20 +33,20 @@ func createGeneratedUser(namespace, name, baseName string, ref mysqlv2alpha1.Adm
 	permissions ...mysqlv2alpha1.DatabasePermission) *mysqlv2alpha1.DatabaseUser {
 	GinkgoHelper()
 	secret := &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name + "-password"},
-		Data:       map[string][]byte{"password": []byte(testPassword)},
+		Namespace: namespace, Name: name + "-password",
+		Data: map[string][]byte{"password": []byte(testPassword)},
 	}
 	Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 	DeferCleanup(func() { deleteAndWait(secret) })
 	user := &mysqlv2alpha1.DatabaseUser{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Namespace: namespace, Name: name,
 		Spec: mysqlv2alpha1.DatabaseUserSpec{
 			AdminConnection: ref,
 			BaseName:        baseName,
 			Authentication: &mysqlv2alpha1.DatabaseUserAuthentication{
 				SecretRef: &v1.SecretKeySelector{
-					LocalObjectReference: v1.LocalObjectReference{Name: secret.Name},
-					Key:                  "password",
+					Name: secret.Name,
+					Key:  "password",
 				},
 			},
 			DatabasePermissions: permissions,
@@ -70,20 +69,20 @@ var _ = Describe("Generated names from baseName", func() {
 		admin := createAdminConnection(namespace, "server")
 
 		neither := &mysqlv2alpha1.Database{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "neither"},
-			Spec:       mysqlv2alpha1.DatabaseSpec{AdminConnection: refTo(admin)},
+			Namespace: namespace, Name: "neither",
+			Spec: mysqlv2alpha1.DatabaseSpec{AdminConnection: refTo(admin)},
 		}
 		Expect(k8sClient.Create(ctx, neither)).ToNot(Succeed())
 
 		both := &mysqlv2alpha1.Database{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "both"},
-			Spec:       mysqlv2alpha1.DatabaseSpec{AdminConnection: refTo(admin), Name: "explicit", BaseName: "orders"},
+			Namespace: namespace, Name: "both",
+			Spec: mysqlv2alpha1.DatabaseSpec{AdminConnection: refTo(admin), Name: "explicit", BaseName: "orders"},
 		}
 		Expect(k8sClient.Create(ctx, both)).ToNot(Succeed())
 
 		userNeither := &mysqlv2alpha1.DatabaseUser{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "user-neither"},
-			Spec:       mysqlv2alpha1.DatabaseUserSpec{AdminConnection: refTo(admin)},
+			Namespace: namespace, Name: "user-neither",
+			Spec: mysqlv2alpha1.DatabaseUserSpec{AdminConnection: refTo(admin)},
 		}
 		Expect(k8sClient.Create(ctx, userNeither)).ToNot(Succeed())
 
@@ -169,7 +168,7 @@ var _ = Describe("Generated names from baseName", func() {
 		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
 
 		retained := &mysqlv2alpha1.Database{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "retained"},
+			Namespace: namespace, Name: "retained",
 			Spec: mysqlv2alpha1.DatabaseSpec{
 				AdminConnection: refTo(admin), BaseName: "retained",
 				ReclaimPolicy: mysqlv2alpha1.ReclaimPolicy{Data: mysqlv2alpha1.ReclaimRetain, Binding: mysqlv2alpha1.ReclaimRetain},

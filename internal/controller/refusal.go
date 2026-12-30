@@ -26,6 +26,11 @@ import (
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
 
+// msgFurtherReconcileFailed is the status message a resource carries while its
+// AdminConnection cannot be used: the next pass may succeed without the spec
+// changing.
+const msgFurtherReconcileFailed = "Failed to further reconcile against current admin connection."
+
 // errNoAdminNamespace stops a controller from starting without being told the
 // admin namespace, which would leave every AdminConnection usable only from its
 // own namespace.

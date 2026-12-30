@@ -1,10 +1,11 @@
 package controller
 
 import (
+	"regexp"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
-	"regexp"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
@@ -18,10 +19,8 @@ var _ = Describe("Common", func() {
 	Describe("GetSecretRefValue", func() {
 		It("Should return the value of the secret", func() {
 			selector := &v1.SecretKeySelector{
-				LocalObjectReference: v1.LocalObjectReference{
-					Name: "test",
-				},
-				Key: "key",
+				Name: "test",
+				Key:  "key",
 			}
 			val, err := mysqlv2alpha1.GetSecretRefValue(ctx, k8sClient, "default", selector)
 			Expect(err).ToNot(HaveOccurred())
@@ -30,10 +29,8 @@ var _ = Describe("Common", func() {
 
 		It("Should return missing of the invalid secret data", func() {
 			selector := &v1.SecretKeySelector{
-				LocalObjectReference: v1.LocalObjectReference{
-					Name: "test",
-				},
-				Key: "key2",
+				Name: "test",
+				Key:  "key2",
 			}
 			val, err := mysqlv2alpha1.GetSecretRefValue(ctx, k8sClient, "default", selector)
 			Expect(err).To(HaveOccurred())
@@ -42,10 +39,8 @@ var _ = Describe("Common", func() {
 
 		It("Should return missing of the invalid secret", func() {
 			selector := &v1.SecretKeySelector{
-				LocalObjectReference: v1.LocalObjectReference{
-					Name: "test2",
-				},
-				Key: "key",
+				Name: "test2",
+				Key:  "key",
 			}
 			val, err := mysqlv2alpha1.GetSecretRefValue(ctx, k8sClient, "default", selector)
 			Expect(err).To(HaveOccurred())

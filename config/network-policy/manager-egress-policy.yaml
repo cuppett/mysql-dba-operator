@@ -1,0 +1,57 @@
+# Restricts mysql-dba-operator-controller-manager egress to cluster DNS, the
+# Kubernetes API server and MySQL/MariaDB servers on TCP 3306.
+#
+# The operator dials the servers named by AdminConnection, whose port defaults
+# to 3306. An AdminConnection that names another port needs this policy widened
+# (or a second egress rule) before the operator can reach it: the manager fails
+# closed by design rather than being open to the whole network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/name: mysql-dba-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: manager-egress-policy
+  namespace: system
+spec:
+  podSelector:
+    matchLabels:
+      control-plane: controller-manager
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow kubelet health probes (8081) and optional Prometheus metrics scraping (8443) only.
+  - ports:
+    - protocol: TCP
+      port: 8081
+    - protocol: TCP
+      port: 8443
+  egress:
+  # Cluster DNS (OpenShift openshift-dns / kube-dns)
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: openshift-dns
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+    - protocol: UDP
+      port: 5353
+    - protocol: TCP
+      port: 5353
+  # Kubernetes API server (standard 443 and 6443; tighten with ipBlock if your cluster has a fixed API CIDR)
+  - ports:
+    - protocol: TCP
+      port: 443
+    - protocol: TCP
+      port: 6443
+  # MySQL / MariaDB servers tracked by AdminConnection
+  - ports:
+    - protocol: TCP
+      port: 3306

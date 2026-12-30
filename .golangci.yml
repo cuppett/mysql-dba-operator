@@ -1,0 +1,94 @@
+version: "2"
+run:
+  allow-parallel-runners: true
+linters:
+  default: none
+  enable:
+    - copyloopvar
+    - depguard
+    - dupl
+    - errcheck
+    - ginkgolinter
+    - goconst
+    - gocyclo
+    - govet
+    - ineffassign
+    - lll
+    - modernize
+    - misspell
+    - nakedret
+    - prealloc
+    - revive
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+    - logcheck
+  settings:
+    custom:
+      logcheck:
+        type: "module"
+        description: Checks Go logging calls for Kubernetes logging conventions.
+    depguard:
+      rules:
+        forbid-sort-pkg:
+          deny:
+            - pkg: sort
+              desc: Should be replaced with slices package
+    revive:
+      rules:
+        - name: comment-spacings
+        - name: import-shadowing
+    modernize:
+      disable:
+        - omitzero
+    gocyclo:
+      # The Database and Connection reconcilers are deliberately linear state
+      # machines: 50-53 branches of documented, ordered steps, not nesting.
+      # Split by concern is a later refactor; the gate sits just above them so
+      # growth still trips it.
+      min-complexity: 60
+  exclusions:
+    generated: lax
+    rules:
+      - linters:
+          - lll
+        path: api/*
+      - linters:
+          - dupl
+          - lll
+        path: internal/*
+      - linters:
+          - dupl
+          - lll
+        path: orm/*
+      # Test fixtures repeat literals and unused parameters for readability:
+      # a table entry that names "orders" five times reads better than one
+      # threaded through a constant, and a helper's parameter may be fixed by
+      # the single case it serves.
+      - linters:
+          - goconst
+          - unparam
+          - prealloc
+          - gocyclo
+          - lll
+        path: _test\.go
+      # A test helper may return its error beside the value it measured.
+      - linters:
+          - staticcheck
+        path: _test\.go
+        text: 'ST1008:'
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

@@ -6,7 +6,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -34,7 +33,7 @@ var _ = Describe("DatabaseUser host admission (#225)", func() {
 	DescribeTable("host shapes rejected by CEL",
 		func(host string) {
 			user := &mysqlv2alpha1.DatabaseUser{
-				ObjectMeta: metav1.ObjectMeta{Name: "bad-host", Namespace: adminNamespace},
+				Name: "bad-host", Namespace: adminNamespace,
 				Spec: mysqlv2alpha1.DatabaseUserSpec{
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: ServerAdminConnection.Name},
 					Username:        "bad-host-user",
@@ -52,7 +51,7 @@ var _ = Describe("DatabaseUser host admission (#225)", func() {
 
 	It("accepts a valid host and rejects changing it", func() {
 		user := &mysqlv2alpha1.DatabaseUser{
-			ObjectMeta: metav1.ObjectMeta{Name: "immutable-host", Namespace: adminNamespace},
+			Name: "immutable-host", Namespace: adminNamespace,
 			Spec: mysqlv2alpha1.DatabaseUserSpec{
 				AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: ServerAdminConnection.Name},
 				Username:        "immutable-host-user",

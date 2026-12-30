@@ -180,7 +180,7 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 func (r *DatabaseReconciler) databaseGone(ctx context.Context) orm.DatabaseRowGone {
 	return func(record orm.ManagedDatabase) (bool, error) {
 		owner := &mysqlv2alpha1.Database{}
-		err := r.Client.Get(ctx, types.NamespacedName{Namespace: record.Namespace, Name: record.Name}, owner)
+		err := r.Get(ctx, types.NamespacedName{Namespace: record.Namespace, Name: record.Name}, owner)
 		if err == nil && string(owner.UID) == record.Uuid {
 			return false, nil
 		}
@@ -191,7 +191,7 @@ func (r *DatabaseReconciler) databaseGone(ctx context.Context) orm.DatabaseRowGo
 		// may still exist elsewhere (a re-pointed claimed row). Only a UID that
 		// no longer exists anywhere is a leftover row.
 		list := &mysqlv2alpha1.DatabaseList{}
-		if err := r.Client.List(ctx, list); err != nil {
+		if err := r.List(ctx, list); err != nil {
 			return false, err
 		}
 		for i := range list.Items {
@@ -258,7 +258,7 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 func (r *DatabaseUserReconciler) userGone(ctx context.Context) orm.UserRowGone {
 	return func(record orm.ManagedUser) (bool, error) {
 		owner := &mysqlv2alpha1.DatabaseUser{}
-		err := r.Client.Get(ctx, types.NamespacedName{Namespace: record.Namespace, Name: record.Name}, owner)
+		err := r.Get(ctx, types.NamespacedName{Namespace: record.Namespace, Name: record.Name}, owner)
 		if err == nil && string(owner.UID) == record.Uuid {
 			return false, nil
 		}
@@ -266,7 +266,7 @@ func (r *DatabaseUserReconciler) userGone(ctx context.Context) orm.UserRowGone {
 			return false, err
 		}
 		list := &mysqlv2alpha1.DatabaseUserList{}
-		if err := r.Client.List(ctx, list); err != nil {
+		if err := r.List(ctx, list); err != nil {
 			return false, err
 		}
 		for i := range list.Items {

@@ -28,7 +28,12 @@ var (
 	// GroupVersion is group version used to register these objects.
 	GroupVersion = schema.GroupVersion{Group: "mysql.apps.cuppett.dev", Version: "v2alpha1"}
 
-	// SchemeBuilder is used to add go types to a Scheme.
+	// SchemeBuilder is used to add go types to a Scheme. controller-runtime's
+	// Builder is what the scaffold and the per-kind Register calls use: it
+	// stamps our GroupVersion on every type, where apimachinery's SchemeBuilder
+	// hard-codes metav1.SchemeGroupVersion.
+	//
+	//nolint:staticcheck
 	SchemeBuilder = &scheme.Builder{GroupVersion: GroupVersion}
 
 	// AddToScheme adds the types in this group-version to the given scheme.

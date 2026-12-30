@@ -87,8 +87,8 @@ var _ = Describe("Grants of an existing user", func() {
 	It("are kept right when another object controls the password Secret", func() {
 		settled := settle("upkeep-owner", "upkeep-owner-user")
 
-		secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{
-			Namespace: "upkeep-owner", Name: "upkeep-owner-user-password"}}
+		secret := &v1.Secret{
+			Namespace: "upkeep-owner", Name: "upkeep-owner-user-password"}
 		update(secret, func(secret *v1.Secret) {
 			controller := true
 			secret.OwnerReferences = []metav1.OwnerReference{{
@@ -140,15 +140,15 @@ var _ = Describe("Grants of an existing user", func() {
 				".* TO "+limited+" WITH GRANT OPTION")
 		}
 		credentials := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "upkeep-rename", Name: "limited-admin"},
-			Data:       map[string][]byte{"user": []byte("upkeep-admin"), "password": []byte(testPassword)},
+			Namespace: "upkeep-rename", Name: "limited-admin",
+			Data: map[string][]byte{"user": []byte("upkeep-admin"), "password": []byte(testPassword)},
 		}
 		Expect(k8sClient.Create(ctx, credentials)).To(Succeed())
 		DeferCleanup(deleteAndWait, credentials)
 
 		key := func(name string) mysqlv2alpha1.SecretKeySource {
 			return mysqlv2alpha1.SecretKeySource{SecretKeyRef: &v1.SecretKeySelector{
-				LocalObjectReference: v1.LocalObjectReference{Name: credentials.Name}, Key: name,
+				Name: credentials.Name, Key: name,
 			}}
 		}
 		update(settled.adminConnection, func(adminConnection *mysqlv2alpha1.AdminConnection) {

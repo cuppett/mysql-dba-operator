@@ -11,7 +11,6 @@ import (
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -48,8 +47,8 @@ func servedBesides(namespace string, setup managerSetup, establish bool,
 		proxy.goQuiet(quiet)
 	}
 	silent := &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "goes-quiet"},
-		Spec:       mysqlv2alpha1.AdminConnectionSpec{Host: "localhost", Port: proxy.port()},
+		Namespace: namespace, Name: "goes-quiet",
+		Spec: mysqlv2alpha1.AdminConnectionSpec{Host: "localhost", Port: proxy.port()},
 	}
 	Expect(k8sClient.Create(ctx, silent)).To(Succeed())
 	DeferCleanup(deleteAndWait, silent)

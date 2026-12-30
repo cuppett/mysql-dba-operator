@@ -9,7 +9,6 @@ import (
 	"gorm.io/gorm"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -54,8 +53,8 @@ func adminConnectionMissing(c *isolatedCluster, _ client.Object) {
 func adminConnectionNotPermitted(c *isolatedCluster, object client.Object) {
 	GinkgoHelper()
 	closed := &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{Name: "closed", Namespace: "elsewhere", UID: "isolated-closed"},
-		Spec:       *c.adminConnection.Spec.DeepCopy(),
+		Name: "closed", Namespace: "elsewhere", UID: "isolated-closed",
+		Spec: *c.adminConnection.Spec.DeepCopy(),
 	}
 	Expect(c.client.Create(ctx, closed)).To(Succeed())
 	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(object), object)).To(Succeed())
@@ -86,7 +85,7 @@ func credentialsMissing(c *isolatedCluster, _ client.Object) {
 	GinkgoHelper()
 	changeAdminConnection(c, func(spec *mysqlv2alpha1.AdminConnectionSpec) {
 		spec.AdminPassword.SecretKeyRef = &v1.SecretKeySelector{
-			LocalObjectReference: v1.LocalObjectReference{Name: "no-such-secret"}, Key: "password",
+			Name: "no-such-secret", Key: "password",
 		}
 	})
 }

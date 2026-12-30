@@ -17,12 +17,13 @@ limitations under the License.
 package controller
 
 import (
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"time"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
@@ -52,10 +53,8 @@ var _ = Describe("Database validation", func() {
 	DescribeTable("Name rules (enforced by CEL in the CRD schema)",
 		func(name string) {
 			database := &mysqlv2alpha1.Database{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "namerules",
-					Namespace: adminNamespace,
-				},
+				Name:      "namerules",
+				Namespace: adminNamespace,
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{
 						Name: ServerAdminConnection.Name,
@@ -76,10 +75,8 @@ var _ = Describe("Database validation", func() {
 	Describe("Immutability (enforced by CEL in the CRD schema)", func() {
 		It("should not allow changing spec.name", func() {
 			database := &mysqlv2alpha1.Database{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "immutable-name",
-					Namespace: adminNamespace,
-				},
+				Name:      "immutable-name",
+				Namespace: adminNamespace,
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{
 						Name: ServerAdminConnection.Name,
@@ -103,10 +100,8 @@ var _ = Describe("Database validation", func() {
 
 		It("should allow changing something else", func() {
 			database := &mysqlv2alpha1.Database{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "mutable-other",
-					Namespace: adminNamespace,
-				},
+				Name:      "mutable-other",
+				Namespace: adminNamespace,
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{
 						Name: ServerAdminConnection.Name,
@@ -132,10 +127,8 @@ var _ = Describe("Database validation", func() {
 	DescribeTable("Charset and collation validation (reported by the reconciler)",
 		func(name string, charset string, collation string, expectStatus metav1.ConditionStatus, expectReason string) {
 			database := &mysqlv2alpha1.Database{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: adminNamespace,
-				},
+				Name:      name,
+				Namespace: adminNamespace,
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					Name: name,
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{
@@ -171,10 +164,8 @@ var _ = Describe("Database validation", func() {
 		adminConnection := fetchAdminConnection()
 
 		database := &mysqlv2alpha1.Database{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "server-default-combo",
-				Namespace: adminNamespace,
-			},
+			Name:      "server-default-combo",
+			Namespace: adminNamespace,
 			Spec: mysqlv2alpha1.DatabaseSpec{
 				AdminConnection: mysqlv2alpha1.AdminConnectionRef{
 					Name: ServerAdminConnection.Name,
@@ -201,7 +192,7 @@ var _ = Describe("Database validation", func() {
 	Describe("Reclaim policy rules (enforced by CEL in the CRD schema)", func() {
 		newDatabaseForPolicy := func(name string, policy mysqlv2alpha1.ReclaimPolicy) *mysqlv2alpha1.Database {
 			return &mysqlv2alpha1.Database{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: adminNamespace},
+				Name: name, Namespace: adminNamespace,
 				Spec: mysqlv2alpha1.DatabaseSpec{
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: ServerAdminConnection.Name},
 					Name:            "cel-policy-db",
@@ -211,7 +202,7 @@ var _ = Describe("Database validation", func() {
 		}
 		newUserForPolicy := func(name string, policy mysqlv2alpha1.ReclaimPolicy) *mysqlv2alpha1.DatabaseUser {
 			return &mysqlv2alpha1.DatabaseUser{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: adminNamespace},
+				Name: name, Namespace: adminNamespace,
 				Spec: mysqlv2alpha1.DatabaseUserSpec{
 					AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: ServerAdminConnection.Name},
 					Username:        "cel-policy-user",
@@ -221,7 +212,7 @@ var _ = Describe("Database validation", func() {
 		}
 		newAdminForPolicy := func(name string, policy mysqlv2alpha1.ReclaimPolicy) *mysqlv2alpha1.AdminConnection {
 			return &mysqlv2alpha1.AdminConnection{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: adminNamespace},
+				Name: name, Namespace: adminNamespace,
 				Spec: mysqlv2alpha1.AdminConnectionSpec{
 					Host:                 ServerAdminConnection.Spec.Host,
 					Port:                 1,

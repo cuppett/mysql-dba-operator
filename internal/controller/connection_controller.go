@@ -92,7 +92,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	instance := &mysqlv2alpha1.Connection{}
-	if err = r.Client.Get(ctx, req.NamespacedName, instance); err != nil {
+	if err = r.Get(ctx, req.NamespacedName, instance); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
 		}
@@ -138,7 +138,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Dependencies resolve only in the Connection's own namespace.
 	databaseUser := &mysqlv2alpha1.DatabaseUser{}
-	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: instance.Namespace,
+	if err := r.Get(ctx, types.NamespacedName{Namespace: instance.Namespace,
 		Name: instance.Spec.DatabaseUser}, databaseUser); err != nil {
 		if apierrors.IsNotFound(err) {
 			return fail(mysqlv2alpha1.ConnectionReasonDatabaseUserNotFound,
@@ -148,7 +148,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 	database := &mysqlv2alpha1.Database{}
-	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: instance.Namespace,
+	if err := r.Get(ctx, types.NamespacedName{Namespace: instance.Namespace,
 		Name: instance.Spec.Database}, database); err != nil {
 		if apierrors.IsNotFound(err) {
 			return fail(mysqlv2alpha1.ConnectionReasonDatabaseNotFound,
@@ -206,7 +206,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// confirmed the database was created or already exists under this
 	// Database's ledger ownership, so it is the readiness proof.
 	projection := &v1.ConfigMap{}
-	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: database.Namespace,
+	if err := r.Get(ctx, types.NamespacedName{Namespace: database.Namespace,
 		Name: database.Name}, projection); err != nil {
 		if apierrors.IsNotFound(err) {
 			return fail(mysqlv2alpha1.ConnectionReasonDatabaseNotReady,
@@ -291,7 +291,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// control; never read it into status or adopt it.
 	key := types.NamespacedName{Namespace: instance.Namespace, Name: secretName}
 	existing := &v1.Secret{}
-	err = r.Client.Get(ctx, key, existing)
+	err = r.Get(ctx, key, existing)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
@@ -300,7 +300,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			fmt.Sprintf("Secret %q exists and is not owned by this Connection.", secretName))
 	}
 
-	output := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: instance.Namespace, Name: secretName}}
+	output := &v1.Secret{Namespace: instance.Namespace, Name: secretName}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, output, func() error {
 		if output.UID != "" && !metav1.IsControlledBy(output, instance) {
 			return errConnectionSecretConflict
@@ -377,7 +377,7 @@ func (r *ConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 func (r *ConnectionReconciler) findConnectionsForDatabaseUser(ctx context.Context, object client.Object) []reconcile.Request {
 	connections := &mysqlv2alpha1.ConnectionList{}
-	if err := r.Client.List(ctx, connections, client.InNamespace(object.GetNamespace())); err != nil {
+	if err := r.List(ctx, connections, client.InNamespace(object.GetNamespace())); err != nil {
 		r.Log.Error(err, "Failed to list Connections for a DatabaseUser.", "DatabaseUser", client.ObjectKeyFromObject(object))
 		return nil
 	}
@@ -392,7 +392,7 @@ func (r *ConnectionReconciler) findConnectionsForDatabaseUser(ctx context.Contex
 
 func (r *ConnectionReconciler) findConnectionsForDatabase(ctx context.Context, object client.Object) []reconcile.Request {
 	connections := &mysqlv2alpha1.ConnectionList{}
-	if err := r.Client.List(ctx, connections, client.InNamespace(object.GetNamespace())); err != nil {
+	if err := r.List(ctx, connections, client.InNamespace(object.GetNamespace())); err != nil {
 		r.Log.Error(err, "Failed to list Connections for a Database.", "Database", client.ObjectKeyFromObject(object))
 		return nil
 	}
@@ -407,7 +407,7 @@ func (r *ConnectionReconciler) findConnectionsForDatabase(ctx context.Context, o
 
 func (r *ConnectionReconciler) findConnectionsForAdminConnection(ctx context.Context, object client.Object) []reconcile.Request {
 	connections := &mysqlv2alpha1.ConnectionList{}
-	if err := r.Client.List(ctx, connections); err != nil {
+	if err := r.List(ctx, connections); err != nil {
 		r.Log.Error(err, "Failed to list Connections for an AdminConnection.", "AdminConnection", client.ObjectKeyFromObject(object))
 		return nil
 	}
@@ -426,7 +426,7 @@ func (r *ConnectionReconciler) findConnectionsForAdminConnection(ctx context.Con
 // names it.
 func (r *ConnectionReconciler) findConnectionsForSecret(ctx context.Context, object client.Object) []reconcile.Request {
 	databaseUsers := &mysqlv2alpha1.DatabaseUserList{}
-	if err := r.Client.List(ctx, databaseUsers, client.InNamespace(object.GetNamespace())); err != nil {
+	if err := r.List(ctx, databaseUsers, client.InNamespace(object.GetNamespace())); err != nil {
 		r.Log.Error(err, "Failed to list DatabaseUsers for a Secret.", "Secret", client.ObjectKeyFromObject(object))
 		return nil
 	}
@@ -449,7 +449,7 @@ func (r *ConnectionReconciler) findConnectionsForSecret(ctx context.Context, obj
 		return nil
 	}
 	connections := &mysqlv2alpha1.ConnectionList{}
-	if err := r.Client.List(ctx, connections, client.InNamespace(object.GetNamespace())); err != nil {
+	if err := r.List(ctx, connections, client.InNamespace(object.GetNamespace())); err != nil {
 		r.Log.Error(err, "Failed to list Connections for a Secret.", "Secret", client.ObjectKeyFromObject(object))
 		return nil
 	}
@@ -469,7 +469,7 @@ func (r *ConnectionReconciler) findConnectionsForSecret(ctx context.Context, obj
 // appearance must bring the Connection a new pass.
 func (r *ConnectionReconciler) findConnectionsForConfigMap(ctx context.Context, object client.Object) []reconcile.Request {
 	adminConnections := &mysqlv2alpha1.AdminConnectionList{}
-	if err := r.Client.List(ctx, adminConnections, client.InNamespace(object.GetNamespace())); err != nil {
+	if err := r.List(ctx, adminConnections, client.InNamespace(object.GetNamespace())); err != nil {
 		r.Log.Error(err, "Failed to list AdminConnections for a ConfigMap.", "ConfigMap", client.ObjectKeyFromObject(object))
 		return nil
 	}
@@ -488,7 +488,7 @@ func (r *ConnectionReconciler) findConnectionsForConfigMap(ctx context.Context, 
 		listOptions = append(listOptions, client.InNamespace(object.GetNamespace()))
 	}
 	connections := &mysqlv2alpha1.ConnectionList{}
-	if err := r.Client.List(ctx, connections, listOptions...); err != nil {
+	if err := r.List(ctx, connections, listOptions...); err != nil {
 		r.Log.Error(err, "Failed to list Connections for a ConfigMap.", "ConfigMap", client.ObjectKeyFromObject(object))
 		return nil
 	}
