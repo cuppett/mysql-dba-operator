@@ -71,6 +71,14 @@ var _ = Describe("MySQL DBA Operator end to end", Ordered, func() {
 		out, err := makeRun("deploy", fmt.Sprintf("IMG=%s", managerImage))
 		Expect(err).NotTo(HaveOccurred(), "make deploy failed: %s", out)
 
+		// The shipped Deployment uses imagePullPolicy: Always; the e2e image
+		// was side-loaded into Kind and has no registry behind it.
+		By("letting the manager use the side-loaded image without a registry pull")
+		out, err = run("kubectl", "patch", "deployment", "mysql-dba-operator-controller-manager",
+			"-n", operatorNamespace, "--type=strategic",
+			"-p", `{"spec":{"template":{"spec":{"containers":[{"name":"manager","imagePullPolicy":"IfNotPresent"}]}}}}`)
+		Expect(err).NotTo(HaveOccurred(), "patching imagePullPolicy failed: %s", out)
+
 		By("waiting for the controller-manager pod to be Ready")
 		eventuallyField("controller-manager Ready", "True",
 			"-n", operatorNamespace, "pod", "-l", "control-plane=controller-manager",
@@ -253,9 +261,10 @@ spec:
 		eventuallyField("Database Valid", "True",
 			"-n", tenantNamespace, "database", "orders",
 			"-o", "jsonpath={.status.conditions[?(@.type=='Valid')].status}")
-		eventuallyField("DatabaseUser Valid", "True",
+		// DatabaseUser reports PermissionsGranted rather than a Valid condition.
+		eventuallyField("DatabaseUser PermissionsGranted", "True",
 			"-n", tenantNamespace, "databaseuser", "orders-app",
-			"-o", "jsonpath={.status.conditions[?(@.type=='Valid')].status}")
+			"-o", "jsonpath={.status.conditions[?(@.type=='PermissionsGranted')].status}")
 		eventuallyField("Connection Ready", "True",
 			"-n", tenantNamespace, "connection", "orders-app",
 			"-o", "jsonpath={.status.conditions[?(@.type=='Ready')].status}")

@@ -69,11 +69,7 @@ func run(name string, args ...string) (string, error) {
 // makeRun runs a repository-root Makefile target; `go test` starts in the
 // package directory, so make needs -C to find the top-level Makefile.
 func makeRun(args ...string) (string, error) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		return "", err
-	}
-	return makeRun(append([]string{"-C", root}, args...)...)
+	return run("make", append([]string{"-C", repoRoot()}, args...)...)
 }
 
 // repoRoot returns the repository root (go test starts in this package's directory).
@@ -108,17 +104,26 @@ var _ = BeforeSuite(func() {
 	mysqlImage = envOr("E2E_MYSQL_IMAGE", mysqlImage)
 	containerTool = envOr("CONTAINER_TOOL", containerTool)
 
-	By("building the manager image")
-	out, err := makeRun("docker-build", fmt.Sprintf("IMG=%s", managerImage), fmt.Sprintf("CONTAINER_TOOL=%s", containerTool))
-	Expect(err).NotTo(HaveOccurred(), "Failed to build the manager image: %s", out)
+	// The CI workflow builds the image in its own step so the build log is
+	// visible; set E2E_SKIP_BUILD=true to reuse that image.
+	if os.Getenv("E2E_SKIP_BUILD") != "true" {
+		By("building the manager image")
+		out, err := runStream("make", "-C", repoRoot(), "docker-build",
+			fmt.Sprintf("IMG=%s", managerImage), fmt.Sprintf("CONTAINER_TOOL=%s", containerTool))
+		Expect(err).NotTo(HaveOccurred(), "Failed to build the manager image: %s", out)
+	}
 
-	By("loading the manager image into the Kind cluster")
-	cluster := envOr("KIND_CLUSTER", "mysql-dba-operator-test-e2e")
-	out, err = run("kind", "load", "docker-image", managerImage, "--name", cluster)
-	Expect(err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind: %s", out)
+	// E2E_SKIP_LOAD=true: the image was loaded out of band (for example with
+	// `kind load image-archive` ahead of the test run).
+	if os.Getenv("E2E_SKIP_LOAD") != "true" {
+		By("loading the manager image into the Kind cluster")
+		cluster := envOr("KIND_CLUSTER", "mysql-dba-operator-test-e2e")
+		out, err := run("kind", "load", "docker-image", managerImage, "--name", cluster)
+		Expect(err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind: %s", out)
+	}
 
 	By("installing the CRDs")
-	out, err = makeRun("install")
+	out, err := makeRun("install")
 	Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs: %s", out)
 })
 
