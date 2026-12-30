@@ -5,12 +5,14 @@ package controller
 // a short interval, and act once it has gone quiet.
 
 import (
+	"errors"
 	"net"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
@@ -78,7 +80,18 @@ func sslType(server *gorm.DB, username string) string {
 func serverOffersSSL(server *gorm.DB) bool {
 	GinkgoHelper()
 	var have string
-	Expect(server.Raw("SELECT @@GLOBAL.have_ssl").Scan(&have).Error).To(Succeed())
+	if err := server.Raw("SELECT @@GLOBAL.have_ssl").Scan(&have).Error; err != nil {
+		var mysqlErr *mysql.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1193 {
+			Expect(err).To(Succeed())
+		}
+		// MySQL 8.4+ has no have_ssl variable. There, SSL is on when the
+		// server has certificate paths configured.
+		var offered bool
+		Expect(server.Raw("SELECT (@@GLOBAL.ssl_ca <> '') AND (@@GLOBAL.ssl_cert <> '') AND (@@GLOBAL.ssl_key <> '')").
+			Scan(&offered).Error).To(Succeed())
+		return offered
+	}
 	return have != "" && !strings.EqualFold(have, "DISABLED") && !strings.EqualFold(have, "NO")
 }
 
