@@ -68,7 +68,7 @@ func eventuallyField(what, want string, args ...string) {
 var _ = Describe("MySQL DBA Operator end to end", Ordered, func() {
 	BeforeAll(func() {
 		By("deploying the default install with the freshly built image")
-		out, err := run("make", "deploy", fmt.Sprintf("IMG=%s", managerImage))
+		out, err := makeRun("deploy", fmt.Sprintf("IMG=%s", managerImage))
 		Expect(err).NotTo(HaveOccurred(), "make deploy failed: %s", out)
 
 		By("waiting for the controller-manager pod to be Ready")
@@ -191,7 +191,7 @@ spec:
 
 	AfterAll(func() {
 		By("undeploying the manager")
-		_, _ = run("make", "undeploy", "ignore-not-found=true")
+		_, _ = makeRun("undeploy", "ignore-not-found=true")
 		for _, ns := range []string{serverNamespace, tenantNamespace, otherNamespace, adminNamespace} {
 			cmd := exec.Command("kubectl", "delete", "namespace", ns, "--ignore-not-found")
 			_, _ = cmd.CombinedOutput()

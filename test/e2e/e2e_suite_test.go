@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -63,6 +64,16 @@ func run(name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// makeRun runs a repository-root Makefile target; `go test` starts in the
+// package directory, so make needs -C to find the top-level Makefile.
+func makeRun(args ...string) (string, error) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		return "", err
+	}
+	return makeRun(append([]string{"-C", root}, args...)...)
+}
+
 // kubectl applies a manifest passed on standard input.
 func kubectlApply(manifest string, args ...string) (string, error) {
 	all := append([]string{"apply", "-f", "-"}, args...)
@@ -78,7 +89,7 @@ var _ = BeforeSuite(func() {
 	containerTool = envOr("CONTAINER_TOOL", containerTool)
 
 	By("building the manager image")
-	out, err := run("make", "docker-build", fmt.Sprintf("IMG=%s", managerImage), fmt.Sprintf("CONTAINER_TOOL=%s", containerTool))
+	out, err := makeRun("docker-build", fmt.Sprintf("IMG=%s", managerImage), fmt.Sprintf("CONTAINER_TOOL=%s", containerTool))
 	Expect(err).NotTo(HaveOccurred(), "Failed to build the manager image: %s", out)
 
 	By("loading the manager image into the Kind cluster")
@@ -87,11 +98,11 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind: %s", out)
 
 	By("installing the CRDs")
-	out, err = run("make", "install")
+	out, err = makeRun("install")
 	Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs: %s", out)
 })
 
 var _ = AfterSuite(func() {
 	By("removing the CRDs")
-	_, _ = run("make", "uninstall", "ignore-not-found=true")
+	_, _ = makeRun("uninstall", "ignore-not-found=true")
 })
