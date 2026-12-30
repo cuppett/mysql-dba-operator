@@ -1,0 +1,9 @@
+# Community Operators catalog configuration template for
+# redhat-openshift-ecosystem/community-operators-prod/operators/mysql-dba-operator/ci.yaml
+#
+# Uses semver-mode so catalog upgrade edges derive automatically from semantic
+# version ordering.
+updateGraph: semver-mode
+addReviewers: true
+reviewers:
+  - cuppett

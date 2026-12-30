@@ -107,7 +107,7 @@ func copies(t *testing.T, namespace, name string) (*mysqlv2alpha1.Database, *mys
 
 func namespaceExists(t *testing.T, name string) {
 	t.Helper()
-	err := admin.Create(ctx, &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	err := admin.Create(ctx, &v1.Namespace{Name: name})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}

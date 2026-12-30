@@ -44,8 +44,8 @@ import (
 func createConnection(namespace, name string, spec mysqlv2alpha1.ConnectionSpec) *mysqlv2alpha1.Connection {
 	GinkgoHelper()
 	connection := &mysqlv2alpha1.Connection{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       spec,
+		Namespace: namespace, Name: name,
+		Spec: spec,
 	}
 	Expect(k8sClient.Create(ctx, connection)).To(Succeed())
 	DeferCleanup(func() { deleteAndWait(connection) })
@@ -55,7 +55,7 @@ func createConnection(namespace, name string, spec mysqlv2alpha1.ConnectionSpec)
 // deleteSecretIfExists removes a Secret by name and waits for it to be gone.
 func deleteSecretIfExists(namespace, name string) {
 	GinkgoHelper()
-	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+	secret := &v1.Secret{Namespace: namespace, Name: name}
 	Eventually(func() error {
 		err := k8sClient.Delete(ctx, secret)
 		if apierrors.IsNotFound(err) {
@@ -129,11 +129,11 @@ func generatedConnectionUser(namespace, username string,
 	ref mysqlv2alpha1.AdminConnectionRef) (*mysqlv2alpha1.DatabaseUser, *v1.Secret) {
 	GinkgoHelper()
 	secretRef := &v1.SecretKeySelector{
-		LocalObjectReference: v1.LocalObjectReference{Name: username + "-generated"},
-		Key:                  "password",
+		Name: username + "-generated",
+		Key:  "password",
 	}
 	user := &mysqlv2alpha1.DatabaseUser{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: username},
+		Namespace: namespace, Name: username,
 		Spec: mysqlv2alpha1.DatabaseUserSpec{
 			AdminConnection: ref,
 			Username:        username,
@@ -145,7 +145,7 @@ func generatedConnectionUser(namespace, username string,
 	}
 	Expect(k8sClient.Create(ctx, user)).To(Succeed())
 	DeferCleanup(func() { deleteAndWait(user) })
-	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: secretRef.Name}}
+	secret := &v1.Secret{Namespace: namespace, Name: secretRef.Name}
 	DeferCleanup(deleteSecretIfExists, namespace, secretRef.Name)
 	Eventually(func(g Gomega) {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(secret), secret)).To(Succeed())
@@ -591,7 +591,7 @@ var _ = Describe("Connection", func() {
 		plugin := passwordlessPlugins(server)[0]
 
 		user := &mysqlv2alpha1.DatabaseUser{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: username},
+			Namespace: namespace, Name: username,
 			Spec: mysqlv2alpha1.DatabaseUserSpec{
 				AdminConnection: refTo(admin),
 				Username:        username,
@@ -634,20 +634,20 @@ var _ = Describe("Connection", func() {
 		admin := createAdminConnection(adminNamespace, "conn-forbidden-admin")
 		db := newDatabase(namespace, "orders", dbName, refTo(admin))
 		secret := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "conn-forbidden-password"},
-			Data:       map[string][]byte{"password": []byte(testPassword)},
+			Namespace: namespace, Name: "conn-forbidden-password",
+			Data: map[string][]byte{"password": []byte(testPassword)},
 		}
 		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 		DeferCleanup(deleteSecretIfExists, namespace, secret.Name)
 		user := &mysqlv2alpha1.DatabaseUser{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "conn-forbidden-user"},
+			Namespace: namespace, Name: "conn-forbidden-user",
 			Spec: mysqlv2alpha1.DatabaseUserSpec{
 				AdminConnection: refTo(admin),
 				Username:        "conn-forbidden-user",
 				Authentication: &mysqlv2alpha1.DatabaseUserAuthentication{
 					SecretRef: &v1.SecretKeySelector{
-						LocalObjectReference: v1.LocalObjectReference{Name: secret.Name},
-						Key:                  "password",
+						Name: secret.Name,
+						Key:  "password",
 					},
 				},
 			},
@@ -712,8 +712,8 @@ var _ = Describe("Connection", func() {
 			waitForPermissions(user, mysqlv2alpha1.DatabaseUserReasonPermissionsApplied)
 
 			existing := &v1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "orders-app-connection"},
-				Data:       map[string][]byte{"sentinel": []byte("do-not-touch")},
+				Namespace: namespace, Name: "orders-app-connection",
+				Data: map[string][]byte{"sentinel": []byte("do-not-touch")},
 			}
 			if ownedByOther {
 				controller := true
@@ -804,14 +804,14 @@ const fakeConnectionNamespace = "tenant"
 
 func fakeAdminConnection(name string) *mysqlv2alpha1.AdminConnection {
 	return &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{Namespace: fakeConnectionNamespace, Name: name},
-		Spec:       mysqlv2alpha1.AdminConnectionSpec{Host: "db.example.invalid", Port: 3306},
+		Namespace: fakeConnectionNamespace, Name: name,
+		Spec: mysqlv2alpha1.AdminConnectionSpec{Host: "db.example.invalid", Port: 3306},
 	}
 }
 
 func fakeConnection(name, adminName string) *mysqlv2alpha1.Connection {
 	return &mysqlv2alpha1.Connection{
-		ObjectMeta: metav1.ObjectMeta{Namespace: fakeConnectionNamespace, Name: name, UID: types.UID("conn-" + name)},
+		Namespace: fakeConnectionNamespace, Name: name, UID: types.UID("conn-" + name),
 		Spec: mysqlv2alpha1.ConnectionSpec{
 			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: adminName},
 			DatabaseUser:    "app",
@@ -822,9 +822,7 @@ func fakeConnection(name, adminName string) *mysqlv2alpha1.Connection {
 
 func fakeReadyDatabase(adminName string) *mysqlv2alpha1.Database {
 	return &mysqlv2alpha1.Database{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: fakeConnectionNamespace, Name: "orders", UID: types.UID("database-orders"),
-		},
+		Namespace: fakeConnectionNamespace, Name: "orders", UID: types.UID("database-orders"),
 		Spec: mysqlv2alpha1.DatabaseSpec{
 			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: adminName},
 			Name:            "app_orders",
@@ -839,13 +837,11 @@ func fakeReadyDatabase(adminName string) *mysqlv2alpha1.Database {
 func fakeDatabaseConfigMap(database *mysqlv2alpha1.Database) *v1.ConfigMap {
 	controller := true
 	return &v1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: database.Namespace, Name: database.Name,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "Database",
-				Name: database.Name, UID: database.UID, Controller: &controller,
-			}},
-		},
+		Namespace: database.Namespace, Name: database.Name,
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "Database",
+			Name: database.Name, UID: database.UID, Controller: &controller,
+		}},
 		Data: map[string]string{
 			"database": database.Status.Name,
 			"host":     "db.example.invalid",
@@ -856,11 +852,11 @@ func fakeDatabaseConfigMap(database *mysqlv2alpha1.Database) *v1.ConfigMap {
 
 func fakePasswordUser(adminName, username, secretName string) *mysqlv2alpha1.DatabaseUser {
 	ref := &v1.SecretKeySelector{
-		LocalObjectReference: v1.LocalObjectReference{Name: secretName},
-		Key:                  "password",
+		Name: secretName,
+		Key:  "password",
 	}
 	return &mysqlv2alpha1.DatabaseUser{
-		ObjectMeta: metav1.ObjectMeta{Namespace: fakeConnectionNamespace, Name: "app"},
+		Namespace: fakeConnectionNamespace, Name: "app",
 		Spec: mysqlv2alpha1.DatabaseUserSpec{
 			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: adminName},
 			Username:        username,
@@ -881,18 +877,16 @@ var _ = Describe("Connection reconciler (fake client)", func() {
 		database := fakeReadyDatabase("server")
 		user := fakePasswordUser("server", "app-user", "password-secret")
 		source := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: fakeConnectionNamespace, Name: "password-secret"},
-			Data:       map[string][]byte{"password": []byte("new-password")},
+			Namespace: fakeConnectionNamespace, Name: "password-secret",
+			Data: map[string][]byte{"password": []byte("new-password")},
 		}
 		controller := true
 		output := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: fakeConnectionNamespace, Name: "orders",
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "Connection",
-					Name: connection.Name, UID: connection.UID, Controller: &controller,
-				}},
-			},
+			Namespace: fakeConnectionNamespace, Name: "orders",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: mysqlv2alpha1.GroupVersion.String(), Kind: "Connection",
+				Name: connection.Name, UID: connection.UID, Controller: &controller,
+			}},
 			Data: map[string][]byte{
 				"password": []byte("old-password"),
 				"uri":      []byte("mysql://app-user:old-password@db.example.invalid:3306/app_orders?parseTime=true"),
@@ -942,7 +936,7 @@ var _ = Describe("Connection reconciler (fake client)", func() {
 		admin := fakeAdminConnection("server")
 		database := fakeReadyDatabase("server")
 		user := &mysqlv2alpha1.DatabaseUser{
-			ObjectMeta: metav1.ObjectMeta{Namespace: fakeConnectionNamespace, Name: "app"},
+			Namespace: fakeConnectionNamespace, Name: "app",
 			Spec: mysqlv2alpha1.DatabaseUserSpec{
 				AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
 				Username:        "app",
@@ -1001,8 +995,8 @@ var _ = Describe("Connection reconciler (fake client)", func() {
 			&mysqlv2alpha1.DatabaseUserAuthentication{
 				Plugin: "unix_socket",
 				SecretRef: &v1.SecretKeySelector{
-					LocalObjectReference: v1.LocalObjectReference{Name: "old-password"},
-					Key:                  "password",
+					Name: "old-password",
+					Key:  "password",
 				},
 			}),
 	)
@@ -1077,8 +1071,8 @@ var _ = Describe("Connection reconciler (fake client)", func() {
 			database := fakeReadyDatabase("server")
 			user := fakePasswordUser("server", "app-user", "password-secret")
 			source := &v1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Namespace: fakeConnectionNamespace, Name: "password-secret"},
-				Data:       map[string][]byte{"password": []byte("app-password")},
+				Namespace: fakeConnectionNamespace, Name: "password-secret",
+				Data: map[string][]byte{"password": []byte("app-password")},
 			}
 			objects := []client.Object{connection, admin, database, user, source}
 			if uncontrolled {
@@ -1135,9 +1129,8 @@ var _ = Describe("Connection reconciler (fake client)", func() {
 			// Losing the ConfigMap goes back to DatabaseNotReady and leaves the
 			// last good Secret untouched.
 			published := out.DeepCopy()
-			Expect(c.Delete(ctx, &v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-				Namespace: database.Namespace, Name: database.Name,
-			}})).To(Succeed())
+			Expect(c.Delete(ctx, &v1.ConfigMap{
+				Namespace: database.Namespace, Name: database.Name})).To(Succeed())
 			_, err = reconciler.Reconcile(ctx, requestFor(connection))
 			Expect(err).ToNot(HaveOccurred())
 			assertNotReady()
@@ -1157,8 +1150,8 @@ var _ = Describe("Connection ConfigMap mapping (fake client)", func() {
 	// metadata rather than a whole ConfigMap.
 	configMapMetadata := func(namespace, name string) client.Object {
 		return &metav1.PartialObjectMetadata{
-			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			APIVersion: "v1", Kind: "ConfigMap",
+			Namespace: namespace, Name: name,
 		}
 	}
 
@@ -1257,8 +1250,8 @@ var _ = Describe("Connection admission (CEL)", func() {
 	DescribeTable("validates fields",
 		func(spec func() mysqlv2alpha1.ConnectionSpec, accepted bool) {
 			connection := &mysqlv2alpha1.Connection{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "admission-check"},
-				Spec:       spec(),
+				Namespace: "default", Name: "admission-check",
+				Spec: spec(),
 			}
 			err := k8sClient.Create(ctx, connection, client.DryRunAll)
 			if accepted {
@@ -1304,8 +1297,8 @@ var _ = Describe("Connection admission (CEL)", func() {
 
 	It("defaults includeJdbcUri to true and keeps an explicit false", func(ctx SpecContext) {
 		byDefault := &mysqlv2alpha1.Connection{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "default-jdbc-uri"},
-			Spec:       validSpec(),
+			Namespace: "default", Name: "default-jdbc-uri",
+			Spec: validSpec(),
 		}
 		Expect(k8sClient.Create(ctx, byDefault)).To(Succeed())
 		DeferCleanup(deleteAndWait, byDefault)
@@ -1314,8 +1307,8 @@ var _ = Describe("Connection admission (CEL)", func() {
 
 		include := false
 		explicit := &mysqlv2alpha1.Connection{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "explicit-jdbc-uri"},
-			Spec:       validSpec(),
+			Namespace: "default", Name: "explicit-jdbc-uri",
+			Spec: validSpec(),
 		}
 		explicit.Spec.IncludeJdbcUri = &include
 		Expect(k8sClient.Create(ctx, explicit)).To(Succeed())
@@ -1328,16 +1321,16 @@ var _ = Describe("Connection admission (CEL)", func() {
 
 	It("makes secretName immutable", func(ctx SpecContext) {
 		withName := &mysqlv2alpha1.Connection{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "immutable-secret-name"},
-			Spec:       validSpec(),
+			Namespace: "default", Name: "immutable-secret-name",
+			Spec: validSpec(),
 		}
 		withName.Spec.SecretName = "fixed-secret"
 		Expect(k8sClient.Create(ctx, withName)).To(Succeed())
 		DeferCleanup(deleteAndWait, withName)
 
 		withoutName := &mysqlv2alpha1.Connection{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "unset-secret-name"},
-			Spec:       validSpec(),
+			Namespace: "default", Name: "unset-secret-name",
+			Spec: validSpec(),
 		}
 		Expect(k8sClient.Create(ctx, withoutName)).To(Succeed())
 		DeferCleanup(deleteAndWait, withoutName)

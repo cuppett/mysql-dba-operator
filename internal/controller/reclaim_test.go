@@ -11,7 +11,6 @@ import (
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
 	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -90,7 +89,7 @@ func addUserWithSecret(c *isolatedCluster, namespace, resourceName, uid, usernam
 	Expect(c.client.Get(ctx, client.ObjectKeyFromObject(user), fresh)).To(Succeed())
 	fresh.Spec.Authentication = &mysqlv2alpha1.DatabaseUserAuthentication{
 		SecretRef: &v1.SecretKeySelector{
-			LocalObjectReference: v1.LocalObjectReference{Name: secret.Name}, Key: "password",
+			Name: secret.Name, Key: "password",
 		},
 	}
 	fresh.Spec.DatabasePermissions = permissions
@@ -101,8 +100,8 @@ func addUserWithSecret(c *isolatedCluster, namespace, resourceName, uid, usernam
 func secretIn(c *isolatedCluster, namespace, name, password string) *v1.Secret {
 	GinkgoHelper()
 	secret := &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Data:       map[string][]byte{"password": []byte(password)},
+		Namespace: namespace, Name: name,
+		Data: map[string][]byte{"password": []byte(password)},
 	}
 	Expect(c.client.Create(ctx, secret)).To(Succeed())
 	return secret
@@ -314,8 +313,8 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		inC := addUserWithSecret(cluster, namespaceC, "adopt-c", "uid-adopt-c", name, secretC, allOn(dbRes.Name))
 		reconcileAll(cluster, 5, inC)
 
-		freshC := cluster.fetch(&mysqlv2alpha1.DatabaseUser{ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespaceC, Name: inC.Name}})
+		freshC := cluster.fetch(&mysqlv2alpha1.DatabaseUser{
+			Namespace: namespaceC, Name: inC.Name})
 		Expect(freshC.Status.Adopted).To(BeTrue())
 		Expect(freshC.Status.Username).To(Equal(name))
 		Expect(freshC.Status.AuthenticationResourceVersion).To(Equal(secretC.ResourceVersion))

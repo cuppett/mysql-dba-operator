@@ -265,7 +265,7 @@ var _ = Describe("Checking again", func() {
 		// Every way a pass can end without an error.
 		kept := createDatabase(namespace, "kept", "recheck_quiet", ref)
 		badCharset := &mysqlv2alpha1.Database{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "bad-charset"},
+			Namespace: namespace, Name: "bad-charset",
 			Spec: mysqlv2alpha1.DatabaseSpec{AdminConnection: ref, Name: "recheck_bad",
 				CharacterSet: "no_such_charset"},
 		}
@@ -281,17 +281,17 @@ var _ = Describe("Checking again", func() {
 		blankSecret := suppliedSecret(namespace, "blank", map[string]string{"password": ""})
 		blank := userFrom(namespace, "recheck-blank", blankSecret.Name, "password", ref)
 		sameName := &mysqlv2alpha1.DatabaseUser{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "same-name"},
+			Namespace: namespace, Name: "same-name",
 			Spec: mysqlv2alpha1.DatabaseUserSpec{AdminConnection: ref, Username: "recheck-quiet",
 				Authentication: generatedPassword("same-name-password")},
 		}
 		DeferCleanup(deleteAndWait, &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "same-name-password"}})
+			Namespace: namespace, Name: "same-name-password"})
 		Expect(k8sClient.Create(ctx, sameName)).To(Succeed())
 		DeferCleanup(deleteAndWait, sameName)
 		bare := &mysqlv2alpha1.DatabaseUser{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "bare"},
-			Spec:       mysqlv2alpha1.DatabaseUserSpec{AdminConnection: ref, Username: "recheck-bare"},
+			Namespace: namespace, Name: "bare",
+			Spec: mysqlv2alpha1.DatabaseUserSpec{AdminConnection: ref, Username: "recheck-bare"},
 		}
 		Expect(k8sClient.Create(ctx, bare)).To(Succeed())
 		DeferCleanup(deleteAndWait, bare)

@@ -1,0 +1,246 @@
+name: Release & OLM Catalog
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Semver release tag to publish (e.g. v0.4.0)"
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  REGISTRY: ghcr.io
+  OPM_IMAGE: quay.io/operator-framework/opm@sha256:b32d3891616662620da08d7f0ec42c2e69fa2de43427dc975d35b12f7a969a0f
+
+jobs:
+  verify:
+    name: Verify build, lint, and tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run linters and OpenShift API lint gates
+        run: |
+          make lint-config lint lint-api
+          make build
+
+      - name: Run one test cell (mariadb 11.4, envtest default Kubernetes)
+        env:
+          MYSQL_IMAGE: ghcr.io/cuppett/mariadb:11.4
+        run: make test
+
+  release:
+    name: Build & publish multi-arch images, OLM bundle, FBC catalog, and GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve release tag and image names
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
+            echo "Invalid semver tag: $TAG" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          REPO_LOWER="$(echo "$REPO_FULL" | tr '[:upper:]' '[:lower:]')"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "manager_image=${REGISTRY}/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "bundle_image=${REGISTRY}/${REPO_LOWER}-bundle" >> "$GITHUB_OUTPUT"
+          echo "catalog_image=${REGISTRY}/${REPO_LOWER}-catalog" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch manager image (amd64 + arm64)
+        id: build-manager
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.manager_image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.manager_image }}:latest
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            index:org.opencontainers.image.revision=${{ github.sha }}
+            index:org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+
+      - name: Attest manager image build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.meta.outputs.manager_image }}
+          subject-digest: ${{ steps.build-manager.outputs.digest }}
+          push-to-registry: true
+
+      - name: Discover previous CSV in existing catalog and generate OLM bundle
+        id: gen-bundle
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          MANAGER_REF: ${{ steps.meta.outputs.manager_image }}@${{ steps.build-manager.outputs.digest }}
+          PREV_CATALOG: ${{ steps.meta.outputs.catalog_image }}:latest
+        run: |
+          PREV_CSV=$(python3 hack/build-catalog.py \
+            --prev-csv \
+            --version "$VERSION" \
+            --previous-catalog "$PREV_CATALOG" \
+            --container-tool docker)
+          echo "replaces=$PREV_CSV" >> "$GITHUB_OUTPUT"
+          if [[ -n "$PREV_CSV" ]]; then
+            python3 hack/build-bundle.py "$VERSION" "$MANAGER_REF" dist/bundle "$PREV_CSV"
+          else
+            python3 hack/build-bundle.py "$VERSION" "$MANAGER_REF" dist/bundle
+          fi
+          python3 hack/validate-bundle.py dist/bundle
+
+      - name: Build and push registry+v1 OLM bundle image
+        id: build-bundle
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: dist/bundle
+          file: dist/bundle/Containerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.bundle_image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.bundle_image }}:latest
+          annotations: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+
+      - name: Attest OLM bundle build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.meta.outputs.bundle_image }}
+          subject-digest: ${{ steps.build-bundle.outputs.digest }}
+          push-to-registry: true
+
+      - name: Extract opm and build validated File-Based Catalog (FBC)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUNDLE_REF: ${{ steps.meta.outputs.bundle_image }}@${{ steps.build-bundle.outputs.digest }}
+          PREV_CATALOG: ${{ steps.meta.outputs.catalog_image }}:latest
+        run: |
+          mkdir -p bin
+          docker pull --platform linux/amd64 "$OPM_IMAGE"
+          cid=$(docker create --platform linux/amd64 "$OPM_IMAGE")
+          docker cp "$cid:/bin/opm" bin/opm
+          docker rm "$cid" >/dev/null
+          chmod +x bin/opm
+
+          python3 hack/build-catalog.py \
+            --version "$VERSION" \
+            --bundle-ref "$BUNDLE_REF" \
+            --out-dir dist/catalog \
+            --previous-catalog "$PREV_CATALOG" \
+            --opm "$(pwd)/bin/opm" \
+            --container-tool docker
+
+      - name: Build and push multi-arch FBC catalog image (amd64 + arm64)
+        id: build-catalog
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: dist/catalog
+          file: dist/catalog/Containerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.catalog_image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.catalog_image }}:latest
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            index:org.opencontainers.image.revision=${{ github.sha }}
+            index:org.opencontainers.image.version=${{ steps.meta.outputs.tag }}
+
+      - name: Attest FBC catalog build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.meta.outputs.catalog_image }}
+          subject-digest: ${{ steps.build-catalog.outputs.digest }}
+          push-to-registry: true
+
+      - name: Render install manifests and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_FULL: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          MANAGER_REF: ${{ steps.meta.outputs.manager_image }}@${{ steps.build-manager.outputs.digest }}
+          BUNDLE_REF: ${{ steps.meta.outputs.bundle_image }}@${{ steps.build-bundle.outputs.digest }}
+          CATALOG_REF: ${{ steps.meta.outputs.catalog_image }}@${{ steps.build-catalog.outputs.digest }}
+          REPLACES_CSV: ${{ steps.gen-bundle.outputs.replaces }}
+        run: |
+          make kustomize
+          (cd config/manager && "../../bin/kustomize" edit set image "controller=${MANAGER_REF}")
+          ./bin/kustomize build config/default > dist/mysql-dba-operator-install.yaml
+
+          python3 hack/render-install.py "$VERSION" "$CATALOG_REF" dist/mysql-dba-operator-olm-install.yaml
+          cp dist/catalog/configs/mysql-dba-operator/index.yaml dist/catalog-index.yaml
+
+          python3 hack/generate-release-notes.py \
+            --tag "$TAG" \
+            --repo "$REPO_FULL" \
+            --manager-ref "$MANAGER_REF" \
+            --bundle-ref "$BUNDLE_REF" \
+            --catalog-ref "$CATALOG_REF" \
+            --replaces "$REPLACES_CSV" \
+            --out dist/release-notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber \
+              dist/mysql-dba-operator-install.yaml \
+              dist/mysql-dba-operator-olm-install.yaml \
+              dist/catalog-index.yaml
+            gh release edit "$TAG" --notes-file dist/release-notes.md
+          else
+            gh release create "$TAG" \
+              --title "MySQL DBA Operator ${TAG}" \
+              --notes-file dist/release-notes.md \
+              dist/mysql-dba-operator-install.yaml \
+              dist/mysql-dba-operator-olm-install.yaml \
+              dist/catalog-index.yaml
+          fi

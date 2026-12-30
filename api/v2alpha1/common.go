@@ -91,10 +91,10 @@ type SecretKeySource struct {
 }
 
 // GetSecretRefValue returns the value of a secret in the supplied namespace.
-func GetSecretRefValue(ctx context.Context, client client.Client, namespace string, secretSelector *v1.SecretKeySelector) (string, error) {
+func GetSecretRefValue(ctx context.Context, kubeClient client.Client, namespace string, secretSelector *v1.SecretKeySelector) (string, error) {
 
 	// Fetch the Secret instance
-	secret, err := GetSecret(ctx, client, namespace, secretSelector)
+	secret, err := GetSecret(ctx, kubeClient, namespace, secretSelector)
 	if err != nil {
 		return "", err
 	}
@@ -106,7 +106,7 @@ func GetSecretRefValue(ctx context.Context, client client.Client, namespace stri
 }
 
 // GetSecret fetches a secret by selector in the supplied namespace.
-func GetSecret(ctx context.Context, client client.Client, namespace string, secretSelector *v1.SecretKeySelector) (*v1.Secret, error) {
+func GetSecret(ctx context.Context, kubeClient client.Client, namespace string, secretSelector *v1.SecretKeySelector) (*v1.Secret, error) {
 	var namespacedName types.NamespacedName
 
 	namespacedName.Name = secretSelector.Name
@@ -114,7 +114,7 @@ func GetSecret(ctx context.Context, client client.Client, namespace string, secr
 
 	// Fetch the Secret instance
 	secret := &v1.Secret{}
-	err := client.Get(ctx, namespacedName, secret)
+	err := kubeClient.Get(ctx, namespacedName, secret)
 	if err != nil {
 		return nil, err
 	}
@@ -215,26 +215,19 @@ func Escape(sql string) string {
 		switch c {
 		case 0: /* Must be escaped for 'mysql' */
 			escape = '0'
-			break
 		case '\n': /* Must be escaped for logs */
 			escape = 'n'
-			break
 		case '\r':
 			escape = 'r'
-			break
 		case '\\':
 			escape = '\\'
-			break
 		case '\'':
 			escape = '\''
-			break
 		case '"': /* Better safe than sorry */
 			escape = '"'
-			break
 		/* Not strictly required by MySQL, but a safety net */
 		case '\032':
 			escape = 'Z'
-			break
 		}
 
 		if escape != 0 {

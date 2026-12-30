@@ -24,3 +24,6 @@ testbin/*
 *.swo
 *~
 /config/crd/_roots.yaml
+
+# Release outputs (bundle, catalog, install manifests)
+dist/

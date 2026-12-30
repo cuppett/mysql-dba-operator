@@ -20,6 +20,11 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"github.com/go-logr/logr"
 	"gorm.io/gorm"
@@ -31,16 +36,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
-	"maps"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"slices"
-	"strings"
-	"time"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
@@ -92,7 +93,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	// Fetch the AdminConnection instance
 	instance := &mysqlv2alpha1.AdminConnection{}
-	err = r.Client.Get(ctx, req.NamespacedName, instance)
+	err = r.Get(ctx, req.NamespacedName, instance)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// Request object not found, could have been deleted after reconcile request.
@@ -141,8 +142,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	db, err := instance.GetDatabaseConnectionWithin(ctx, r.Client, r.ClusterID, r.Connections, r.Limits)
 	if err != nil {
 		instance.Status.Message = "Failed to connect or ping database"
-		var refused *orm.SessionError
-		if goerrors.As(err, &refused) {
+		if refused, ok := goerrors.AsType[*orm.SessionError](err); ok {
 			instance.Status.Message = refused.Error()
 		}
 		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
@@ -201,7 +201,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 func (r *AdminConnectionReconciler) getVariable(name string, db *gorm.DB) (string, error) {
 
-	var results []map[string]interface{}
+	var results []map[string]any
 	query := "SHOW VARIABLES LIKE '" + mysqlv2alpha1.Escape(name) + "'"
 	tx := db.Raw(query).Scan(&results)
 	if tx.Error != nil {
@@ -220,15 +220,14 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Ch
 	var toReturn []mysqlv2alpha1.Charset
 
 	query := "SHOW COLLATION WHERE Charset IS NOT NULL"
-	var results []map[string]interface{}
+	var results []map[string]any
 	tx := db.Raw(query).Scan(&results)
 	if tx.Error != nil {
 		return toReturn, tx.Error
 	}
 
 	var collation, charset string
-	var sortedResults map[string][]mysqlv2alpha1.Collation
-	sortedResults = make(map[string][]mysqlv2alpha1.Collation)
+	sortedResults := make(map[string][]mysqlv2alpha1.Collation)
 	for _, row := range results {
 		collation, _ = row["Collation"].(string)
 		charset, _ = row["Charset"].(string)
@@ -274,7 +273,7 @@ func (r *AdminConnectionReconciler) getCharSets(db *gorm.DB) ([]mysqlv2alpha1.Ch
 // surfaces absent columns as nil and a bare type assertion panics the
 // reconcile.
 func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB,
-	results []map[string]interface{}) (map[string]string, error) {
+	results []map[string]any) (map[string]string, error) {
 
 	defaults := make(map[string]string)
 	known := make(map[string]bool)
@@ -290,7 +289,7 @@ func (r *AdminConnectionReconciler) charsetDefaultCollations(db *gorm.DB,
 		}
 	}
 
-	var charsets []map[string]interface{}
+	var charsets []map[string]any
 	tx := db.Raw("SHOW CHARACTER SET").Scan(&charsets)
 	if tx.Error != nil {
 		r.Log.Error(tx.Error, "Failed to query default collations via SHOW CHARACTER SET")
@@ -339,7 +338,7 @@ func (r *AdminConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *AdminConnectionReconciler) findObjectsForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
 
 	adminConnections := &mysqlv2alpha1.AdminConnectionList{}
-	if err := r.Client.List(ctx, adminConnections, client.InNamespace(secret.GetNamespace())); err != nil {
+	if err := r.List(ctx, adminConnections, client.InNamespace(secret.GetNamespace())); err != nil {
 		r.Log.Error(err, "Failed to list AdminConnections for a Secret.", "Secret", client.ObjectKeyFromObject(secret))
 		return nil
 	}
@@ -364,7 +363,7 @@ func (r *AdminConnectionReconciler) findObjectsForSecret(ctx context.Context, se
 func (r *AdminConnectionReconciler) findObjectsForConfigMap(ctx context.Context, configMap client.Object) []reconcile.Request {
 
 	adminConnections := &mysqlv2alpha1.AdminConnectionList{}
-	if err := r.Client.List(ctx, adminConnections, client.InNamespace(configMap.GetNamespace())); err != nil {
+	if err := r.List(ctx, adminConnections, client.InNamespace(configMap.GetNamespace())); err != nil {
 		r.Log.Error(err, "Failed to list AdminConnections for a ConfigMap.", "ConfigMap", client.ObjectKeyFromObject(configMap))
 		return nil
 	}

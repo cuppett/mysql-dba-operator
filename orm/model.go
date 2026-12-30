@@ -20,10 +20,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"gorm.io/gorm"
 	"slices"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 const DatabaseName = "zz_dba_operator"
@@ -132,13 +133,13 @@ func DatabaseGrantsOn(gormDB *gorm.DB, patterns []string) ([]DatabaseGrant, erro
 	return grants, nil
 }
 
-func databaseGrants(gormDB *gorm.DB, query string, args ...interface{}) ([]DatabaseGrant, error) {
-	var rows []map[string]interface{}
+func databaseGrants(gormDB *gorm.DB, query string, args ...any) ([]DatabaseGrant, error) {
+	var rows []map[string]any
 	if err := gormDB.Raw(query, args...).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 
-	text := func(value interface{}) string {
+	text := func(value any) string {
 		if raw, ok := value.([]byte); ok {
 			return string(raw)
 		}

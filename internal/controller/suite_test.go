@@ -19,21 +19,21 @@ package controller
 import (
 	"context"
 	"crypto/tls"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	. "github.com/testcontainers/testcontainers-go/modules/mysql"
 	"github.com/testcontainers/testcontainers-go/wait"
 	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"os"
-	"path/filepath"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"strconv"
-	"strings"
-	"testing"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -195,10 +195,8 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 
 	ServerAdminConnection = &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: adminNamespace,
-		},
+		Name:      "test",
+		Namespace: adminNamespace,
 		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			Host: hostname,
 			Port: int32(portNumber),
@@ -209,10 +207,8 @@ var _ = BeforeSuite(func() {
 
 	// Create a secret for the secret helper tests.
 	secret := v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: "default",
-		},
+		Name:      "test",
+		Namespace: "default",
 		Data: map[string][]byte{
 			"key": []byte("value"),
 		},

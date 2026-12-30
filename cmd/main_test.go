@@ -112,7 +112,7 @@ func runDegradedManager(t *testing.T, cfg *rest.Config, configErr error) (map[st
 		if err != nil {
 			return 0, err.Error()
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(body)
 	}
@@ -195,7 +195,8 @@ func TestInvalidNamespaceConfigurationKeepsManagerRunningWithoutWatches(t *testi
 			t.Errorf("manager made a watch request while degraded: %s", request)
 		}
 		_, path, _ := strings.Cut(request, " ")
-		for _, resource := range []string{"/secrets", "/configmaps", "/adminconnections", "/databases", "/databaseusers", "/connections"} {
+		watched := []string{"/secrets", "/configmaps", "/adminconnections", "/databases", "/databaseusers", "/connections"}
+		for _, resource := range watched {
 			if strings.Contains(path, resource) {
 				t.Errorf("manager listed or read %s while degraded: %s", resource, request)
 			}

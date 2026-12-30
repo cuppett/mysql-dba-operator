@@ -8,7 +8,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -148,7 +147,7 @@ func centralSecret(t *testing.T) *v1.Secret {
 
 func secretIn(namespace, name string) *v1.Secret {
 	return &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Namespace: namespace, Name: name,
 		StringData: map[string]string{"password": "not-a-real-one"},
 	}
 }
@@ -157,7 +156,7 @@ func secretIn(namespace, name string) *v1.Secret {
 // the tenant's objects.
 func elsewhere(t *testing.T, name string) (database, user client.Object) {
 	t.Helper()
-	namespace := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	namespace := &v1.Namespace{Name: name}
 	if err := admin.Create(ctx, namespace); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
@@ -169,7 +168,7 @@ func elsewhere(t *testing.T, name string) (database, user client.Object) {
 // connectionIn is a Connection in the given namespace.
 func connectionIn(namespace, name string) client.Object {
 	return &mysqlv2alpha1.Connection{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Namespace: namespace, Name: name,
 		Spec: mysqlv2alpha1.ConnectionSpec{
 			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "shared"},
 			DatabaseUser:    "orders-app",
@@ -285,9 +284,9 @@ func TestViewerInOneNamespace(t *testing.T) {
 	tenant := tenantNamespace(t)
 	const name = "read-only-teammate"
 	created(t, &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: name},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: viewerRole},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: name}},
+		Namespace: tenant, Name: name,
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: viewerRole},
+		Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: name}},
 	})
 	c := userClient(t, name)
 	eventually(t, func() error { return c.List(ctx, databases.list(), client.InNamespace(tenant)) })

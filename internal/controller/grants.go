@@ -20,7 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -176,7 +176,7 @@ func diffGrants(naming orm.GrantNaming, wanted []*wantedGrant,
 				change.reset = true
 			}
 		}
-		sort.Strings(change.revoke)
+		slices.Sort(change.revoke)
 
 		if change.reset {
 			change.revoke = nil
@@ -317,7 +317,7 @@ func (r *DatabaseUserReconciler) planGrants(ctx context.Context, loop *UserLoopC
 
 		database := &mysqlv2alpha1.Database{}
 		key := types.NamespacedName{Namespace: loop.instance.Namespace, Name: permission.Name}
-		if err := r.Client.Get(ctx, key, database); err != nil {
+		if err := r.Get(ctx, key, database); err != nil {
 			if apierrors.IsNotFound(err) {
 				withhold(mysqlv2alpha1.DatabaseUserReasonDatabaseNotFound, "there is no Database resource of this name")
 				continue
@@ -493,7 +493,7 @@ func (r *DatabaseUserReconciler) confirmGrant(loop *UserLoopContext, account str
 // the limits of status.grants.
 func (r *DatabaseUserReconciler) showGrants(loop *UserLoopContext) ([]string, error) {
 
-	var results []map[string]interface{}
+	var results []map[string]any
 	showQuery := "SHOW GRANTS FOR " + mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host)
 
 	tx := loop.db.Raw(showQuery).Scan(&results)
@@ -528,7 +528,7 @@ func withoutAuthentication(statement string) string {
 }
 
 func boundStatements(statements []string) []string {
-	sort.Strings(statements)
+	slices.Sort(statements)
 	if len(statements) > maxStatusGrants {
 		statements = statements[:maxStatusGrants]
 	}

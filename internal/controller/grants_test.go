@@ -162,7 +162,7 @@ var _ = Describe("Database grants", func() {
 	})
 
 	It("use literal names when the server has partial_revokes enabled", func() {
-		var variables []map[string]interface{}
+		var variables []map[string]any
 		Expect(server.Raw("SHOW GLOBAL VARIABLES LIKE 'partial_revokes'").Scan(&variables).Error).To(Succeed())
 		if len(variables) == 0 {
 			Skip("the server has no partial_revokes")
@@ -241,7 +241,7 @@ var _ = Describe("Database grants", func() {
 		// server, and a status that agrees with it.
 		execSQL(server, "REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'repaired-user'")
 		execSQL(server, "GRANT SELECT, INSERT ON `repair_db`.* TO 'repaired-user'")
-		var rows []map[string]interface{}
+		var rows []map[string]any
 		Expect(server.Raw("SHOW GRANTS FOR 'repaired-user'").Scan(&rows).Error).To(Succeed())
 		var statements []string
 		for _, row := range rows[1:] {

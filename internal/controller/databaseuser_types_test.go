@@ -1,8 +1,6 @@
 package controller
 
 import (
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -15,10 +13,8 @@ var _ = Describe("Database User", func() {
 
 		BeforeEach(func() {
 			database_user = &mysqlv2alpha1.DatabaseUser{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test",
-					Namespace: "default",
-				},
+				Name:      "test",
+				Namespace: "default",
 				Spec: mysqlv2alpha1.DatabaseUserSpec{
 					Username: "test",
 				},

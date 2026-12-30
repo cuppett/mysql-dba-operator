@@ -9,7 +9,6 @@ import (
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
 	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -364,13 +363,13 @@ var _ = Describe("A recorded name", func() {
 		})
 		database := newDatabase(visible, "asking", "names_unseen", refTo(central))
 		user := &mysqlv2alpha1.DatabaseUser{
-			ObjectMeta: metav1.ObjectMeta{Namespace: visible, Name: "asking"},
-			Spec:       mysqlv2alpha1.DatabaseUserSpec{AdminConnection: refTo(central), Username: "names-unseen"},
+			Namespace: visible, Name: "asking",
+			Spec: mysqlv2alpha1.DatabaseUserSpec{AdminConnection: refTo(central), Username: "names-unseen"},
 		}
 		user.Spec.Authentication = generatedPassword("asking-password")
 		Expect(k8sClient.Create(ctx, user)).To(Succeed())
 		DeferCleanup(deleteAndWait, &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: visible, Name: "asking-password"},
+			Namespace: visible, Name: "asking-password",
 		})
 		DeferCleanup(deleteAndWait, user)
 

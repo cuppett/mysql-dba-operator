@@ -1,8 +1,10 @@
-# Build the manager binary
+# Build the manager binary.
 # Red Hat Hardened Images (Project Hummingbird) via the anonymous access
 # endpoint - registry.redhat.com itself requires a Red Hat login, which CI and
 # CodeBuild do not carry.
-FROM registry.access.redhat.com/hi/go:1.27 as builder
+FROM --platform=$BUILDPLATFORM registry.access.redhat.com/hi/go:1.27 AS builder
+ARG TARGETOS
+ARG TARGETARCH
 
 WORKDIR /workspace
 # Copy the Go Modules manifests
@@ -12,14 +14,14 @@ COPY go.sum go.sum
 # and so that source changes don't invalidate our downloaded layer
 RUN go mod download
 
-# Copy the go source
+# Copy the go source (relies on .dockerignore to filter)
 COPY cmd/ cmd/
 COPY api/ api/
 COPY internal/ internal/
 COPY orm/ orm/
 
-# Build
-RUN CGO_ENABLED=0 GOOS=linux go build -a -o manager ./cmd
+# Build natively on BUILDPLATFORM and cross-compile to TARGETOS/TARGETARCH.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o manager ./cmd
 
 # Use the Red Hat Hardened Images static base to package the manager binary.
 # It carries no shell and no glibc - only CA certs and tzdata - which is all a

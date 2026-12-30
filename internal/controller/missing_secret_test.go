@@ -149,16 +149,16 @@ var _ = Describe("A password Secret that goes missing", func() {
 		func(namespace string, generate *mysqlv2alpha1.PasswordGenerate, length int) {
 			username := namespace + "-user"
 			ref := suppliedSetup(namespace, username)
-			secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "password"}}
+			secret := &v1.Secret{Namespace: namespace, Name: "password"}
 			DeferCleanup(deleteAndWait, secret)
 			user := &mysqlv2alpha1.DatabaseUser{
-				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: username},
+				Namespace: namespace, Name: username,
 				Spec: mysqlv2alpha1.DatabaseUserSpec{
 					AdminConnection: ref,
 					Username:        username,
 					Authentication: &mysqlv2alpha1.DatabaseUserAuthentication{
 						SecretRef: &v1.SecretKeySelector{
-							LocalObjectReference: v1.LocalObjectReference{Name: secret.Name}, Key: "password",
+							Name: secret.Name, Key: "password",
 						},
 						Generate: generate,
 					},
@@ -182,7 +182,7 @@ var _ = Describe("A password Secret that goes missing", func() {
 		const namespace = "missing-moved"
 		ref := suppliedSetup(namespace, "moved-on-user")
 		user, secret := appliedUser(namespace, "moved-on-user", ref, nil)
-		fresh := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "fresh"}}
+		fresh := &v1.Secret{Namespace: namespace, Name: "fresh"}
 		DeferCleanup(deleteAndWait, fresh)
 
 		update(user, func(user *mysqlv2alpha1.DatabaseUser) {

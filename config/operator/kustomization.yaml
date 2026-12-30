@@ -25,6 +25,9 @@ resources:
 #- ../prometheus
 # [METRICS] Expose the controller manager metrics service.
 - metrics_service.yaml
+# Egress/ingress policy for the manager: DNS, the Kubernetes API server and
+# MySQL/MariaDB on TCP 3306 only.
+- ../network-policy
 
 patches:
 # [METRICS] The following patch will enable the metrics endpoint using HTTPS and the port :8443.

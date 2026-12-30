@@ -42,7 +42,7 @@ func parseWatchNamespaces(value string) ([]string, error) {
 	}
 
 	var namespaces []string
-	for _, namespace := range strings.Split(value, ",") {
+	for namespace := range strings.SplitSeq(value, ",") {
 		namespace = strings.TrimSpace(namespace)
 		if problems := validation.IsDNS1123Label(namespace); len(problems) > 0 {
 			return nil, fmt.Errorf("--watch-namespaces gives %q, which is not a namespace name: %s",

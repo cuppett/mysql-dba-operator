@@ -26,10 +26,8 @@ var _ = Describe("Database", func() {
 		It("Happy Path", func(ctx SpecContext) {
 
 			database = &Database{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-database",
-					Namespace: ServerAdminConnection.Namespace,
-				},
+				Name:      "test-database",
+				Namespace: ServerAdminConnection.Namespace,
 				Spec: DatabaseSpec{
 					AdminConnection: AdminConnectionRef{
 						Name: ServerAdminConnection.Name,

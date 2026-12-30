@@ -16,7 +16,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -59,12 +58,12 @@ func bindManagerRole(user string, namespaces ...string) {
 	var bindings []client.Object
 	if len(namespaces) == 0 {
 		bindings = append(bindings, &rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: user}, Subjects: subjects, RoleRef: role,
+			Name: user, Subjects: subjects, RoleRef: role,
 		})
 	}
 	for _, namespace := range namespaces {
 		bindings = append(bindings, &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: namespace}, Subjects: subjects, RoleRef: role,
+			Name: user, Namespace: namespace, Subjects: subjects, RoleRef: role,
 		})
 	}
 	for _, binding := range bindings {
@@ -101,7 +100,7 @@ var _ = Describe("The operator's role", func() {
 			// What the role leaves out is refused, so this is a real limit.
 			limited, err := client.New(account.Config(), client.Options{Scheme: scheme.Scheme})
 			Expect(err).ToNot(HaveOccurred())
-			probe := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: "probe"}}
+			probe := &v1.Secret{Namespace: tenant, Name: "probe"}
 			Expect(k8sClient.Create(ctx, probe)).To(Succeed())
 			DeferCleanup(deleteAndWait, probe)
 			Eventually(func() error {

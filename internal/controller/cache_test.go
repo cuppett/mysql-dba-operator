@@ -29,20 +29,20 @@ func generatedUser(namespace string, username string,
 	ref mysqlv2alpha1.AdminConnectionRef) (*mysqlv2alpha1.DatabaseUser, *v1.Secret) {
 	GinkgoHelper()
 	user := &mysqlv2alpha1.DatabaseUser{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: username},
+		Namespace: namespace, Name: username,
 		Spec: mysqlv2alpha1.DatabaseUserSpec{
 			AdminConnection: ref,
 			Username:        username,
 			Authentication: &mysqlv2alpha1.DatabaseUserAuthentication{
 				SecretRef: &v1.SecretKeySelector{
-					LocalObjectReference: v1.LocalObjectReference{Name: username + "-generated"},
-					Key:                  "password",
+					Name: username + "-generated",
+					Key:  "password",
 				},
 			},
 		},
 	}
 	Expect(k8sClient.Create(ctx, user)).To(Succeed())
-	secret := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: username + "-generated"}}
+	secret := &v1.Secret{Namespace: namespace, Name: username + "-generated"}
 	// Nothing collects garbage in envtest.
 	DeferCleanup(deleteAndWait, secret)
 	DeferCleanup(deleteAndWait, user)
@@ -149,12 +149,10 @@ var _ = Describe("Secrets and the manager's cache", func() {
 				`"data":{"password":%q}}`, value, base64.StdEncoding.EncodeToString([]byte(value)))
 		}
 		secret := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: namespace, Name: "applied",
-				Annotations: map[string]string{"kubectl.kubernetes.io/last-applied-configuration": applied(password)},
-				Labels:      map[string]string{"holds": encoded},
-			},
-			Data: map[string][]byte{"password": []byte(password)},
+			Namespace: namespace, Name: "applied",
+			Annotations: map[string]string{"kubectl.kubernetes.io/last-applied-configuration": applied(password)},
+			Labels:      map[string]string{"holds": encoded},
+			Data:        map[string][]byte{"password": []byte(password)},
 		}
 		Expect(k8sClient.Create(ctx, secret, client.FieldOwner("kubectl"))).To(Succeed())
 		DeferCleanup(deleteAndWait, secret)
@@ -223,16 +221,16 @@ var _ = Describe("Secrets and the manager's cache", func() {
 		otherDatabase := createDatabase(otherNS, "other", "cache_other", refTo(central))
 
 		otherSecret := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: "tenant-secret",
-				Labels:      map[string]string{"keep-label": "yes"},
-				Annotations: map[string]string{"keep-annotation": "yes"}},
-			Data: map[string][]byte{"password": []byte(testPassword)},
+			Namespace: tenant, Name: "tenant-secret",
+			Labels:      map[string]string{"keep-label": "yes"},
+			Annotations: map[string]string{"keep-annotation": "yes"},
+			Data:        map[string][]byte{"password": []byte(testPassword)},
 		}
 		Expect(k8sClient.Create(ctx, otherSecret)).To(Succeed())
 		DeferCleanup(deleteAndWait, otherSecret)
 		tenantConfigMap := &v1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: tenant, Name: "tenant-config"},
-			Data:       map[string]string{"db-host": "localhost"},
+			Namespace: tenant, Name: "tenant-config",
+			Data: map[string]string{"db-host": "localhost"},
 		}
 		Expect(k8sClient.Create(ctx, tenantConfigMap)).To(Succeed())
 		DeferCleanup(deleteAndWait, tenantConfigMap)
@@ -241,15 +239,15 @@ var _ = Describe("Secrets and the manager's cache", func() {
 		ownConnection := createAdminConnection(ownNS, "own-admin")
 		ownDatabase := newDatabase(ownNS, "own-database", "cache_own_db", refTo(ownConnection))
 		ownSecret := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ownNS, Name: "own-secret",
-				Labels: map[string]string{"where": "operator"}, Annotations: map[string]string{"keep": "no"}},
+			Namespace: ownNS, Name: "own-secret",
+			Labels: map[string]string{"where": "operator"}, Annotations: map[string]string{"keep": "no"},
 			Data: map[string][]byte{"password": []byte(testPassword)},
 		}
 		Expect(k8sClient.Create(ctx, ownSecret)).To(Succeed())
 		DeferCleanup(deleteAndWait, ownSecret)
 		ownConfigMap := &v1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ownNS, Name: "own-config"},
-			Data:       map[string]string{"db-host": "localhost"},
+			Namespace: ownNS, Name: "own-config",
+			Data: map[string]string{"db-host": "localhost"},
 		}
 		Expect(k8sClient.Create(ctx, ownConfigMap)).To(Succeed())
 		DeferCleanup(deleteAndWait, ownConfigMap)

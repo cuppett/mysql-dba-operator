@@ -3,15 +3,48 @@ updates:
 - package-ecosystem: gomod
   directory: "/"
   schedule:
-    interval: monthly
-    time: "07:00"
+    interval: weekly
+    day: monday
+    time: "14:30"
+    timezone: UTC
+  open-pull-requests-limit: 5
+  groups:
+    kubernetes-and-controller-runtime:
+      patterns:
+      - "k8s.io/*"
+      - "sigs.k8s.io/*"
+    testing:
+      patterns:
+      - "github.com/onsi/*"
+    other-go-deps:
+      patterns:
+      - "*"
   ignore:
-  - dependency-name: "sigs.k8s.io/controller-runtime"
-  open-pull-requests-limit: 10
+  # Keep k8s.io/* on the same minor series supported by sigs.k8s.io/controller-runtime.
+  # Bump k8s.io/* minor deliberately alongside controller-runtime minor upgrades.
+  - dependency-name: "k8s.io/*"
+    update-types: ["version-update:semver-minor", "version-update:semver-major"]
 - package-ecosystem: docker
   directory: "/"
   schedule:
-    interval: monthly
-    time: "07:00"
-  ignore: []
-  open-pull-requests-limit: 10
+    interval: weekly
+    day: monday
+    time: "14:30"
+    timezone: UTC
+  open-pull-requests-limit: 5
+  groups:
+    container-bases:
+      patterns:
+      - "*"
+- package-ecosystem: github-actions
+  directory: "/"
+  schedule:
+    interval: weekly
+    day: monday
+    time: "14:30"
+    timezone: UTC
+  open-pull-requests-limit: 5
+  groups:
+    github-actions:
+      patterns:
+      - "*"

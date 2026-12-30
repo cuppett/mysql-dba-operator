@@ -300,7 +300,7 @@ func IsNamespaceNotPermitted(err error) bool {
 // error when the referring namespace is not permitted to use it. Only an
 // AdminConnection in the referring namespace or in adminNamespace can be used;
 // an empty adminNamespace leaves only the former.
-func GetAdminConnection(ctx context.Context, client client.Client, adminNamespace, namespace string,
+func GetAdminConnection(ctx context.Context, kubeClient client.Client, adminNamespace, namespace string,
 	adminConnectionRef AdminConnectionRef) (*AdminConnection, error) {
 
 	// Fetching the admin connection, by default from the referring object's
@@ -314,7 +314,7 @@ func GetAdminConnection(ctx context.Context, client client.Client, adminNamespac
 	}
 
 	adminConnection := &AdminConnection{}
-	err := client.Get(ctx, name, adminConnection)
+	err := kubeClient.Get(ctx, name, adminConnection)
 	if err != nil {
 		adminConnection = nil
 		if apierrors.IsNotFound(err) {
@@ -340,7 +340,7 @@ const defaultMySQLPort int32 = 3306
 // ConfigMap in this AdminConnection's own namespace; otherwise spec.host and
 // spec.port are used. An unset port means 3306. Resolution errors are returned,
 // never defaulted around, so a caller never dials a fallback endpoint.
-func (in *AdminConnection) ResolveEndpoint(ctx context.Context, client client.Client) (string, int32, error) {
+func (in *AdminConnection) ResolveEndpoint(ctx context.Context, kubeClient client.Client) (string, int32, error) {
 	if in.Spec.EndpointConfigMap.Name == "" {
 		if in.Spec.Host == "" {
 			return "", 0, fmt.Errorf("AdminConnection %s sets neither host nor endpointConfigMap", in.Name)
@@ -354,7 +354,7 @@ func (in *AdminConnection) ResolveEndpoint(ctx context.Context, client client.Cl
 
 	ref := in.Spec.EndpointConfigMap
 	configMap := &v1.ConfigMap{}
-	err := client.Get(ctx, types.NamespacedName{Namespace: in.Namespace, Name: ref.Name}, configMap)
+	err := kubeClient.Get(ctx, types.NamespacedName{Namespace: in.Namespace, Name: ref.Name}, configMap)
 	if err != nil {
 		return "", 0, err
 	}
@@ -378,7 +378,7 @@ func (in *AdminConnection) ResolveEndpoint(ctx context.Context, client client.Cl
 	return host, port, nil
 }
 
-func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client) (mysql.Config, error) {
+func (in *AdminConnection) getDbConfig(ctx context.Context, kubeClient client.Client) (mysql.Config, error) {
 	var err error
 	var dbConfig mysql.Config
 
@@ -391,7 +391,7 @@ func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client
 	// Only dialing is bounded here. A read timeout would cut off long
 	// statements such as DROP DATABASE.
 	dbConfig.Timeout = connectTimeout
-	host, port, err := in.ResolveEndpoint(ctx, client)
+	host, port, err := in.ResolveEndpoint(ctx, kubeClient)
 	if err != nil {
 		return dbConfig, err
 	}
@@ -399,14 +399,14 @@ func (in *AdminConnection) getDbConfig(ctx context.Context, client client.Client
 	// Default the admin user to root if it was not specified by the definition
 	dbConfig.User = "root"
 	if in.Spec.AdminUser.SecretKeyRef != nil {
-		dbConfig.User, err = GetSecretRefValue(ctx, client, in.Namespace, in.Spec.AdminUser.SecretKeyRef)
+		dbConfig.User, err = GetSecretRefValue(ctx, kubeClient, in.Namespace, in.Spec.AdminUser.SecretKeyRef)
 	}
 
 	if err == nil {
 		// Default the admin password to empty if it was not specified by the definition
 		dbConfig.Passwd = ""
 		if in.Spec.AdminPassword.SecretKeyRef != nil {
-			dbConfig.Passwd, err = GetSecretRefValue(ctx, client, in.Namespace, in.Spec.AdminPassword.SecretKeyRef)
+			dbConfig.Passwd, err = GetSecretRefValue(ctx, kubeClient, in.Namespace, in.Spec.AdminPassword.SecretKeyRef)
 		}
 	}
 	return dbConfig, err
@@ -471,13 +471,13 @@ const ConnectionFailureHold = 30 * time.Second
 // a statement the server did not answer in time, the same error is returned at
 // once for ConnectionFailureHold, unless the endpoint or the credentials have
 // changed. clusterID identifies the operator's cluster in the ownership ledger.
-func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, client client.Client, clusterID string,
+func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, kubeClient client.Client, clusterID string,
 	cache map[types.UID]*orm.ConnectionDefinition) (*gorm.DB, error) {
-	return in.GetDatabaseConnectionWithin(ctx, client, clusterID, cache, orm.ConnectionLimits{})
+	return in.GetDatabaseConnectionWithin(ctx, kubeClient, clusterID, cache, orm.ConnectionLimits{})
 }
 
 // GetDatabaseConnectionWithin is GetDatabaseConnection with other limits.
-func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, client client.Client, clusterID string,
+func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, kubeClient client.Client, clusterID string,
 	cache map[types.UID]*orm.ConnectionDefinition, limits orm.ConnectionLimits) (*gorm.DB, error) {
 
 	limits = withDefaults(limits)
@@ -491,7 +491,7 @@ func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, clie
 
 	// Generate the current config we'd use for fresh connections.
 	// This includes protocols, usernames, passwords, etc.
-	dbConfig, err := in.getDbConfig(ctx, client)
+	dbConfig, err := in.getDbConfig(ctx, kubeClient)
 	if err != nil {
 		return nil, err
 	}
@@ -536,9 +536,8 @@ func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, clie
 	} else if ok {
 		// Exists, but the configuration is no longer equal.
 		// Do a close to get out of that pool.
-		rawDatabase, err = conn.DB.DB()
-		if err == nil {
-			err = rawDatabase.Close()
+		if rawDatabase, dbErr := conn.DB.DB(); dbErr == nil {
+			_ = rawDatabase.Close()
 		}
 	}
 
@@ -566,7 +565,7 @@ func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, clie
 		return gormDB.WithContext(ctx), nil
 	} else {
 		// So that stopping the caller stops its statements.
-		return conn.DB.WithContext(ctx), nil
+		return conn.WithContext(ctx), nil
 	}
 }
 
@@ -629,10 +628,9 @@ func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig m
 	}
 	if err != nil {
 		defer func(db *sql.DB) {
-			err := db.Close()
-			if err != nil {
-				// TODO: Increment a fail counter here
-			}
+			// The connection is being abandoned after a failure; a close
+			// error has nowhere to be reported.
+			_ = db.Close()
 		}(db)
 		return nil, err
 	}
@@ -647,10 +645,9 @@ func (in *AdminConnection) createFreshConnection(ctx context.Context, dbConfig m
 	if err != nil {
 		err = fmt.Errorf("migrating the control database: %w", err)
 		defer func(db *sql.DB) {
-			err := db.Close()
-			if err != nil {
-				// TODO: Increment a fail counter here
-			}
+			// The connection is being abandoned after a failure; a close
+			// error has nowhere to be reported.
+			_ = db.Close()
 		}(db)
 		return nil, err
 	}
@@ -689,8 +686,8 @@ func (in *AdminConnection) AllowedNamespace(adminNamespace, namespace string) bo
 		if allowedNamespace == namespace {
 			return true
 		}
-		if strings.HasSuffix(allowedNamespace, "*") {
-			if strings.HasPrefix(namespace, strings.TrimSuffix(allowedNamespace, "*")) {
+		if before, ok := strings.CutSuffix(allowedNamespace, "*"); ok {
+			if strings.HasPrefix(namespace, before) {
 				return true
 			}
 		}

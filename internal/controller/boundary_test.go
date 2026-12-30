@@ -70,8 +70,8 @@ func namespaceReconcilerCases() []namespaceReconcilerCase {
 			},
 			ownCR: func(namespace string) client.Object {
 				return &mysqlv2alpha1.AdminConnection{
-					ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "in-own-namespace"},
-					Spec:       mysqlv2alpha1.AdminConnectionSpec{Host: "127.0.0.1", Port: 1},
+					Namespace: namespace, Name: "in-own-namespace",
+					Spec: mysqlv2alpha1.AdminConnectionSpec{Host: "127.0.0.1", Port: 1},
 				}
 			},
 		},
@@ -85,7 +85,7 @@ func namespaceReconcilerCases() []namespaceReconcilerCase {
 			},
 			ownCR: func(namespace string) client.Object {
 				return &mysqlv2alpha1.Database{
-					ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "in-own-namespace"},
+					Namespace: namespace, Name: "in-own-namespace",
 					Spec: mysqlv2alpha1.DatabaseSpec{
 						AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
 						Name:            "own_namespace_db",
@@ -103,7 +103,7 @@ func namespaceReconcilerCases() []namespaceReconcilerCase {
 			},
 			ownCR: func(namespace string) client.Object {
 				return &mysqlv2alpha1.DatabaseUser{
-					ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "in-own-namespace"},
+					Namespace: namespace, Name: "in-own-namespace",
 					Spec: mysqlv2alpha1.DatabaseUserSpec{
 						AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
 						Username:        "in_own_namespace",
@@ -121,7 +121,7 @@ func namespaceReconcilerCases() []namespaceReconcilerCase {
 			},
 			ownCR: func(namespace string) client.Object {
 				return &mysqlv2alpha1.Connection{
-					ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "in-own-namespace"},
+					Namespace: namespace, Name: "in-own-namespace",
 					Spec: mysqlv2alpha1.ConnectionSpec{
 						AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
 						DatabaseUser:    "app-user",
@@ -385,11 +385,10 @@ func TestWatchEventFilterRejectsOperatorNamespaceEvents(t *testing.T) {
 			}
 			cacheOfWatches := mgr.GetCache().(*eventSourceCache)
 
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			ctx := t.Context()
 
 			ownMeta := &metav1.PartialObjectMetadata{
-				ObjectMeta: metav1.ObjectMeta{Namespace: testOwnNamespace, Name: "in-operator-ns"},
+				Namespace: testOwnNamespace, Name: "in-operator-ns",
 			}
 			ownCR := tc.ownCR(testOwnNamespace)
 			tenantCR := tc.ownCR("tenant-ns")
@@ -421,7 +420,7 @@ func TestWatchEventFilterRejectsOperatorNamespaceEvents(t *testing.T) {
 				}
 				h := informer.handlers[0]
 
-				ownObject := client.Object(ownCR)
+				ownObject := ownCR
 				if informer.metadata {
 					// Give the metadata a GVK as OnlyMetadata projection does, so
 					// handler.EnqueueRequestForOwner can resolve its kind.

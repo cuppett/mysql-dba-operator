@@ -41,13 +41,11 @@ func suppliedSecret(namespace string, name string, data map[string]string,
 	owners ...metav1.OwnerReference) *v1.Secret {
 	GinkgoHelper()
 	secret := &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace, Name: name,
-			Labels:          map[string]string{"supplied-by": "someone"},
-			Annotations:     map[string]string{"note": "keep as it is"},
-			OwnerReferences: owners,
-		},
-		StringData: data,
+		Namespace: namespace, Name: name,
+		Labels:          map[string]string{"supplied-by": "someone"},
+		Annotations:     map[string]string{"note": "keep as it is"},
+		OwnerReferences: owners,
+		StringData:      data,
 	}
 	Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 	DeferCleanup(deleteAndWait, secret)
@@ -74,13 +72,13 @@ func userFrom(namespace string, username string, secretName string, key string,
 	ref mysqlv2alpha1.AdminConnectionRef) *mysqlv2alpha1.DatabaseUser {
 	GinkgoHelper()
 	user := &mysqlv2alpha1.DatabaseUser{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: username},
+		Namespace: namespace, Name: username,
 		Spec: mysqlv2alpha1.DatabaseUserSpec{
 			AdminConnection: ref,
 			Username:        username,
 			Authentication: &mysqlv2alpha1.DatabaseUserAuthentication{
 				SecretRef: &v1.SecretKeySelector{
-					LocalObjectReference: v1.LocalObjectReference{Name: secretName}, Key: key,
+					Name: secretName, Key: key,
 				},
 			},
 		},
@@ -199,7 +197,7 @@ var _ = Describe("A supplied password Secret", func() {
 		})
 		ref := suppliedSetup(namespace, "refused-change")
 		admin := &mysqlv2alpha1.AdminConnection{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: ref.Name}}
+			Namespace: namespace, Name: ref.Name}
 		update(admin, func(admin *mysqlv2alpha1.AdminConnection) {
 			admin.Spec.Host, admin.Spec.Port = "localhost", proxy.port()
 		})
@@ -402,13 +400,13 @@ var _ = Describe("A generated password Secret", func() {
 		user := isolatedUser(username)
 		user.Spec.Authentication = &mysqlv2alpha1.DatabaseUserAuthentication{
 			SecretRef: &v1.SecretKeySelector{
-				LocalObjectReference: v1.LocalObjectReference{Name: "raced"}, Key: "password",
+				Name: "raced", Key: "password",
 			},
 		}
 		cluster := newIsolatedCluster(user)
 		theirs := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: isolatedNamespace, Name: "raced"},
-			Data:       map[string][]byte{"password": []byte(firstValue)},
+			Namespace: isolatedNamespace, Name: "raced",
+			Data: map[string][]byte{"password": []byte(firstValue)},
 		}
 		cluster.users.Client = &raced{Client: cluster.client, first: theirs}
 		server := serverDB()

@@ -14,7 +14,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -104,8 +103,8 @@ func (f *tcpFront) adminConnection(uid string) *mysqlv2alpha1.AdminConnection {
 	number, err := strconv.Atoi(port)
 	Expect(err).ToNot(HaveOccurred())
 	return &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{Name: uid, Namespace: adminNamespace, UID: types.UID(uid)},
-		Spec:       mysqlv2alpha1.AdminConnectionSpec{Host: host, Port: int32(number)},
+		Name: uid, Namespace: adminNamespace, UID: types.UID(uid),
+		Spec: mysqlv2alpha1.AdminConnectionSpec{Host: host, Port: int32(number)},
 	}
 }
 
@@ -172,7 +171,7 @@ var _ = Describe("Server connections", func() {
 			strconv.Itoa(int(ServerAdminConnection.Spec.Port))))
 
 		cm := &v1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "cm-dial", Name: "endpoints"},
+			Namespace: "cm-dial", Name: "endpoints",
 			Data: map[string]string{
 				"db-host": "localhost",
 				"db-port": strconv.Itoa(int(frontPort(front))),
@@ -180,7 +179,7 @@ var _ = Describe("Server connections", func() {
 		}
 		c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(cm).Build()
 		adminConnection := &mysqlv2alpha1.AdminConnection{
-			ObjectMeta: metav1.ObjectMeta{Name: "cm-server", Namespace: "cm-dial", UID: types.UID("cm-server")},
+			Name: "cm-server", Namespace: "cm-dial", UID: types.UID("cm-server"),
 			Spec: mysqlv2alpha1.AdminConnectionSpec{
 				EndpointConfigMap: mysqlv2alpha1.EndpointConfigMapRef{
 					Name: "endpoints", HostKey: "db-host", PortKey: "db-port",

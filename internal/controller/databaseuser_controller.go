@@ -21,6 +21,10 @@ import (
 	goerrors "errors"
 	"fmt"
 
+	"reflect"
+	"strings"
+	"time"
+
 	"github.com/cuppett/mysql-dba-operator/orm"
 	"gorm.io/gorm"
 	v1 "k8s.io/api/core/v1"
@@ -30,14 +34,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
-	"reflect"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"strings"
-	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -145,7 +146,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	// Fetch the Database instance
 	loop.instance = &mysqlv2alpha1.DatabaseUser{}
-	err = r.Client.Get(ctx, req.NamespacedName, loop.instance)
+	err = r.Get(ctx, req.NamespacedName, loop.instance)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// Request object not found, could have been deleted after reconcile request.
@@ -218,8 +219,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 						_, grantsErr = r.keepGrants(ctx, &loop)
 					}
 					loop.instance.Status.Message = messageFinalizeFailed
-					var unclear *unclearAccount
-					if goerrors.As(ownErr, &unclear) {
+					if unclear, ok := goerrors.AsType[*unclearAccount](ownErr); ok {
 						loop.instance.Status.Message = unclear.message
 					}
 					return ctrl.Result{}, goerrors.Join(finalizeErr, grantsErr, r.saveStatus(ctx, &loop))
@@ -249,11 +249,11 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				Message:            refusalMessage(r.AdminNamespace),
 				ObservedGeneration: loop.instance.Generation,
 			})
-			loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
+			loop.instance.Status.Message = msgFurtherReconcileFailed
 			return ctrl.Result{}, r.saveStatus(ctx, &loop)
 		}
 		r.Log.Error(adminErr, "Failed to obtain AdminConnection or connection to database")
-		loop.instance.Status.Message = "Failed to further reconcile against current admin connection."
+		loop.instance.Status.Message = msgFurtherReconcileFailed
 		err = r.saveStatus(ctx, &loop)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -450,10 +450,8 @@ func (r *DatabaseUserReconciler) createSecret(ctx context.Context, loop *UserLoo
 
 	// Fetch the Secret instance
 	secret := &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretRef.Name,
-			Namespace: loop.instance.Namespace,
-		},
+		Name:      secretRef.Name,
+		Namespace: loop.instance.Namespace,
 	}
 	secret.Data = make(map[string][]byte)
 	secret.Data[secretRef.Key] = []byte(mysqlv2alpha1.GeneratePassword(length, specials, numbers, uppers))
@@ -461,7 +459,7 @@ func (r *DatabaseUserReconciler) createSecret(ctx context.Context, loop *UserLoo
 		return nil, err
 	}
 
-	err := r.Client.Create(ctx, secret)
+	err := r.Create(ctx, secret)
 	if errors.IsAlreadyExists(err) {
 		// Someone else made it first, so it is theirs, and only read.
 		return mysqlv2alpha1.GetSecret(ctx, r.Client, loop.instance.Namespace, secretRef)
@@ -499,7 +497,7 @@ func (r *DatabaseUserReconciler) userExists(loop *UserLoopContext) (bool, error)
 func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopContext) (bool, error) {
 
 	createQuery := "CREATE USER " + mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host)
-	params := make([]interface{}, 0)
+	params := make([]any, 0)
 
 	userDetails, err := r.userDetailString(loop, true)
 	if err != nil {
@@ -530,7 +528,7 @@ func (r *DatabaseUserReconciler) userCreate(ctx context.Context, loop *UserLoopC
 
 	err = r.runStmt(loop, createQuery, params...)
 	if err != nil {
-		if serverRefused(err) && !(noted && mayHaveBeenMade(loop, loop.instance.Status.Username)) {
+		if serverRefused(err) && (!noted || !mayHaveBeenMade(loop, loop.instance.Status.Username)) {
 			err = goerrors.Join(err, orm.DeleteUserRows(loop.db, loop.clusterID, note))
 		}
 		return false, err
@@ -640,7 +638,7 @@ func (r *DatabaseUserReconciler) userUpdate(ctx context.Context, loop *UserLoopC
 	}
 
 	// Grants were already synced, by keepGrants.
-	altered, err := r.userAlter(ctx, loop)
+	altered, err := r.userAlter(loop)
 	return altered || loop.grantsChanged, err
 }
 
@@ -654,8 +652,7 @@ func (r *DatabaseUserReconciler) refusedName(loop *UserLoopContext, username str
 	switch {
 	case goerrors.Is(err, errNameKept):
 		message = kept
-		var keptBy *nameKeptError
-		if goerrors.As(err, &keptBy) {
+		if keptBy, ok := goerrors.AsType[*nameKeptError](err); ok {
 			message = fmt.Sprintf("%s The name is kept for namespace %q by a leftover ownership row; "+
 				"an administrator can release it in the ownership ledger.", kept, keptBy.namespace)
 		}
@@ -671,7 +668,7 @@ func (r *DatabaseUserReconciler) refusedName(loop *UserLoopContext, username str
 
 // userAlter applies authentication and TLS changes, and reports whether there
 // were any.
-func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopContext) (bool, error) {
+func (r *DatabaseUserReconciler) userAlter(loop *UserLoopContext) (bool, error) {
 
 	userDetails, err := r.userDetailString(loop, false)
 	if err != nil {
@@ -683,7 +680,7 @@ func (r *DatabaseUserReconciler) userAlter(ctx context.Context, loop *UserLoopCo
 	}
 
 	alterQuery := "ALTER USER " + mysqlv2alpha1.QuotedAccount(loop.instance.Status.Username, loop.host) + userDetails
-	params := make([]interface{}, 0)
+	params := make([]any, 0)
 	err = r.runStmt(loop, alterQuery, params...)
 	if err != nil {
 		if !serverRefused(err) {
@@ -845,7 +842,7 @@ func tlsClause(instance *mysqlv2alpha1.DatabaseUser, createUser bool) string {
 	}
 }
 
-func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, args ...interface{}) error {
+func (r *DatabaseUserReconciler) runStmt(loop *UserLoopContext, query string, args ...any) error {
 	tx := loop.db.Exec(query, args...)
 	if tx.Error != nil {
 		// The statement is never logged, as it may hold credentials.
@@ -993,7 +990,7 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *DatabaseUserReconciler) findObjectsForSecret(ctx context.Context, secret client.Object) []reconcile.Request {
 
 	databaseUsers := &mysqlv2alpha1.DatabaseUserList{}
-	if err := r.Client.List(ctx, databaseUsers, client.InNamespace(secret.GetNamespace())); err != nil {
+	if err := r.List(ctx, databaseUsers, client.InNamespace(secret.GetNamespace())); err != nil {
 		r.Log.Error(err, "Failed to list DatabaseUsers for a Secret.", "Secret", client.ObjectKeyFromObject(secret))
 		return nil
 	}
@@ -1013,7 +1010,7 @@ func (r *DatabaseUserReconciler) findObjectsForDatabase(ctx context.Context, dat
 
 	// List all DatabaseUser objects in the same namespace
 	databaseUserList := &mysqlv2alpha1.DatabaseUserList{}
-	err := r.Client.List(ctx, databaseUserList, &client.ListOptions{Namespace: database.GetNamespace()})
+	err := r.List(ctx, databaseUserList, &client.ListOptions{Namespace: database.GetNamespace()})
 	if err != nil {
 		// handle error, perhaps log it
 		return nil
@@ -1040,7 +1037,7 @@ func (r *DatabaseUserReconciler) findObjectsForAdminConnection(ctx context.Conte
 
 	// List all DatabaseUser objects
 	databaseUserList := &mysqlv2alpha1.DatabaseUserList{}
-	err := r.Client.List(ctx, databaseUserList, &client.ListOptions{})
+	err := r.List(ctx, databaseUserList, &client.ListOptions{})
 	if err != nil {
 		// handle error, perhaps log it
 		return nil

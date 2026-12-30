@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
+	v1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -160,13 +161,18 @@ func TestExamplesKeepTheAdminNamespaceApart(t *testing.T) {
 	}
 }
 
-// The examples are opted into; the default install has none of them.
+// The examples are opted into; the default install has none of their
+// AdminConnections, Databases, DatabaseUsers or Secrets. The one NetworkPolicy
+// it does carry is the manager's own egress policy.
 func TestDefaultDeploymentLeavesTheExamplesOut(t *testing.T) {
 	namespaces := 0
+	policies := 0
 	for _, object := range render(t, filepath.Join("config", "default")) {
 		switch object.GetKind() {
-		case "AdminConnection", "Database", "DatabaseUser", "NetworkPolicy", "Secret":
+		case "AdminConnection", "Database", "DatabaseUser", "Secret":
 			t.Errorf("config/default has a %s, %s", object.GetKind(), object.GetName())
+		case "NetworkPolicy":
+			policies++
 		case "Namespace":
 			namespaces++
 		}
@@ -174,6 +180,55 @@ func TestDefaultDeploymentLeavesTheExamplesOut(t *testing.T) {
 	// The operator's and the admin namespace.
 	if namespaces != 2 {
 		t.Errorf("config/default has %d namespaces, want 2", namespaces)
+	}
+	if policies != 1 {
+		t.Errorf("config/default has %d NetworkPolicies, want the manager egress policy alone", policies)
+	}
+}
+
+// The default install restricts the manager to DNS, the API server and TCP 3306
+// egress, and opens only the probe and metrics ports to ingress.
+func TestDefaultInstallCarriesTheManagerEgressPolicy(t *testing.T) {
+	operator := deployment(t, filepath.Join("config", "default"))
+	var policy networkingv1.NetworkPolicy
+	found := false
+	for _, object := range render(t, filepath.Join("config", "default")) {
+		if object.GetKind() == "NetworkPolicy" {
+			convert(t, object, &policy)
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("config/default has no NetworkPolicy")
+	}
+	selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.Namespace != operator.Namespace || !selector.Matches(labels.Set(operator.Spec.Template.Labels)) {
+		t.Errorf("the policy selects %q not the manager pod in %q: %s",
+			policy.Namespace, operator.Namespace, selector)
+	}
+	if !slices.Equal(policy.Spec.PolicyTypes,
+		[]networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
+		t.Errorf("policyTypes is %q, want ingress and egress", policy.Spec.PolicyTypes)
+	}
+	if len(policy.Spec.Ingress) != 1 || len(policy.Spec.Ingress[0].Ports) != 2 {
+		t.Errorf("want one ingress rule with the probe and metrics ports: %+v", policy.Spec.Ingress)
+	}
+	if len(policy.Spec.Egress) != 3 {
+		t.Fatalf("found %d egress rules, want DNS, the API server and 3306", len(policy.Spec.Egress))
+	}
+	databasePort := false
+	for _, rule := range policy.Spec.Egress {
+		for _, port := range rule.Ports {
+			if port.Protocol != nil && *port.Protocol == v1.ProtocolTCP && port.Port.IntValue() == 3306 {
+				databasePort = true
+			}
+		}
+	}
+	if !databasePort {
+		t.Error("no egress rule allows TCP 3306 to the database servers")
 	}
 }
 

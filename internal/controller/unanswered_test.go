@@ -12,7 +12,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,8 +48,8 @@ var _ = Describe("A server that does not answer", func() {
 
 		silent := newTCPFront("")
 		unanswered := &mysqlv2alpha1.AdminConnection{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "unanswered"},
-			Spec:       mysqlv2alpha1.AdminConnectionSpec{Host: "localhost", Port: frontPort(silent)},
+			Namespace: namespace, Name: "unanswered",
+			Spec: mysqlv2alpha1.AdminConnectionSpec{Host: "localhost", Port: frontPort(silent)},
 		}
 		Expect(k8sClient.Create(ctx, unanswered)).To(Succeed())
 		DeferCleanup(deleteAndWait, unanswered)
@@ -109,13 +108,13 @@ var _ = Describe("A server that does not answer", func() {
 		server := serverDB()
 		serverAdministrator(server, "changed-admin", testPassword)
 		secret := &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Namespace: adminNamespace, Name: "changed-admin"},
-			Data:       map[string][]byte{"username": []byte("changed-admin"), "password": []byte("wrong")},
+			Namespace: adminNamespace, Name: "changed-admin",
+			Data: map[string][]byte{"username": []byte("changed-admin"), "password": []byte("wrong")},
 		}
 		client := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(secret).Build()
 		key := func(name string) mysqlv2alpha1.SecretKeySource {
 			return mysqlv2alpha1.SecretKeySource{SecretKeyRef: &v1.SecretKeySelector{
-				LocalObjectReference: v1.LocalObjectReference{Name: secret.Name}, Key: name,
+				Name: secret.Name, Key: name,
 			}}
 		}
 		front := newTCPFront(net.JoinHostPort(ServerAdminConnection.Spec.Host,

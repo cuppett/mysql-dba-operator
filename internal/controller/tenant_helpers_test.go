@@ -35,7 +35,7 @@ const (
 
 func createNamespace(name string) {
 	GinkgoHelper()
-	err := k8sClient.Create(ctx, &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	err := k8sClient.Create(ctx, &v1.Namespace{Name: name})
 	if !apierrors.IsAlreadyExists(err) {
 		Expect(err).ToNot(HaveOccurred())
 	}
@@ -55,7 +55,7 @@ func deleteAndWait(object client.Object) {
 func createAdminConnection(namespace string, name string, allowed ...string) *mysqlv2alpha1.AdminConnection {
 	GinkgoHelper()
 	adminConnection := &mysqlv2alpha1.AdminConnection{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Namespace: namespace, Name: name,
 		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			Host:              ServerAdminConnection.Spec.Host,
 			Port:              ServerAdminConnection.Spec.Port,
@@ -76,8 +76,8 @@ func newDatabase(namespace string, name string, databaseName string,
 	ref mysqlv2alpha1.AdminConnectionRef) *mysqlv2alpha1.Database {
 	GinkgoHelper()
 	database := &mysqlv2alpha1.Database{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       mysqlv2alpha1.DatabaseSpec{AdminConnection: ref, Name: databaseName},
+		Namespace: namespace, Name: name,
+		Spec: mysqlv2alpha1.DatabaseSpec{AdminConnection: ref, Name: databaseName},
 	}
 	Expect(k8sClient.Create(ctx, database)).To(Succeed())
 	DeferCleanup(func() {
@@ -108,21 +108,21 @@ func createUser(namespace string, username string, ref mysqlv2alpha1.AdminConnec
 	permissions ...mysqlv2alpha1.DatabasePermission) *mysqlv2alpha1.DatabaseUser {
 	GinkgoHelper()
 	secret := &v1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: username + "-password"},
-		Data:       map[string][]byte{"password": []byte(testPassword)},
+		Namespace: namespace, Name: username + "-password",
+		Data: map[string][]byte{"password": []byte(testPassword)},
 	}
 	Expect(k8sClient.Create(ctx, secret)).To(Succeed())
 	DeferCleanup(func() { deleteAndWait(secret) })
 
 	user := &mysqlv2alpha1.DatabaseUser{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: username},
+		Namespace: namespace, Name: username,
 		Spec: mysqlv2alpha1.DatabaseUserSpec{
 			AdminConnection: ref,
 			Username:        username,
 			Authentication: &mysqlv2alpha1.DatabaseUserAuthentication{
 				SecretRef: &v1.SecretKeySelector{
-					LocalObjectReference: v1.LocalObjectReference{Name: secret.Name},
-					Key:                  "password",
+					Name: secret.Name,
+					Key:  "password",
 				},
 			},
 			DatabasePermissions: permissions,

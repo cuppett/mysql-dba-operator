@@ -1,5 +1,7 @@
 # MySQL DBA Operator
 
+<img align="right" width="112" alt="MySQL DBA Operator icon" src="config/assets/mysql-dba-operator-icon.png">
+
 This operator does **not** provision MySQL database servers.
 It works against and within existing database servers (MySQL and MariaDB).
 It helps user applications by allowing provisioning of individual
@@ -11,10 +13,23 @@ original v1alpha1 API, conformant to the OpenShift API conventions
 for the full rationale). There is **no conversion path** from v1alpha1:
 existing resources must be recreated from manifests.
 
-See [Changes since v0.3.0](#changes-since-v030) and
-[Changes in v0.3.0](#changes-in-v030), and
-[running on a shared cluster](docs/shared-clusters.md) for who should be able to
-do what, with installable examples.
+## Documentation
+
+* [Installing](docs/INSTALL.md) — OLM and plain manifests, namespaces and the
+  trust boundary, roles for people, smoke test.
+* [Operations](docs/OPERATIONS.md) — the ownership ledger on the server and the
+  procedures that change it (adoption, moving a name, releasing a name).
+* [Releasing](docs/RELEASE.md) — what a tag publishes (manager image, OLM
+  bundle, File-Based Catalog, install manifests) and how to verify it.
+* [Migrating](docs/MIGRATION.md) — v1alpha1 to v2alpha1, v0.2 to v0.3, and
+  brownfield adoption.
+* [Architecture decisions](docs/adr/README.md) — the ADR record.
+* [Running on a shared cluster](docs/shared-clusters.md) — who should be able to
+  do what, with installable examples.
+* [AGENTS.md](AGENTS.md) — working on the repository: invariants, commands,
+  definition of done.
+* [Changes since v0.3.0](#changes-since-v030) and
+  [Changes in v0.3.0](#changes-in-v030).
 
 ## Design highlights
 
@@ -258,180 +273,12 @@ DELETE FROM zz_dba_operator.managed_users WHERE username = 'myuser' AND cluster_
 Always include <code>cluster_id</code>: on a server shared by several operators, a
 statement without it can match and remove another cluster's rows for the same
 name.
-
 #### Ownership ledger administration
 
-Three procedures let an administrator adopt existing schemas/accounts, move a
-name to another namespace, or release a name. Each runs SQL against
-<code>zz_dba_operator</code> with the server's administrative credentials. Scope
-every statement that targets a name by <code>cluster_id</code> as well as the row
-key: on a server shared by several operators, an unscoped statement can match or
-remove another cluster's rows for the same name.
-
-<code>cluster_id</code> is the operator's cluster identity: the value of the
-<code>--cluster-id</code> flag when set, and otherwise the UID of the
-<code>kube-system</code> namespace. Confirm it by looking at any row the operator
-wrote:
-
-<pre>
-SELECT DISTINCT cluster_id FROM zz_dba_operator.managed_databases;
-</pre>
-
-Every tombstone and reservation row has the deterministic primary key
-<code>orm.TombstoneKey(cluster_id, name)</code> — <code>"ts:"</code> followed by the
-first 33 hex characters of the SHA-256 of <code>cluster_id + "/" + name</code>
-(<code>database_name</code> for <code>managed_databases</code>, <code>username</code>
-for <code>managed_users</code>). You can compute it directly in MySQL/MariaDB with
-<code>CONCAT('ts:', LEFT(SHA2('&lt;cluster_id&gt;/&lt;name&gt;', 256), 33))</code>.
-
-All three procedures act on rows keyed by <code>uuid</code> <strong>and</strong>
-<code>cluster_id</code>. Only rows whose <code>uuid</code> begins with
-<code>ts:</code> are tombstones/reservations: a row whose <code>uuid</code> is a
-Kubernetes resource UID is a <strong>claimed owner row</strong> and must never be
-re-pointed or deleted by hand.
-
-##### 1. Brownfield adoption (#226)
-
-To let a tenant adopt an existing database or account, insert a reservation row
-bound to the target namespace <strong>before</strong> creating its
-<code>Database</code> or <code>DatabaseUser</code>:
-
-<pre>
--- For a Database named appdb (database_name is the name on the server):
-INSERT INTO zz_dba_operator.managed_databases
-  (uuid, cluster_id, namespace, name, database_name, created_at, updated_at)
-VALUES
-  (CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appdb'), 256), 33)),
-   '&lt;cluster_id&gt;', 'tenant-c', 'appdb', 'appdb', NOW(3), NOW(3));
-
--- For a DatabaseUser named appuser (username is the account name on the server):
-INSERT INTO zz_dba_operator.managed_users
-  (uuid, cluster_id, namespace, name, username, created_at, updated_at)
-VALUES
-  (CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appuser'), 256), 33)),
-   '&lt;cluster_id&gt;', 'tenant-c', 'appuser', 'appuser', NOW(3), NOW(3));
-</pre>
-
-(<code>name</code> is the expected Kubernetes resource name; once claimed, the
-owner row carries the real resource's name.)
-
-Then create the <code>Database</code> or <code>DatabaseUser</code> in that
-namespace (<code>tenant-c</code>), naming that database or account. Until the row
-exists for its namespace, an existing object is refused and left untouched
-(R1) — nothing in the tenant's own manifest can authorize adoption.
-
-What happens on adoption:
-
-* <strong>Observe-first:</strong> if the schema or account already exists, the
-  operator runs no <code>CREATE</code> and no <code>ALTER</code> on it. A
-  database keeps its current character set and collation, which are read into
-  <code>status</code>; an account keeps its password and authentication plugin.
-  If the schema or account does not exist yet, it is created normally.
-* <strong>Reclaim defaults:</strong> an adopted object has
-  <code>status.adopted: true</code> and resolves its reclaim policy like
-  any other object — <code>spec.reclaimPolicy</code>, then the
-  <code>AdminConnection</code>'s <code>defaultReclaimPolicy</code>, then
-  <code>Delete</code> on both axes — so set a policy explicitly to keep an
-  adopted database or account on deletion.
-* <strong>Grants:</strong> for an adopted <code>DatabaseUser</code>, the first
-  <code>syncGrants</code> runs as it does for a created user: grants in
-  <code>spec.databasePermissions</code> are applied, and database-level grants
-  not declared there are revoked. Declare the grants you want the account to
-  have in the spec when adopting. (Grants on a <code>Database</code> it adopts
-  are not touched; only dropping a database removes its grants.)
-* <strong>Password:</strong> an adopted account's password is not changed until
-  the referenced Secret's <code>resourceVersion</code> changes after adoption
-  (editing the Secret's data changes its <code>resourceVersion</code>).
-* <strong>Character set and collation drift:</strong> after adoption the usual
-  drift rules apply. A database whose <code>spec.characterSet</code> and
-  <code>spec.collate</code> are both unset is left alone; setting either puts the
-  declared pair in place.
-
-A <code>Database</code> or <code>DatabaseUser</code> in any other namespace for
-the same server name is refused.
-
-##### 2. Moving a name to another namespace (R5)
-
-Names never move on their own. Move a name from <code>ns-a</code> to
-<code>ns-b</code> in three steps:
-
-1. Delete the source <code>Database</code> (or <code>DatabaseUser</code>) in
-   <code>ns-a</code> and wait for its finalizer to finish (the object
-   disappears). The finalizer leaves a tombstone row bound to
-   <code>ns-a</code>. Under <code>Delete</code> the schema/account was also
-   dropped; under <code>Retain</code> it survives on the server.
-2. Re-point <strong>only the tombstone row</strong> to the target namespace.
-   Match both <code>uuid</code> (the <code>ts:</code> key) and
-   <code>cluster_id</code>:
-
-<pre>
-UPDATE zz_dba_operator.managed_databases
-SET namespace = 'ns-b', name = 'appdb', updated_at = NOW(3)
-WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appdb'), 256), 33))
-  AND cluster_id = '&lt;cluster_id&gt;';
-
-UPDATE zz_dba_operator.managed_users
-SET namespace = 'ns-b', name = 'appuser', updated_at = NOW(3)
-WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appuser'), 256), 33))
-  AND cluster_id = '&lt;cluster_id&gt;';
-</pre>
-
-(<code>Rows matched: 1</code> is the expected count; run only the statement
-matching the kind being moved.) The <code>WHERE uuid = ...</code> clause above
-matches only a <code>ts:</code> tombstone key, never a claimed row's UID
-<code>uuid</code>. Re-pointing a <strong>claimed</strong> row is invalid and
-unsupported: its <code>uuid</code> stays the source resource's UID, so even if
-its <code>namespace</code> column is changed, a new object in the target
-namespace has a different UID and is refused over an existing object. Never
-edit <code>uuid</code> on any row; complete step 1 (delete the source object
-and wait for its finalizer) so a tombstone exists first.
-
-3. Create the <code>Database</code> (or <code>DatabaseUser</code>) in
-   <code>ns-b</code> with that name. It claims the re-pointed tombstone (a
-   resource in <code>ns-a</code> can no longer take it). If the schema/account
-   survived (<code>Retain</code>), the new object adopts it as described above;
-   if it was dropped (<code>Delete</code>), the new object creates it fresh.
-
-##### 3. Releasing a name
-
-To unbind a tombstoned name from its namespace so that no namespace owns it in
-the ledger, delete <strong>the tombstone row only</strong>:
-
-<pre>
-DELETE FROM zz_dba_operator.managed_databases
-WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appdb'), 256), 33))
-  AND cluster_id = '&lt;cluster_id&gt;';
-
-DELETE FROM zz_dba_operator.managed_users
-WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('&lt;cluster_id&gt;', '/', 'appuser'), 256), 33))
-  AND cluster_id = '&lt;cluster_id&gt;';
-</pre>
-
-Run only the statement for the kind you are releasing. This removes the ledger's
-binding on the name; it does not drop a schema or account still on the server. If
-one did survive (a <code>Retain</code> delete) and the tombstone is removed, a
-tenant object alone still cannot adopt it — insert a reservation row again
-(procedure 1) for whichever namespace is to have it. There is deliberately no
-operator flag for releasing names or for restoring the old "delete the ledger
-row on finalize" behaviour: that behaviour is what let a second namespace claim
-a deleted tenant's name.
-
-An abandoned resource — one deleted while its <code>AdminConnection</code> was
-missing or not permitted — leaves its <strong>owner row</strong> behind (its
-<code>uuid</code> is the resource's UID, not a <code>ts:</code> key), and that row
-keeps the name for its namespace just as a tombstone does. Release it the same
-way, by deleting that row with its <code>uuid</code> and <code>cluster_id</code>:
-
-<pre>
-DELETE FROM zz_dba_operator.managed_databases
-WHERE uuid = '&lt;leftover resource UID&gt;' AND cluster_id = '&lt;cluster_id&gt;';
-
-DELETE FROM zz_dba_operator.managed_users
-WHERE uuid = '&lt;leftover resource UID&gt;' AND cluster_id = '&lt;cluster_id&gt;';
-</pre>
-
-This only unbinds the name; it does not drop a schema or account still on the
-server.
+Three administrator procedures — adopting existing schemas/accounts, moving a
+name between namespaces, and releasing a name — are in the
+[Operations Guide](docs/OPERATIONS.md#ownership-ledger-administration), along
+with the `cluster_id` and tombstone-key rules every statement must follow.
 
 ### Database
 
@@ -921,13 +768,24 @@ make test
 The suite runs against envtest (Kubernetes 1.37 assets) plus a real
 MySQL/MariaDB container via testcontainers. Set <code>MYSQL_IMAGE</code> to run
 it against a different server image; CI covers the LTS lines
-(MariaDB 11.4/11.8, MySQL 8.4/9.7) against envtest 1.36 and 1.37.
+(MariaDB 10.11/11.4/11.8/12.3, MySQL 8.4/9.7) against envtest 1.36 and 1.37.
 
-API conformance to the OpenShift conventions is gated in-repo:
+An end-to-end suite runs the built image on a Kind cluster with an in-cluster
+MariaDB server:
 
 ```bash
-make lint-api
+make test-e2e
 ```
+
+Code style, API conformance to the OpenShift conventions, and the linter
+configuration are gated in-repo:
+
+```bash
+make lint-config lint lint-api
+```
+
+See [AGENTS.md](AGENTS.md) for the full command list and the invariants a change
+must not break.
 
 ### Lineage
 
