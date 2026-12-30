@@ -8,6 +8,7 @@ import (
 	"net"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -68,6 +69,17 @@ func sslType(server *gorm.DB, username string) string {
 	Expect(server.Raw("SELECT ssl_type FROM mysql.user WHERE User = ? AND Host = '%'", username).
 		Scan(&required).Error).To(Succeed())
 	return required
+}
+
+// serverOffersSSL reports whether the server can answer over TLS. An
+// account required to use SSL can never log in on a server that cannot
+// offer it, so a spec that logs one in cannot run there — the stock
+// mariadb:10.11 image ships with have_ssl DISABLED.
+func serverOffersSSL(server *gorm.DB) bool {
+	GinkgoHelper()
+	var have string
+	Expect(server.Raw("SELECT @@GLOBAL.have_ssl").Scan(&have).Error).To(Succeed())
+	return have != "" && !strings.EqualFold(have, "DISABLED") && !strings.EqualFold(have, "NO")
 }
 
 // statementsBy runs the period with the server logging, and returns what the
@@ -168,6 +180,9 @@ var _ = Describe("Checking again", func() {
 	})
 
 	It("makes a database and an account dropped on the server again", func() {
+		if !serverOffersSSL(serverDB()) {
+			Skip("server offers no SSL, so a REQUIRE SSL account cannot log in")
+		}
 		const namespace = "recheck-dropped"
 		const username = "recheck-dropped"
 		manager, ref, server := checkedOften(namespace)
