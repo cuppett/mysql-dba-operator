@@ -1,0 +1,28 @@
+# Synthetic test fixtures reported as false positives by Red Hat Information
+# Security (PwnedAlert/LeakTK). Match the values rather than excluding the test
+# files, so any future credential in those files is still reported.
+[allowlist]
+regexes = [
+    # Generic password in connection_secret_test.go (18bec93, lines 27 and
+    # 40), and the decoded URI password there and in connection_types_test.go.
+    '''Ab3!xYz9#Qw''',
+
+    # Percent-encoded URI password in connection_secret_test.go (18bec93,
+    # lines 41 and 86) and connection_types_test.go (da56f8a, line 39).
+    '''Ab3%21xYz9%23Qw''',
+
+    # Decoded userinfo-delimiter password in connection_types_test.go
+    # (da56f8a, line 57).
+    '''p@:/%!word''',
+
+    # Raw userinfo-delimiter password in connection_types_test.go (da56f8a,
+    # line 57).
+    '''p%40%3A%2F%25%21word''',
+
+    # Raw encoded-sequence password in connection_types_test.go (da56f8a,
+    # line 66).
+    '''a%2540b''',
+
+    # Rotated synthetic password in credentials_test.go (4500996, line 29).
+    '''Synthetic-Rotated-4PmK''',
+]
