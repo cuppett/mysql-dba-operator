@@ -20,16 +20,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// GrantKind names the kind of ledger row an OwnershipGrant admits.
+// GrantResource names the kind of ledger row an OwnershipGrant admits.
 // +kubebuilder:validation:Enum=Database;DatabaseUser
-type GrantKind string
+type GrantResource string
 
-// Grant kinds.
+// Grant resources.
 const (
-	// GrantKindDatabase grants a database name.
-	GrantKindDatabase GrantKind = "Database"
-	// GrantKindDatabaseUser grants an account name.
-	GrantKindDatabaseUser GrantKind = "DatabaseUser"
+	// GrantResourceDatabase grants a database name.
+	GrantResourceDatabase GrantResource = "Database"
+	// GrantResourceDatabaseUser grants an account name.
+	GrantResourceDatabaseUser GrantResource = "DatabaseUser"
 )
 
 // GrantAction names what an OwnershipGrant does to the name it grants.
@@ -50,8 +50,8 @@ const (
 // different grant, and a pending grant must not be quietly re-aimed.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.serverRef.namespace) && size(self.serverRef.namespace) > 0",message="serverRef.namespace is required"
-// +kubebuilder:validation:XValidation:rule="self.action == 'Adopt' => has(self.name) && size(self.name) > 0",message="name is required for Adopt"
-// +kubebuilder:validation:XValidation:rule="self.action == 'Takeover' => has(self.sourceCluster) && size(self.sourceCluster) > 0",message="sourceCluster is required for Takeover"
+// +kubebuilder:validation:XValidation:rule="!(self.action == 'Adopt') || (has(self.name) && size(self.name) > 0)",message="name is required for Adopt"
+// +kubebuilder:validation:XValidation:rule="!(self.action == 'Takeover') || (has(self.sourceCluster) && size(self.sourceCluster) > 0)",message="sourceCluster is required for Takeover"
 // +kubebuilder:validation:XValidation:rule="!has(self.name) || size(self.name) > 0",message="name must not be empty when set"
 type OwnershipGrantSpec struct {
 	// serverRef names the AdminConnection for the server whose ledger is
@@ -67,13 +67,14 @@ type OwnershipGrantSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="namespace must be a valid DNS-1123 label"
 	Namespace string `json:"namespace,omitempty"`
 
-	// kind is Database or DatabaseUser.
+	// resource is Database or DatabaseUser.
 	// +required
-	Kind GrantKind `json:"kind,omitempty"`
+	Resource GrantResource `json:"resource,omitempty"`
 
 	// name is the ledger name granted. Required for Adopt; on Takeover an
 	// empty name takes over every row of sourceCluster in namespace.
 	// +optional
+	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=64
 	Name string `json:"name,omitempty"`
 
@@ -90,30 +91,6 @@ type OwnershipGrantSpec struct {
 
 // OwnershipGrantStatus defines the observed state of OwnershipGrant.
 type OwnershipGrantStatus struct {
-	// applied reports whether the grant has written its reservation.
-	// An applied grant never fires again; deleting it is the only way
-	// to disarm a pending one.
-	// +optional
-	Applied bool `json:"applied,omitempty"`
-
-	// appliedAt is when the reservation was written.
-	// +optional
-	AppliedAt *metav1.Time `json:"appliedAt,omitempty"`
-
-	// rows lists the ledger uuids written by the grant.
-	// +optional
-	// +listType=atomic
-	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=256
-	Rows []string `json:"rows,omitempty"`
-
-	// message conveys the current state, phase or issue.
-	// Deprecated: prefer reading conditions.
-	// +optional
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=256
-	Message string `json:"message,omitempty"`
-
 	// conditions represent the latest available observations of the
 	// OwnershipGrant's state.
 	// +optional
@@ -123,9 +100,33 @@ type OwnershipGrantStatus struct {
 	// +kubebuilder:validation:MaxItems=8
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
+	// appliedAt is when the reservation was written. The Applied
+	// condition carries the state: True once the reservation has been
+	// written, False while the grant is armed and not yet eligible.
+	// An applied grant never fires again; deleting it is the only way
+	// to disarm a pending one.
+	// +optional
+	AppliedAt *metav1.Time `json:"appliedAt,omitempty"`
+
+	// rows lists the ledger uuids written by the grant.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=36
+	Rows []string `json:"rows,omitempty"`
+
+	// message conveys the current state, phase or issue.
+	// Deprecated: prefer reading conditions.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=256
+	Message string `json:"message,omitempty"`
+
 	// observedGeneration is the spec generation last reconciled.
 	// +optional
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	ObservedGeneration *int64 `json:"observedGeneration,omitempty"`
 }
 
 // Condition types for OwnershipGrant.

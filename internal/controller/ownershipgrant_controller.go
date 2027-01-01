@@ -103,15 +103,16 @@ func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	// One-shot: an applied grant never fires again, and a deleting grant
 	// has no finalizer to run.
-	if grant.Status.Applied || grant.GetDeletionTimestamp() != nil {
+	applied := meta.FindStatusCondition(grant.Status.Conditions, mysqlv2alpha1.OwnershipGrantApplied)
+	if (applied != nil && applied.Status == metav1.ConditionTrue) || grant.GetDeletionTimestamp() != nil {
 		return ctrl.Result{}, nil
 	}
 
 	before := grant.Status.DeepCopy()
 	pending := func(message string) grantOutcome {
-		grant.Status.Applied = false
 		grant.Status.Message = message
-		grant.Status.ObservedGeneration = grant.Generation
+		generation := grant.Generation
+		grant.Status.ObservedGeneration = &generation
 		meta.SetStatusCondition(&grant.Status.Conditions, metav1.Condition{
 			Type:               mysqlv2alpha1.OwnershipGrantApplied,
 			Status:             metav1.ConditionFalse,
@@ -165,13 +166,13 @@ func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	var outcome grantOutcome
-	switch grant.Spec.Kind {
-	case mysqlv2alpha1.GrantKindDatabase:
-		outcome = r.grantDatabase(ctx, db, grant, pending)
-	case mysqlv2alpha1.GrantKindDatabaseUser:
-		outcome = r.grantUser(ctx, db, grant, pending)
+	switch grant.Spec.Resource {
+	case mysqlv2alpha1.GrantResourceDatabase:
+		outcome = r.grantDatabase(db, grant, pending)
+	case mysqlv2alpha1.GrantResourceDatabaseUser:
+		outcome = r.grantUser(db, grant, pending)
 	default:
-		outcome = pending(fmt.Sprintf("unknown kind %q", grant.Spec.Kind))
+		outcome = pending(fmt.Sprintf("unknown resource %q", grant.Spec.Resource))
 	}
 	if outcome.err != nil {
 		return ctrl.Result{}, outcome.err
@@ -187,11 +188,11 @@ func (r *OwnershipGrantReconciler) apply(ctx context.Context, grant *mysqlv2alph
 	rows []string) (ctrl.Result, error) {
 
 	now := metav1.Now()
-	grant.Status.Applied = true
 	grant.Status.AppliedAt = &now
 	grant.Status.Rows = rows
 	grant.Status.Message = "Grant applied"
-	grant.Status.ObservedGeneration = grant.Generation
+	generation := grant.Generation
+	grant.Status.ObservedGeneration = &generation
 	meta.SetStatusCondition(&grant.Status.Conditions, metav1.Condition{
 		Type:               mysqlv2alpha1.OwnershipGrantApplied,
 		Status:             metav1.ConditionTrue,
@@ -216,8 +217,8 @@ func (r *OwnershipGrantReconciler) apply(ctx context.Context, grant *mysqlv2alph
 // remains in the namespace.
 func (r *OwnershipGrantReconciler) writtenBy(db *gorm.DB, grant *mysqlv2alpha1.OwnershipGrant) ([]string, bool, error) {
 	uid := string(grant.UID)
-	switch grant.Spec.Kind {
-	case mysqlv2alpha1.GrantKindDatabase:
+	switch grant.Spec.Resource {
+	case mysqlv2alpha1.GrantResourceDatabase:
 		if grant.Spec.Name != "" {
 			key := orm.TombstoneKey(r.ClusterID, grant.Spec.Name)
 			rows, err := orm.DatabaseRows(db, r.ClusterID, key)
@@ -248,7 +249,7 @@ func (r *OwnershipGrantReconciler) writtenBy(db *gorm.DB, grant *mysqlv2alpha1.O
 		}
 		slices.Sort(written)
 		return written, true, nil
-	case mysqlv2alpha1.GrantKindDatabaseUser:
+	case mysqlv2alpha1.GrantResourceDatabaseUser:
 		if grant.Spec.Name != "" {
 			key := orm.TombstoneUserKey(r.ClusterID, grant.Spec.Name, "%")
 			rows, err := orm.UserRows(db, r.ClusterID, key)
@@ -283,7 +284,7 @@ func (r *OwnershipGrantReconciler) writtenBy(db *gorm.DB, grant *mysqlv2alpha1.O
 	return nil, false, nil
 }
 
-func (r *OwnershipGrantReconciler) grantDatabase(ctx context.Context, db *gorm.DB,
+func (r *OwnershipGrantReconciler) grantDatabase(db *gorm.DB,
 	grant *mysqlv2alpha1.OwnershipGrant, pending func(string) grantOutcome) grantOutcome {
 
 	if grant.Spec.Name == "" {
@@ -319,7 +320,7 @@ func (r *OwnershipGrantReconciler) grantDatabase(ctx context.Context, db *gorm.D
 
 // grantUser is grantDatabase for accounts. Grants name the account at
 // host "%" only; the spec has no host field.
-func (r *OwnershipGrantReconciler) grantUser(ctx context.Context, db *gorm.DB,
+func (r *OwnershipGrantReconciler) grantUser(db *gorm.DB,
 	grant *mysqlv2alpha1.OwnershipGrant, pending func(string) grantOutcome) grantOutcome {
 
 	if grant.Spec.Name == "" {
@@ -394,17 +395,16 @@ func (r *OwnershipGrantReconciler) takeoverDatabase(db *gorm.DB,
 			return pending(fmt.Sprintf("trusted ledger row %s of this cluster is never replaced",
 				row.Uuid))
 		}
-		if row.ClusterId != grant.Spec.SourceCluster {
-			return pending(fmt.Sprintf("ledger row %s of cluster %s holds %q",
-				row.Uuid, row.ClusterId, grant.Spec.Name))
-		}
-		if row.Namespace != grant.Spec.Namespace {
+	}
+	// Rows of other clusters are never touched: they do not block a
+	// takeover of the source cluster's rows, and still bind the name
+	// through the ordinary claim rules.
+	var source []orm.ManagedDatabase
+	for _, row := range named {
+		if row.ClusterId == grant.Spec.SourceCluster && row.Namespace != grant.Spec.Namespace {
 			return pending(fmt.Sprintf("ledger row %s of cluster %s is bound to namespace %q, not %q",
 				row.Uuid, row.ClusterId, row.Namespace, grant.Spec.Namespace))
 		}
-	}
-	var source []orm.ManagedDatabase
-	for _, row := range named {
 		if row.ClusterId == grant.Spec.SourceCluster {
 			source = append(source, row)
 		}
@@ -452,17 +452,14 @@ func (r *OwnershipGrantReconciler) takeoverUser(db *gorm.DB,
 			return pending(fmt.Sprintf("trusted ledger row %s of this cluster is never replaced",
 				row.Uuid))
 		}
-		if row.ClusterId != grant.Spec.SourceCluster {
-			return pending(fmt.Sprintf("ledger row %s of cluster %s holds %q",
-				row.Uuid, row.ClusterId, grant.Spec.Name))
-		}
-		if row.Namespace != grant.Spec.Namespace {
+	}
+	// Rows of other clusters are never touched, as in takeoverDatabase.
+	var source []orm.ManagedUser
+	for _, row := range named {
+		if row.ClusterId == grant.Spec.SourceCluster && row.Namespace != grant.Spec.Namespace {
 			return pending(fmt.Sprintf("ledger row %s of cluster %s is bound to namespace %q, not %q",
 				row.Uuid, row.ClusterId, row.Namespace, grant.Spec.Namespace))
 		}
-	}
-	var source []orm.ManagedUser
-	for _, row := range named {
 		if row.ClusterId == grant.Spec.SourceCluster {
 			source = append(source, row)
 		}

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const DatabaseName = "zz_dba_operator"
@@ -523,18 +524,25 @@ func WriteGrantedUserTombstone(gormDB *gorm.DB, clusterID, grantUID, namespace, 
 }
 
 // writeSignedDatabaseRow writes record in one statement, signed before the
-// write. The caller has fixed CreatedAt and UpdatedAt; Save would restamp
-// UpdatedAt, so it is omitted from the write and the signature covers the
-// values as written. The row is then read back once and must verify, or the
-// write is an error. GrantUid is taken as given: "" unless the row is
-// written under an OwnershipGrant.
+// write. The upsert names every column, so the row stores exactly the
+// signed values: Save would restamp UpdatedAt, and Omitting it would
+// leave the column at its default. The row is then read back once and
+// must verify, or the write is an error. GrantUid is taken as given:
+// "" unless the row is written under an OwnershipGrant.
 func writeSignedDatabaseRow(gormDB *gorm.DB, clusterID string, record ManagedDatabase) error {
 	record.LeaseUntil = epochTime()
 	record.ClusterId = clusterID
+	// DATETIME(3) stores milliseconds and rounds on write; sign the
+	// truncated values so the payload matches what the row reads back.
+	record.CreatedAt = record.CreatedAt.Truncate(time.Millisecond)
+	record.UpdatedAt = record.UpdatedAt.Truncate(time.Millisecond)
 	if err := signDatabaseRow(&record); err != nil {
 		return fmt.Errorf("signing the database ledger row: %w", err)
 	}
-	if err := gormDB.Omit("UpdatedAt").Save(&record).Error; err != nil {
+	if err := gormDB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "uuid"}},
+		DoUpdates: databaseRowUpdates(record),
+	}).Create(&record).Error; err != nil {
 		return fmt.Errorf("recording database ownership: %w", err)
 	}
 	rows, err := DatabaseRows(gormDB, clusterID, record.Uuid)
@@ -555,10 +563,15 @@ func writeSignedDatabaseRow(gormDB *gorm.DB, clusterID string, record ManagedDat
 func writeSignedUserRow(gormDB *gorm.DB, clusterID string, record ManagedUser) error {
 	record.LeaseUntil = epochTime()
 	record.ClusterId = clusterID
+	record.CreatedAt = record.CreatedAt.Truncate(time.Millisecond)
+	record.UpdatedAt = record.UpdatedAt.Truncate(time.Millisecond)
 	if err := signUserRow(&record); err != nil {
 		return fmt.Errorf("signing the user ledger row: %w", err)
 	}
-	if err := gormDB.Omit("UpdatedAt").Save(&record).Error; err != nil {
+	if err := gormDB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "uuid"}},
+		DoUpdates: userRowUpdates(record),
+	}).Create(&record).Error; err != nil {
 		return fmt.Errorf("recording user ownership: %w", err)
 	}
 	rows, err := UserRows(gormDB, clusterID, record.Uuid)
@@ -573,6 +586,30 @@ func writeSignedUserRow(gormDB *gorm.DB, clusterID string, record ManagedUser) e
 		return fmt.Errorf("user ledger row %s did not verify after writing: %s", record.Uuid, reason)
 	}
 	return nil
+}
+
+// databaseRowUpdates is the OnConflict update set for a signed database
+// row: every column but the uuid key, so a rewrite stores exactly the
+// signed values rather than restamping any of them.
+func databaseRowUpdates(record ManagedDatabase) clause.Set {
+	return clause.Assignments(map[string]any{
+		"cluster_id": record.ClusterId, "namespace": record.Namespace,
+		"name": record.Name, "database_name": record.DatabaseName,
+		"created_at": record.CreatedAt, "updated_at": record.UpdatedAt,
+		"signature": record.Signature, "lease_until": record.LeaseUntil,
+		"grant_uid": record.GrantUid,
+	})
+}
+
+// userRowUpdates is databaseRowUpdates for a user row.
+func userRowUpdates(record ManagedUser) clause.Set {
+	return clause.Assignments(map[string]any{
+		"cluster_id": record.ClusterId, "namespace": record.Namespace,
+		"name": record.Name, "username": record.Username, "host": record.Host,
+		"created_at": record.CreatedAt, "updated_at": record.UpdatedAt,
+		"signature": record.Signature, "lease_until": record.LeaseUntil,
+		"grant_uid": record.GrantUid,
+	})
 }
 
 // RecordDatabase writes record and removes every other claim on its database

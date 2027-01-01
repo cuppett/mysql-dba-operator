@@ -16,6 +16,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -72,6 +73,32 @@ func bindManagerRole(user string, namespaces ...string) {
 	}
 }
 
+// bindGrantRole gives a user exactly the cluster-scoped permissions the
+// OwnershipGrant controller needs, cluster-wide. OwnershipGrants are
+// cluster-scoped, so a RoleBinding in one namespace cannot reach them:
+// a scoped deployment needs this one binding beside the namespace ones.
+func bindGrantRole(user string) {
+	GinkgoHelper()
+	role := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "ownershipgrants-manager"},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{mysqlv2alpha1.GroupVersion.Group}, Resources: []string{"ownershipgrants"},
+				Verbs: []string{"get", "list", "watch"}},
+			{APIGroups: []string{mysqlv2alpha1.GroupVersion.Group}, Resources: []string{"ownershipgrants/status"},
+				Verbs: []string{"update"}},
+		},
+	}
+	Expect(k8sClient.Create(ctx, role)).To(Succeed())
+	DeferCleanup(deleteAndWait, role)
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: user + "-grants"},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
+	}
+	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+	DeferCleanup(deleteAndWait, binding)
+}
+
 var _ = Describe("The operator's role", func() {
 
 	DescribeTable("is enough for what the operator does",
@@ -92,6 +119,7 @@ var _ = Describe("The operator's role", func() {
 			setup := managerSetup{config: account.Config(), adminNamespace: admin}
 			if scoped {
 				bindManagerRole(operator+"-"+prefix, admin, tenant)
+				bindGrantRole(operator + "-" + prefix)
 				setup.watchNamespaces = []string{tenant}
 			} else {
 				bindManagerRole(operator + "-" + prefix)

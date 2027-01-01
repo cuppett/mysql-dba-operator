@@ -45,17 +45,12 @@ spec:
                 - Adopt
                 - Takeover
                 type: string
-              kind:
-                description: kind is Database or DatabaseUser.
-                enum:
-                - Database
-                - DatabaseUser
-                type: string
               name:
                 description: |-
                   name is the ledger name granted. Required for Adopt; on Takeover an
                   empty name takes over every row of sourceCluster in namespace.
                 maxLength: 64
+                minLength: 1
                 type: string
               namespace:
                 description: namespace is the namespace in this cluster that is being
@@ -66,6 +61,12 @@ spec:
                 x-kubernetes-validations:
                 - message: namespace must be a valid DNS-1123 label
                   rule: self.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+              resource:
+                description: resource is Database or DatabaseUser.
+                enum:
+                - Database
+                - DatabaseUser
+                type: string
               serverRef:
                 description: |-
                   serverRef names the AdminConnection for the server whose ledger is
@@ -102,8 +103,8 @@ spec:
                 type: string
             required:
             - action
-            - kind
             - namespace
+            - resource
             - serverRef
             type: object
             x-kubernetes-validations:
@@ -113,24 +114,23 @@ spec:
               rule: has(self.serverRef.namespace) && size(self.serverRef.namespace)
                 > 0
             - message: name is required for Adopt
-              rule: self.action == 'Adopt' => has(self.name) && size(self.name) >
-                0
+              rule: '!(self.action == ''Adopt'') || (has(self.name) && size(self.name)
+                > 0)'
             - message: sourceCluster is required for Takeover
-              rule: self.action == 'Takeover' => has(self.sourceCluster) && size(self.sourceCluster)
-                > 0
+              rule: '!(self.action == ''Takeover'') || (has(self.sourceCluster) &&
+                size(self.sourceCluster) > 0)'
             - message: name must not be empty when set
               rule: '!has(self.name) || size(self.name) > 0'
           status:
             description: status of the OwnershipGrant.
             properties:
-              applied:
+              appliedAt:
                 description: |-
-                  applied reports whether the grant has written its reservation.
+                  appliedAt is when the reservation was written. The Applied
+                  condition carries the state: True once the reservation has been
+                  written, False while the grant is armed and not yet eligible.
                   An applied grant never fires again; deleting it is the only way
                   to disarm a pending one.
-                type: boolean
-              appliedAt:
-                description: appliedAt is when the reservation was written.
                 format: date-time
                 type: string
               conditions:
@@ -211,6 +211,8 @@ spec:
               rows:
                 description: rows lists the ledger uuids written by the grant.
                 items:
+                  maxLength: 36
+                  minLength: 1
                   type: string
                 maxItems: 256
                 minItems: 1

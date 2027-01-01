@@ -7,6 +7,6 @@ spec:
     namespace: mysql-dba-operator-admin
     name: admin-connection-sample
   namespace: sample-tenant
-  kind: Database
+  resource: Database
   name: sample
   action: Adopt

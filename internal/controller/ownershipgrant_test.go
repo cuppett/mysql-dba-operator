@@ -34,10 +34,9 @@ func grantServerRef() mysqlv2alpha1.AdminConnectionRef {
 // addGrant creates an OwnershipGrant in the cluster's fake API.
 func addGrant(c *isolatedCluster, name, uid string, spec mysqlv2alpha1.OwnershipGrantSpec) *mysqlv2alpha1.OwnershipGrant {
 	GinkgoHelper()
-	grant := &mysqlv2alpha1.OwnershipGrant{
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid)},
-		Spec:       spec,
-	}
+	grant := &mysqlv2alpha1.OwnershipGrant{Spec: spec}
+	grant.Name = name
+	grant.UID = types.UID(uid)
 	Expect(c.client.Create(ctx, grant)).To(Succeed())
 	return grant
 }
@@ -58,10 +57,20 @@ func (c *isolatedCluster) fetchGrant(grant *mysqlv2alpha1.OwnershipGrant) *mysql
 	return fresh
 }
 
+// expectApplied asserts the grant's Applied condition is True and it
+// recorded when it wrote.
+func expectApplied(grant *mysqlv2alpha1.OwnershipGrant) {
+	GinkgoHelper()
+	condition := meta.FindStatusCondition(grant.Status.Conditions, mysqlv2alpha1.OwnershipGrantApplied)
+	Expect(condition).ToNot(BeNil())
+	Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+	Expect(condition.Reason).To(Equal(mysqlv2alpha1.OwnershipGrantReasonApplied))
+	Expect(grant.Status.AppliedAt).ToNot(BeNil())
+}
+
 // expectPending asserts the grant stayed armed with the given reason.
 func expectPending(grant *mysqlv2alpha1.OwnershipGrant, messageSubstr string) {
 	GinkgoHelper()
-	Expect(grant.Status.Applied).To(BeFalse())
 	condition := meta.FindStatusCondition(grant.Status.Conditions, mysqlv2alpha1.OwnershipGrantApplied)
 	Expect(condition).ToNot(BeNil())
 	Expect(condition.Status).To(Equal(metav1.ConditionFalse))
@@ -114,13 +123,13 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster(database)
 		grant := addGrant(cluster, "adopt-db", "grant-adopt-db", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "grant-adopt_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "grant-adopt_db",
 			Action: mysqlv2alpha1.GrantActionAdopt,
 		})
 		cluster.reconcileGrant(grant)
 
 		fetched := cluster.fetchGrant(grant)
-		Expect(fetched.Status.Applied).To(BeTrue())
+		expectApplied(fetched)
 		key := orm.TombstoneKey(testClusterID, "grant-adopt_db")
 		Expect(fetched.Status.Rows).To(Equal([]string{key}))
 		Expect(fetched.Status.AppliedAt).ToNot(BeNil())
@@ -156,13 +165,13 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster(user, secret)
 		grant := addGrant(cluster, "adopt-user", "grant-adopt-user", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabaseUser, Name: name,
+			Resource: mysqlv2alpha1.GrantResourceDatabaseUser, Name: name,
 			Action: mysqlv2alpha1.GrantActionAdopt,
 		})
 		cluster.reconcileGrant(grant)
 
 		fetched := cluster.fetchGrant(grant)
-		Expect(fetched.Status.Applied).To(BeTrue())
+		expectApplied(fetched)
 		key := orm.TombstoneUserKey(testClusterID, name, "%")
 		Expect(fetched.Status.Rows).To(Equal([]string{key}))
 		rows, err := orm.UserRows(server, testClusterID, key)
@@ -189,12 +198,12 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster()
 		grant := addGrant(cluster, "once", "grant-once", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "once_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "once_db",
 			Action: mysqlv2alpha1.GrantActionAdopt,
 		})
 		cluster.reconcileGrant(grant)
 		applied := cluster.fetchGrant(grant)
-		Expect(applied.Status.Applied).To(BeTrue())
+		expectApplied(applied)
 
 		cluster.reconcileGrant(grant)
 		again := cluster.fetchGrant(grant)
@@ -208,7 +217,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster()
 		grant := addGrant(cluster, "crash", "grant-crash", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "crash_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "crash_db",
 			Action: mysqlv2alpha1.GrantActionAdopt,
 		})
 		// The reservation landed; the status write did not.
@@ -220,7 +229,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 
 		cluster.reconcileGrant(grant)
 		fetched := cluster.fetchGrant(grant)
-		Expect(fetched.Status.Applied).To(BeTrue())
+		expectApplied(fetched)
 		Expect(fetched.Status.Rows).To(Equal([]string{key}))
 
 		after, err := orm.DatabaseRows(server, testClusterID, key)
@@ -242,7 +251,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster()
 		grant := addGrant(cluster, "adopt-t11", "grant-t11", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "t11_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "t11_db",
 			Action: mysqlv2alpha1.GrantActionAdopt,
 		})
 		cluster.reconcileGrant(grant)
@@ -252,7 +261,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 		execSQL(server, "DELETE FROM "+orm.DatabaseName+".managed_databases WHERE uuid = "+
 			quoteSQL(orm.TombstoneKey(testClusterID, "t11_db")))
 		cluster.reconcileGrant(grant)
-		Expect(cluster.fetchGrant(grant).Status.Applied).To(BeTrue())
+		expectApplied(cluster.fetchGrant(grant))
 
 		database := isolatedDatabase("t11-asker", "t11_db")
 		cluster = newIsolatedCluster(database)
@@ -264,22 +273,22 @@ var _ = Describe("Ownership grants (#217)", func() {
 
 	It("T17: Takeover replaces the source cluster's owner row only", func() {
 		server := serverDB()
-		DeferCleanup(forgetOnServer, server, []string{"takeover_db", "other_db"}, []string{})
+		DeferCleanup(forgetOnServer, server, []string{"takeover_db"}, []string{})
 		createTable(server, "takeover_db")
 
 		foreignDatabaseRow(server, grantSourceCluster, "source-owner-uid", isolatedNamespace, "takeover_db")
-		foreignDatabaseRow(server, grantOtherCluster, "other-owner-uid", isolatedNamespace, "other_db")
+		foreignDatabaseRow(server, grantOtherCluster, "other-owner-uid", isolatedNamespace, "takeover_db")
 		foreignDatabaseTombstone(server, grantThirdCluster, isolatedNamespace, "takeover_db")
 
 		cluster := newIsolatedCluster()
 		grant := addGrant(cluster, "takeover-db", "grant-takeover-db", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "takeover_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "takeover_db",
 			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
 		})
 		cluster.reconcileGrant(grant)
 		fetched := cluster.fetchGrant(grant)
-		Expect(fetched.Status.Applied).To(BeTrue())
+		expectApplied(fetched)
 		key := orm.TombstoneKey(testClusterID, "takeover_db")
 		Expect(fetched.Status.Rows).To(Equal([]string{key}))
 
@@ -307,7 +316,9 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster = newIsolatedCluster(database)
 		Expect(cluster.reconcile(database)).To(Succeed())
 		Expect(databaseSays(cluster, database)).To(Equal(messageNoPermission))
-		Expect(orm.DatabaseRecords(server, testClusterID, "takeover_db")).To(BeEmpty())
+		// The reservation stays, but no owner row was written for the
+		// refused tenant.
+		Expect(cluster.adminConnection.DatabaseRecorded(server, testClusterID, database)).To(BeFalse())
 	})
 
 	It("T17: Takeover refuses to touch another cluster's owner row", func() {
@@ -320,11 +331,13 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster()
 		grant := addGrant(cluster, "takeover-b", "grant-takeover-b", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "b_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "b_db",
 			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
 		})
 		cluster.reconcileGrant(grant)
-		expectPending(cluster.fetchGrant(grant), grantOtherCluster)
+		// No source-cluster row holds the name, so the grant stays armed;
+		// B's row is not a substitute and is left alone.
+		expectPending(cluster.fetchGrant(grant), grantSourceCluster)
 
 		rows, err := orm.DatabaseRows(server, grantOtherCluster, "b-owner-uid")
 		Expect(err).ToNot(HaveOccurred())
@@ -333,22 +346,27 @@ var _ = Describe("Ownership grants (#217)", func() {
 
 	It("T17: namespace-wide Takeover supersedes only the source cluster's rows", func() {
 		server := serverDB()
+		// A namespace of its own: the grant enumerates the whole
+		// namespace, so rows another spec left in "isolated" must not
+		// pend it.
+		const ns = "ns-wide-db"
 		DeferCleanup(forgetOnServer, server, []string{"ns_take_db1", "ns_take_db2", "ns_keep_db", "other_ns_db"}, []string{})
 
-		foreignDatabaseRow(server, grantSourceCluster, "ns-source-1", isolatedNamespace, "ns_take_db1")
-		foreignDatabaseTombstone(server, grantSourceCluster, isolatedNamespace, "ns_take_db2")
-		foreignDatabaseRow(server, grantOtherCluster, "ns-other-uid", isolatedNamespace, "ns_keep_db")
+		foreignDatabaseRow(server, grantSourceCluster, "ns-source-1", ns, "ns_take_db1")
+		foreignDatabaseTombstone(server, grantSourceCluster, ns, "ns_take_db2")
+		foreignDatabaseRow(server, grantOtherCluster, "ns-other-uid", ns, "ns_keep_db")
 		foreignDatabaseRow(server, grantSourceCluster, "ns-source-elsewhere", "other-ns", "other_ns_db")
 
 		cluster := newIsolatedCluster()
+		allow(cluster, ns)
 		grant := addGrant(cluster, "takeover-ns", "grant-takeover-ns", mysqlv2alpha1.OwnershipGrantSpec{
-			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase,
-			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+			ServerRef: grantServerRef(), Namespace: ns,
+			Resource: mysqlv2alpha1.GrantResourceDatabase,
+			Action:   mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
 		})
 		cluster.reconcileGrant(grant)
 		fetched := cluster.fetchGrant(grant)
-		Expect(fetched.Status.Applied).To(BeTrue())
+		expectApplied(fetched)
 		Expect(fetched.Status.Rows).To(Equal([]string{
 			orm.TombstoneKey(testClusterID, "ns_take_db1"),
 			orm.TombstoneKey(testClusterID, "ns_take_db2"),
@@ -388,12 +406,12 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster(user, secret)
 		grant := addGrant(cluster, "takeover-user", "grant-takeover-user", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabaseUser, Name: name,
+			Resource: mysqlv2alpha1.GrantResourceDatabaseUser, Name: name,
 			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
 		})
 		cluster.reconcileGrant(grant)
 		fetched := cluster.fetchGrant(grant)
-		Expect(fetched.Status.Applied).To(BeTrue())
+		expectApplied(fetched)
 		key := orm.TombstoneUserKey(testClusterID, name, "%")
 		Expect(fetched.Status.Rows).To(Equal([]string{key}))
 
@@ -413,20 +431,22 @@ var _ = Describe("Ownership grants (#217)", func() {
 
 	It("T17: namespace-wide Takeover grants accounts", func() {
 		server := serverDB()
+		const ns = "ns-wide-user"
 		DeferCleanup(forgetOnServer, server, []string{}, []string{"ns_take_user", "ns_keep_user"})
 
-		foreignUserRow(server, grantSourceCluster, "ns-source-user", isolatedNamespace, "ns_take_user")
-		foreignUserRow(server, grantOtherCluster, "ns-other-user", isolatedNamespace, "ns_keep_user")
+		foreignUserRow(server, grantSourceCluster, "ns-source-user", ns, "ns_take_user")
+		foreignUserRow(server, grantOtherCluster, "ns-other-user", ns, "ns_keep_user")
 
 		cluster := newIsolatedCluster()
+		allow(cluster, ns)
 		grant := addGrant(cluster, "takeover-users", "grant-takeover-users", mysqlv2alpha1.OwnershipGrantSpec{
-			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabaseUser,
-			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+			ServerRef: grantServerRef(), Namespace: ns,
+			Resource: mysqlv2alpha1.GrantResourceDatabaseUser,
+			Action:   mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
 		})
 		cluster.reconcileGrant(grant)
 		fetched := cluster.fetchGrant(grant)
-		Expect(fetched.Status.Applied).To(BeTrue())
+		expectApplied(fetched)
 		Expect(fetched.Status.Rows).To(Equal([]string{
 			orm.TombstoneUserKey(testClusterID, "ns_take_user", "%"),
 		}))
@@ -449,7 +469,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 
 		grant := addGrant(cluster, "adopt-own", "grant-adopt-own", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "own_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "own_db",
 			Action: mysqlv2alpha1.GrantActionAdopt,
 		})
 		cluster.reconcileGrant(grant)
@@ -468,7 +488,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster()
 		grant := addGrant(cluster, "adopt-foreign", "grant-adopt-foreign", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "foreign_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "foreign_db",
 			Action: mysqlv2alpha1.GrantActionAdopt,
 		})
 		cluster.reconcileGrant(grant)
@@ -489,7 +509,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 
 		grant := addGrant(cluster, "takeover-own", "grant-takeover-own", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "own-take_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "own-take_db",
 			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
 		})
 		cluster.reconcileGrant(grant)
@@ -510,7 +530,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster()
 		grant := addGrant(cluster, "takeover-leased", "grant-takeover-leased", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "leased_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "leased_db",
 			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
 		})
 		cluster.reconcileGrant(grant)
@@ -524,7 +544,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
 			"SET lease_until = '1970-01-01 00:00:00.000' WHERE uuid = 'leased-uid'")
 		cluster.reconcileGrant(grant)
-		Expect(cluster.fetchGrant(grant).Status.Applied).To(BeTrue())
+		expectApplied(cluster.fetchGrant(grant))
 		gone, err := orm.DatabaseRows(server, grantSourceCluster, "leased-uid")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(gone).To(BeEmpty())
@@ -534,7 +554,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster := newIsolatedCluster()
 		grant := addGrant(cluster, "unallowed", "grant-unallowed", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: "unallowed-ns",
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "unallowed_db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "unallowed_db",
 			Action: mysqlv2alpha1.GrantActionAdopt,
 		})
 		cluster.reconcileGrant(grant)
@@ -546,46 +566,42 @@ var _ = Describe("OwnershipGrant admission (#217)", func() {
 
 	DescribeTable("shapes rejected by CEL",
 		func(spec mysqlv2alpha1.OwnershipGrantSpec) {
-			grant := &mysqlv2alpha1.OwnershipGrant{
-				ObjectMeta: metav1.ObjectMeta{Name: "bad-grant"},
-				Spec:       spec,
-			}
+			grant := &mysqlv2alpha1.OwnershipGrant{Spec: spec}
+			grant.Name = "bad-grant"
 			Expect(k8sClient.Create(ctx, grant, client.DryRunAll)).To(HaveOccurred())
 		},
 		Entry("Adopt without a name", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: "tenant-a",
-			Kind: mysqlv2alpha1.GrantKindDatabase, Action: mysqlv2alpha1.GrantActionAdopt,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Action: mysqlv2alpha1.GrantActionAdopt,
 		}),
 		Entry("Takeover without a sourceCluster", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: "tenant-a",
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "db",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "db",
 			Action: mysqlv2alpha1.GrantActionTakeover,
 		}),
 		Entry("unknown kind", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: "tenant-a",
-			Kind: "Schema", Name: "db", Action: mysqlv2alpha1.GrantActionAdopt,
+			Resource: "Schema", Name: "db", Action: mysqlv2alpha1.GrantActionAdopt,
 		}),
 		Entry("unknown action", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: "tenant-a",
-			Kind: mysqlv2alpha1.GrantKindDatabase, Name: "db", Action: "Revoke",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "db", Action: "Revoke",
 		}),
 		Entry("serverRef without namespace", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
 			Namespace: "tenant-a",
-			Kind:      mysqlv2alpha1.GrantKindDatabase, Name: "db",
-			Action:    mysqlv2alpha1.GrantActionAdopt,
+			Resource:  mysqlv2alpha1.GrantResourceDatabase, Name: "db",
+			Action: mysqlv2alpha1.GrantActionAdopt,
 		}),
 	)
 
 	It("accepts a valid grant and rejects changing its spec", func() {
-		grant := &mysqlv2alpha1.OwnershipGrant{
-			ObjectMeta: metav1.ObjectMeta{Name: "good-grant"},
-			Spec: mysqlv2alpha1.OwnershipGrantSpec{
-				ServerRef: grantServerRef(), Namespace: "tenant-a",
-				Kind: mysqlv2alpha1.GrantKindDatabase, Name: "db",
-				Action: mysqlv2alpha1.GrantActionAdopt,
-			},
-		}
+		grant := &mysqlv2alpha1.OwnershipGrant{Spec: mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: "tenant-a",
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "db",
+			Action: mysqlv2alpha1.GrantActionAdopt,
+		}}
+		grant.Name = "good-grant"
 		Expect(k8sClient.Create(ctx, grant)).To(Succeed())
 		DeferCleanup(func() { deleteAndWait(grant) })
 

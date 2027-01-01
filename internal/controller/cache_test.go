@@ -127,7 +127,10 @@ var _ = Describe("Secrets and the manager's cache", func() {
 					ContainSubstring("/namespaces/"+admin+"/"),
 					ContainSubstring("/namespaces/"+watched+"/"),
 					// Discovery, which lists no objects.
-					Equal("/apis/mysql.apps.cuppett.dev/v2alpha1"), Equal("/api/v1")), request.path)
+					Equal("/apis/mysql.apps.cuppett.dev/v2alpha1"), Equal("/api/v1"),
+					// OwnershipGrants are cluster-scoped: the only kind
+					// the operator watches outside the watched namespaces.
+					HavePrefix("/apis/mysql.apps.cuppett.dev/v2alpha1/ownershipgrants")), request.path)
 				namespaced++
 			}
 		}
