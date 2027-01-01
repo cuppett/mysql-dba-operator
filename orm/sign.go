@@ -1,6 +1,7 @@
 package orm
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -38,7 +39,10 @@ const (
 	// MaxEnvelopeLength bounds the signature column's envelope. The
 	// verifier rejects anything longer, before decoding it.
 	MaxEnvelopeLength = 8192
-	envelopeVersion   = "v1"
+	// envelopeVersion prefixes both the stored envelope and the canonical
+	// payload. It is v2: the payload now carries the server identity (the
+	// AdminConnection's UID), so rows written under v1 fail closed.
+	envelopeVersion = "v2"
 	// TableDatabases and TableUsers name the ledger tables in errors and
 	// canonical payloads.
 	TableDatabases = "managed_databases"
@@ -132,6 +136,15 @@ func (s *VerifierSet) AddSPKIPEM(pemBytes []byte) error {
 		return err
 	}
 	return s.Add(pub)
+}
+
+// Has reports whether an (algorithm, key id) pair is in the set.
+func (s *VerifierSet) Has(alg, keyID string) bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.byKey[[2]string{alg, keyID}]
+	return ok
 }
 
 // VerifyEnvelope parses an envelope strictly and checks its signature over
@@ -241,7 +254,7 @@ type es256Verifier struct{ key *ecdsa.PublicKey }
 func (v *es256Verifier) Verify(payload []byte, signature []byte) error {
 	digest := sha256.Sum256(payload)
 	if !ecdsa.VerifyASN1(v.key, digest[:], signature) {
-		return errors.New("signature does not match the payload")
+		return errors.New("signature does not match the payload: the row was altered, or written for another cluster or server")
 	}
 	return nil
 }
@@ -296,6 +309,38 @@ func ParsePublicKeyPEM(pemBytes []byte) (crypto.PublicKey, error) {
 	return pub, nil
 }
 
+// The server identity is the AdminConnection's UID. It travels in the
+// context of every connection the operator opens, and is part of every row's
+// signed payload, so a row copied from one server's ledger to another's
+// fails verification.
+type serverIdentityKey struct{}
+
+// WithServerIdentity returns a context carrying the identity of the database
+// server whose ledger the connection reads and writes.
+func WithServerIdentity(ctx context.Context, serverID string) context.Context {
+	return context.WithValue(ctx, serverIdentityKey{}, serverID)
+}
+
+// ServerIdentity returns the server identity a connection carries, or "".
+func ServerIdentity(gormDB *gorm.DB) string {
+	if gormDB == nil || gormDB.Statement == nil || gormDB.Statement.Context == nil {
+		return ""
+	}
+	id, _ := gormDB.Statement.Context.Value(serverIdentityKey{}).(string)
+	return id
+}
+
+// requireServerIdentity is ServerIdentity for callers that would otherwise
+// sign with no server identity: fail closed rather than sign a row no
+// server would verify.
+func requireServerIdentity(gormDB *gorm.DB) (string, error) {
+	serverID := ServerIdentity(gormDB)
+	if serverID == "" {
+		return "", errors.New("no server identity is configured for this connection")
+	}
+	return serverID, nil
+}
+
 // The process-wide signer and verifier set, loaded once at startup from the
 // ledger-key Secrets (see cmd). Reads and writes go through these, so no
 // caller can read a row without verification or write one without a
@@ -336,16 +381,20 @@ func LedgerVerifier() *VerifierSet {
 }
 
 // AdminSweepResignDatabaseRow signs the stored database row again, under the
-// current signer. It exists for the C3 rotation re-sign sweep, run by an
-// administrator over rows the operator itself wrote; it signs whatever row
-// it finds, so a reconcile path must never call it — that would launder
-// any untrusted row into a trusted one.
+// current signer and for the connection's server identity. It exists for the
+// C3 rotation re-sign sweep, run by an administrator over rows the operator
+// itself wrote; it signs whatever row it finds, so a reconcile path must
+// never call it — that would launder any untrusted row into a trusted one.
 func AdminSweepResignDatabaseRow(gormDB *gorm.DB, clusterID string, uuid string) error {
+	serverID, err := requireServerIdentity(gormDB)
+	if err != nil {
+		return err
+	}
 	var row ManagedDatabase
 	if err := gormDB.First(&row, "cluster_id = BINARY ? AND uuid = ?", clusterID, uuid).Error; err != nil {
 		return fmt.Errorf("reading the row to resign: %w", err)
 	}
-	if err := signDatabaseRow(&row); err != nil {
+	if err := signDatabaseRow(&row, serverID); err != nil {
 		return err
 	}
 	return gormDB.Exec("UPDATE "+DatabaseName+".managed_databases SET signature = ? WHERE cluster_id = BINARY ? AND uuid = ?",
@@ -354,19 +403,26 @@ func AdminSweepResignDatabaseRow(gormDB *gorm.DB, clusterID string, uuid string)
 
 // AdminSweepResignUserRow is AdminSweepResignDatabaseRow for a user row.
 func AdminSweepResignUserRow(gormDB *gorm.DB, clusterID string, uuid string) error {
+	serverID, err := requireServerIdentity(gormDB)
+	if err != nil {
+		return err
+	}
 	var row ManagedUser
 	if err := gormDB.First(&row, "cluster_id = BINARY ? AND uuid = ?", clusterID, uuid).Error; err != nil {
 		return fmt.Errorf("reading the row to resign: %w", err)
 	}
-	if err := signUserRow(&row); err != nil {
+	if err := signUserRow(&row, serverID); err != nil {
 		return err
 	}
 	return gormDB.Exec("UPDATE "+DatabaseName+".managed_users SET signature = ? WHERE cluster_id = BINARY ? AND uuid = ?",
 		row.Signature, clusterID, uuid).Error
 }
 
-func signDatabaseRow(row *ManagedDatabase) error {
-	envelope, err := Envelope(LedgerSigner(), []byte(DatabasePayload(*row)))
+func signDatabaseRow(row *ManagedDatabase, serverID string) error {
+	if serverID == "" {
+		return errors.New("no server identity is configured for this connection")
+	}
+	envelope, err := Envelope(LedgerSigner(), []byte(DatabasePayload(*row, serverID)))
 	if err != nil {
 		return err
 	}
@@ -374,8 +430,11 @@ func signDatabaseRow(row *ManagedDatabase) error {
 	return nil
 }
 
-func signUserRow(row *ManagedUser) error {
-	envelope, err := Envelope(LedgerSigner(), []byte(UserPayload(*row)))
+func signUserRow(row *ManagedUser, serverID string) error {
+	if serverID == "" {
+		return errors.New("no server identity is configured for this connection")
+	}
+	envelope, err := Envelope(LedgerSigner(), []byte(UserPayload(*row, serverID)))
 	if err != nil {
 		return err
 	}
@@ -384,19 +443,23 @@ func signUserRow(row *ManagedUser) error {
 }
 
 // DatabasePayload is the canonical payload signed for a database row:
-// v1|<table>| followed by <len>:<value> fields joined with |, in a fixed
+// v2|<table>| followed by <len>:<value> fields joined with |, in a fixed
 // order. The length prefix is what makes cluster_id="a/b" unambiguous.
-func DatabasePayload(row ManagedDatabase) string {
+// serverID is the AdminConnection's UID: the identity of the server whose
+// ledger holds the row. One process-wide key signs every AdminConnection, so
+// without serverID a row copied from one server's ledger to another's would
+// still verify; with it, a row written for another server fails verification.
+func DatabasePayload(row ManagedDatabase, serverID string) string {
 	return payload(TableDatabases,
-		row.Uuid, row.ClusterId, row.Namespace, row.Name, row.DatabaseName,
+		row.Uuid, row.ClusterId, serverID, row.Namespace, row.Name, row.DatabaseName,
 		formatTime(row.CreatedAt), formatTime(row.UpdatedAt),
 		row.GrantUid, formatLease(row.LeaseUntil))
 }
 
 // UserPayload is DatabasePayload for a user row.
-func UserPayload(row ManagedUser) string {
+func UserPayload(row ManagedUser, serverID string) string {
 	return payload(TableUsers,
-		row.Uuid, row.ClusterId, row.Namespace, row.Name, row.Username, row.Host,
+		row.Uuid, row.ClusterId, serverID, row.Namespace, row.Name, row.Username, row.Host,
 		formatTime(row.CreatedAt), formatTime(row.UpdatedAt),
 		row.GrantUid, formatLease(row.LeaseUntil))
 }
@@ -432,18 +495,18 @@ func epochTime() time.Time {
 	return time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
 }
 
-// VerifyDatabaseRow checks one row of this cluster: structural invariants
-// first, then the envelope. It sets Trusted and UntrustedReason. The row's
-// own ClusterId is part of the payload, so no separate cluster id is
-// needed; callers verify only rows they have already scoped to this
-// cluster.
-func VerifyDatabaseRow(row *ManagedDatabase) {
-	verifyRow(row, DatabasePayload(*row), row.Signature, func() string { return databaseShape(*row) })
+// VerifyDatabaseRow checks one row against the verifier set for the given
+// server identity (the AdminConnection's UID): structural invariants first,
+// then the envelope. It sets Trusted and UntrustedReason. The row's own
+// ClusterId and the serverID are both part of the payload, so a row written
+// for another cluster or another server fails verification.
+func VerifyDatabaseRow(row *ManagedDatabase, serverID string) {
+	verifyRow(row, DatabasePayload(*row, serverID), row.Signature, func() string { return databaseShape(*row) })
 }
 
 // VerifyUserRow is VerifyDatabaseRow for a user row.
-func VerifyUserRow(row *ManagedUser) {
-	verifyRow(row, UserPayload(*row), row.Signature, func() string { return userShape(*row) })
+func VerifyUserRow(row *ManagedUser, serverID string) {
+	verifyRow(row, UserPayload(*row, serverID), row.Signature, func() string { return userShape(*row) })
 }
 
 func verifyRow(row any, payloadText, envelope string, shape func() string) {

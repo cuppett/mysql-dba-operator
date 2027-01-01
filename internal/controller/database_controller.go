@@ -155,18 +155,25 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		// its finalizer, which tombstones or removes its rows.
 		if err == nil && loop.db != nil && loop.adminConnection != nil &&
 			loop.instance.GetDeletionTimestamp() == nil {
-			if timeout, timeoutErr := leaseTimeoutFor(loop.adminConnection); timeoutErr == nil {
-				if renewErr := renewDatabaseLeases(loop.db, loop.clusterID,
-					string(loop.instance.UID), timeout); renewErr != nil {
-					err = renewErr
-				}
+			timeout, timeoutErr := leaseTimeoutFor(loop.adminConnection)
+			if timeoutErr != nil {
+				// An unresolvable leaseTimeout is a reportable failure: do
+				// not renew with a guessed default, and do not let the
+				// object keep changing silently while the lease lapses.
+				err = fmt.Errorf("reading leaseTimeout for owner row renewal: %w", timeoutErr)
+			} else if renewErr := renewDatabaseLeases(loop.db, loop.clusterID,
+				string(loop.instance.UID), timeout); renewErr != nil {
+				err = renewErr
 			}
 		}
 		if untrusted := untrustedRow(err); untrusted != nil {
 			reportUntrusted(ctx, r.Client, r.Recorder, loop.instance, loop.adminConnection, untrusted)
-			err = nil
-		} else if err == nil && loop.db != nil {
-			clearLedgerUntrusted(ctx, r.Client, loop.adminConnection)
+			if loop.instance.GetDeletionTimestamp() == nil {
+				// A live resource requeues on the recheck interval instead
+				// of retrying hot. On deletion the error stays, so the
+				// finalizer retries with backoff rather than dropping it.
+				err = nil
+			}
 		}
 		result = recheck(result, err, loop.instance, leaseAwareInterval(r.RecheckInterval, loop.adminConnection))
 	}()

@@ -37,7 +37,11 @@ func RenewDatabaseLease(gormDB *gorm.DB, clusterID string, row ManagedDatabase, 
 	}
 	renewed := row
 	renewed.LeaseUntil = now.Add(leaseTimeout).Truncate(time.Millisecond)
-	if err := signDatabaseRow(&renewed); err != nil {
+	serverID, err := requireServerIdentity(gormDB)
+	if err != nil {
+		return false, err
+	}
+	if err := signDatabaseRow(&renewed, serverID); err != nil {
 		return false, fmt.Errorf("signing the renewed database lease: %w", err)
 	}
 	result := gormDB.Exec("UPDATE "+DatabaseName+".managed_databases SET lease_until = ?, signature = ? "+
@@ -120,7 +124,11 @@ func RenewUserLease(gormDB *gorm.DB, clusterID string, row ManagedUser, leaseTim
 	}
 	renewed := row
 	renewed.LeaseUntil = now.Add(leaseTimeout).Truncate(time.Millisecond)
-	if err := signUserRow(&renewed); err != nil {
+	serverID, err := requireServerIdentity(gormDB)
+	if err != nil {
+		return false, err
+	}
+	if err := signUserRow(&renewed, serverID); err != nil {
 		return false, fmt.Errorf("signing the renewed user lease: %w", err)
 	}
 	result := gormDB.Exec("UPDATE "+DatabaseName+".managed_users SET lease_until = ?, signature = ? "+

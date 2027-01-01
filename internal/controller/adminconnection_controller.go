@@ -35,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -51,7 +52,12 @@ type AdminConnectionReconciler struct {
 	client.Client
 	Log         logr.Logger
 	Scheme      *runtime.Scheme
+	// Connections is the shared connection cache, as for the other
+	// reconcilers.
 	Connections map[types.UID]*orm.ConnectionDefinition
+	// Recorder emits an Event when the whole-ledger check finds an untrusted
+	// row; nil disables Events.
+	Recorder events.EventRecorder
 	// RateLimiter spaces out retries; nil means no further apart than
 	// recheckInterval.
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
@@ -210,6 +216,22 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		Message:            instance.Status.Message,
 		ObservedGeneration: instance.Generation,
 	})
+
+	// The whole-ledger check is the one place LedgerVerifiable is decided:
+	// every own-cluster row on this server is verified, and one untrusted
+	// row holds the condition False naming it. A resource's own reconcile
+	// verifies only its own rows and never clears this condition.
+	untrusted, ledgerErr := verifyLedger(db, r.ClusterID)
+	if ledgerErr != nil {
+		// Neither verified nor a finding: the condition keeps its last
+		// truth, and the error requeues the check with backoff.
+		return ctrl.Result{}, ledgerErr
+	}
+	if untrusted != nil && r.Recorder != nil {
+		r.Recorder.Eventf(instance, nil, "Warning", "UntrustedLedgerRow", "",
+			"Untrusted ledger row %s (%s, %s): %s", untrusted.Uuid, untrusted.Table, untrusted.Name, untrusted.Reason)
+	}
+	applyLedgerTrust(instance, untrusted)
 	return ctrl.Result{}, nil
 }
 
@@ -333,6 +355,9 @@ func (r *AdminConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.ClusterID == "" {
 		return errNoClusterID
+	}
+	if recorder := mgr.GetEventRecorder("AdminConnection"); recorder != nil {
+		r.Recorder = recorder
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.AdminConnection{}).

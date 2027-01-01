@@ -262,6 +262,10 @@ const (
 	// AdminConnectionReasonLeaseTimeoutInvalid spec.leaseTimeout is below
 	// the 10s minimum or not a duration.
 	AdminConnectionReasonLeaseTimeoutInvalid = "LeaseTimeoutInvalid"
+	// AdminConnectionReasonLedgerNotChecked the whole-ledger check could not
+	// run because the server could not be asked: neither verified nor a
+	// finding. The previous condition is kept.
+	AdminConnectionReasonLedgerNotChecked = "LedgerNotChecked"
 	// AdminConnectionReasonEndpointInvalid the endpoint could not be resolved
 	// from spec.endpointConfigMap: the ConfigMap is missing, the host key is
 	// missing or empty, or the port is not an integer between 1 and 65535.
@@ -526,6 +530,12 @@ func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, kubeClient
 // GetDatabaseConnectionWithin is GetDatabaseConnection with other limits.
 func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, kubeClient client.Client, clusterID string,
 	cache map[types.UID]*orm.ConnectionDefinition, limits orm.ConnectionLimits) (*gorm.DB, error) {
+
+	// Every connection is to the server this AdminConnection names. Its UID is
+	// the server identity carried on each session and covered by every ledger
+	// row's signature: a row copied from another server's ledger fails
+	// verification here.
+	ctx = orm.WithServerIdentity(ctx, string(in.UID))
 
 	limits = withDefaults(limits)
 	// Deferred first, so it runs after the lock is released: closing a pool
@@ -938,14 +948,15 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, d
 	}
 	// The row under this resource's own UID, looked up by key: a name edited
 	// in SQL hides the row from the name-based lookup above, and it must still
-	// block and report.
-	own, err := orm.DatabaseRows(gormDB, clusterID, string(database.UID))
+	// block and report. The lookup is by uuid alone, regardless of cluster_id,
+	// so a SQL writer who changes only cluster_id on the row cannot hide it.
+	own, ok, err := orm.OwnDatabaseRow(gormDB, clusterID, string(database.UID))
 	if err != nil {
 		return false, err
 	}
-	if row, ok := own[string(database.UID)]; ok && !row.Trusted {
-		return false, &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: row.Uuid,
-			ClusterID: row.ClusterId, Name: row.DatabaseName, Reason: row.UntrustedReason}
+	if ok && !own.Trusted {
+		return false, &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: own.Uuid,
+			ClusterID: own.ClusterId, Name: own.DatabaseName, Reason: own.UntrustedReason}
 	}
 	return mine, nil
 }
@@ -1100,14 +1111,16 @@ func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, clusterID string, user 
 	}
 	// The row under this resource's own UID, looked up by key: a username or
 	// host edited in SQL hides the row from the name-based lookup above,
-	// and it must still block and report.
-	own, err := orm.UserRows(gormDB, clusterID, string(user.UID))
+	// and it must still block and report. The lookup is by uuid alone,
+	// regardless of cluster_id, so a SQL writer who changes only cluster_id
+	// on the row cannot hide it.
+	own, ok, err := orm.OwnUserRow(gormDB, clusterID, string(user.UID))
 	if err != nil {
 		return false, err
 	}
-	if row, ok := own[string(user.UID)]; ok && !row.Trusted {
-		return false, &orm.UntrustedRowError{Table: orm.TableUsers, Uuid: row.Uuid,
-			ClusterID: row.ClusterId, Name: row.Username, Reason: row.UntrustedReason}
+	if ok && !own.Trusted {
+		return false, &orm.UntrustedRowError{Table: orm.TableUsers, Uuid: own.Uuid,
+			ClusterID: own.ClusterId, Name: own.Username, Reason: own.UntrustedReason}
 	}
 	return mine, nil
 }

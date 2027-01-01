@@ -87,7 +87,12 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 	status := fetchAdminConnection().Status
 
 	adminConnection := &mysqlv2alpha1.AdminConnection{
-		Name: "server", Namespace: isolatedNamespace, UID: "isolated-server",
+		// The same server identity as the suite's AdminConnection: every
+		// fixture points at the one test server, so rows written by one
+		// reconcile verify under reads made through another; a spec that
+		// needs a different server identity gives its own AdminConnection a
+		// UID of its own.
+		Name: "server", Namespace: isolatedNamespace, UID: ServerAdminConnection.UID,
 		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			Host: ServerAdminConnection.Spec.Host,
 			Port: ServerAdminConnection.Spec.Port,
