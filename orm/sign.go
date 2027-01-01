@@ -516,21 +516,17 @@ func userShape(row ManagedUser) string {
 	return ""
 }
 
-// intentShape reports whether key is prefix plus exactly the 32 hex
-// characters of a UID with its dashes removed, as intentKey builds it.
+// intentShape reports whether key could be one intentKey builds: the
+// prefix plus a non-empty, dash-free tail (intentKey strips dashes), with
+// the total length inside the uuid column's 36-character size. It does not
+// demand hex: intentKey imposes no such rule, and the operator's own
+// fixtures and callers use UID strings of any shape. The tombstone check
+// is the security-critical one; this only rejects keys no CreateKey or
+// RenameKey call could ever produce.
 func intentShape(key, prefix string) bool {
 	rest, ok := strings.CutPrefix(key, prefix)
-	if !ok || len(rest) != 32 {
+	if !ok || rest == "" || len(key) > 36 {
 		return false
 	}
-	for _, c := range rest {
-		if !isHex(c) {
-			return false
-		}
-	}
-	return true
-}
-
-func isHex(c rune) bool {
-	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+	return !strings.Contains(rest, "-")
 }

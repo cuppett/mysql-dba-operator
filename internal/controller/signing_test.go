@@ -40,6 +40,7 @@ var _ = Describe("Ledger signing", func() {
 		Expect(urovs[string(user.UID)].Trusted).To(BeTrue(), urovs[string(user.UID)].UntrustedReason)
 
 		// Deleting the database leaves a signed tombstone.
+		cluster = newIsolatedCluster(database)
 		cluster.deleteResource(database)
 		Expect(cluster.reconcile(database)).To(Succeed())
 		Expect(cluster.gone(database)).To(BeTrue())
@@ -59,10 +60,12 @@ var _ = Describe("Ledger signing", func() {
 			Expect(cluster.reconcile(database)).To(Succeed())
 			Expect(databaseOnServer(server, "tampered_db")).To(BeTrue())
 			tamper(server, string(database.UID))
-			records, err := orm.DatabaseRecords(server, testClusterID, "tampered_db")
+			// Look the row up by its key: a tampered database_name hides
+			// it from the name-based records lookup, which is the point.
+			records, err := orm.DatabaseRows(server, testClusterID, string(database.UID))
 			Expect(err).ToNot(HaveOccurred())
-			Expect(records).ToNot(BeEmpty())
-			Expect(records[0].Trusted).To(BeFalse())
+			Expect(records).To(HaveKey(string(database.UID)))
+			Expect(records[string(database.UID)].Trusted).To(BeFalse())
 
 			Expect(cluster.reconcile(database)).To(Succeed())
 			Expect(databaseOnServer(server, "tampered_db")).To(BeTrue())
@@ -105,7 +108,7 @@ var _ = Describe("Ledger signing", func() {
 		cluster := newIsolatedCluster(database)
 		Expect(cluster.reconcile(database)).To(Succeed())
 		adoptable, err := cluster.adminConnection.DatabaseAdoptable(server, testClusterID, database)
-		Expect(err).ToNot(HaveOccurred())
+		Expect(err).To(MatchError(orm.ErrUntrustedRow))
 		Expect(adoptable).To(BeFalse())
 		rows, err := orm.DatabaseRows(server, testClusterID, string(database.UID))
 		Expect(err).ToNot(HaveOccurred())
@@ -160,6 +163,7 @@ var _ = Describe("Ledger signing", func() {
 		Expect(err).To(MatchError(orm.ErrUntrustedRow))
 
 		// nameFree and keptByAnother.
+		cluster = newIsolatedCluster(database)
 		fetched := &mysqlv2alpha1.Database{}
 		Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(database), fetched)).To(Succeed())
 		loop := &DatabaseLoopContext{instance: fetched, db: server, clusterID: testClusterID, name: "chokepoint_db"}

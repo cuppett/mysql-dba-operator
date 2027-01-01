@@ -74,12 +74,18 @@ func (c *isolatedCluster) stopAfter(prefix string) {
 	})).To(Succeed())
 }
 
-// stopAfterRecord stops the operator once the ledger row has been updated.
+// stopAfterRecord stops the operator once the ledger row has been recorded.
+// A record write is two statements now — the save and the signature write
+// that follows it — so the stop waits for the signature write for the key:
+// stopping at the save would halt the operator in the middle of the write,
+// leaving an unsigned row, which is untrusted and blocks (R2) rather than
+// resuming.
 func (c *isolatedCluster) stopAfterRecord(key string) {
 	GinkgoHelper()
 	stop := c.stops(nil)
-	Expect(c.db.Callback().Update().After("gorm:update").Register("test:after", func(tx *gorm.DB) {
-		if rowKey(tx.Statement) == key && tx.Error == nil && tx.RowsAffected > 0 {
+	Expect(c.db.Callback().Raw().After("gorm:raw").Register("test:after", func(tx *gorm.DB) {
+		if tx.Error == nil && strings.Contains(tx.Statement.SQL.String(), "SET signature =") &&
+			len(tx.Statement.Vars) == 3 && tx.Statement.Vars[2] == key {
 			stop()
 		}
 	})).To(Succeed())

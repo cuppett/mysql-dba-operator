@@ -936,6 +936,17 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, d
 			record.Name == database.Name &&
 			record.Namespace == database.Namespace
 	}
+	// The row under this resource's own UID, looked up by key: a name edited
+	// in SQL hides the row from the name-based lookup above, and it must still
+	// block and report.
+	own, err := orm.DatabaseRows(gormDB, clusterID, string(database.UID))
+	if err != nil {
+		return false, err
+	}
+	if row, ok := own[string(database.UID)]; ok && !row.Trusted {
+		return false, &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: row.Uuid,
+			ClusterID: row.ClusterId, Name: row.DatabaseName, Reason: row.UntrustedReason}
+	}
 	return mine, nil
 }
 
@@ -1086,6 +1097,17 @@ func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, clusterID string, user 
 			return false, nil
 		}
 		mine = record.Name == user.Name && record.Namespace == user.Namespace
+	}
+	// The row under this resource's own UID, looked up by key: a username or
+	// host edited in SQL hides the row from the name-based lookup above,
+	// and it must still block and report.
+	own, err := orm.UserRows(gormDB, clusterID, string(user.UID))
+	if err != nil {
+		return false, err
+	}
+	if row, ok := own[string(user.UID)]; ok && !row.Trusted {
+		return false, &orm.UntrustedRowError{Table: orm.TableUsers, Uuid: row.Uuid,
+			ClusterID: row.ClusterId, Name: row.Username, Reason: row.UntrustedReason}
 	}
 	return mine, nil
 }

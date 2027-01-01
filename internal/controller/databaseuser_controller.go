@@ -976,7 +976,9 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.ClusterID == "" {
 		return errNoClusterID
 	}
-	r.Recorder = mgr.GetEventRecorder("DatabaseUser")
+	if recorder := mgr.GetEventRecorder("DatabaseUser"); recorder != nil {
+		r.Recorder = recorder
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.DatabaseUser{}).
 		// By the name in the spec, not by owner: a supplied Secret has none,

@@ -197,6 +197,13 @@ var _ = Describe("Deleting resources", func() {
 			Expect(cluster.db.Model(ledger).Where("uuid = ?", string(object.GetUID())).
 				Update("uuid", "another-owner").Error).To(Succeed())
 			server := serverDB()
+			// The re-keyed row still verifies under its new key: it is
+			// another owner's signed row, not a tampered one.
+			if kind == "database" {
+				Expect(orm.ResignDatabaseRow(server, testClusterID, "another-owner")).To(Succeed())
+			} else {
+				Expect(orm.ResignUserRow(server, testClusterID, "another-owner")).To(Succeed())
+			}
 			DeferCleanup(func() {
 				Expect(server.Where("uuid = ?", "another-owner").Delete(ledger).Error).To(Succeed())
 			})

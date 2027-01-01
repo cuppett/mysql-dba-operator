@@ -355,9 +355,11 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(canLogIn(name, originalPassword)).ToNot(Succeed())
 	})
 
-	// T5 (R5): coordinated cross-namespace move, and why a claimed row cannot
-	// be re-pointed to hand a live object to another namespace.
-	It("T5: moves a tombstoned name to another namespace only by re-pointing the tombstone row", func() {
+	// T5 (R6): re-pointing a signed tombstone row by hand no longer moves
+	// the name — a SQL edit is not an authorization; the cross-namespace
+	// move returns with OwnershipGrant in C1b. The claimed-row test below
+	// keeps the surviving-object half of the old procedure.
+	It("T5: re-pointing a tombstoned name by hand no longer moves it to another namespace", func() {
 		server := serverDB()
 		const name = "handshake_db"
 		namespaceA, namespaceB := "move-a", "move-b"
@@ -389,24 +391,20 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		Expect(databaseSays(cluster, inB)).To(Equal(messageNoPermission))
 		Expect(databaseOnServer(server, name)).To(BeFalse())
 
-		// Documented re-point on the tombstone row.
+		// The old documented re-point on the tombstone row. It invalidates
+		// the row's signature, so B stays blocked and nothing is created.
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET namespace = "+quoteSQL(namespaceB)+
 			" WHERE uuid = "+quoteSQL(key)+" AND cluster_id = "+quoteSQL(testClusterID))
 		rows, err = orm.DatabaseRows(server, testClusterID, key)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows[key].Namespace).To(Equal(namespaceB))
-
-		// B now claims the name and creates its schema; A is now refused.
+		Expect(rows[key].Trusted).To(BeFalse())
 		reconcileAll(cluster, 3, inB)
-		Expect(databaseOnServer(server, name)).To(BeTrue())
-		Expect(databaseSays(cluster, inB)).To(Equal(messageInSync))
+		Expect(databaseOnServer(server, name)).To(BeFalse())
+		Expect(databaseSays(cluster, inB)).ToNot(Equal(messageInSync))
 		ownerRows, err := orm.DatabaseRows(server, testClusterID, string(inB.UID))
 		Expect(err).ToNot(HaveOccurred())
-		Expect(ownerRows[string(inB.UID)].Namespace).To(Equal(namespaceB))
-
-		inA := addDatabase(cluster, namespaceA, "again-a", "uid-again-a", name)
-		reconcileAll(cluster, 2, inA)
-		Expect(databaseSays(cluster, inA)).To(Equal(messageNoPermission))
+		Expect(ownerRows).To(BeEmpty())
 	})
 
 	It("T5: re-pointing a CLAIMED row's namespace does not let another namespace claim a surviving object", func() {
@@ -425,9 +423,14 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET namespace = "+quoteSQL(namespaceB)+
 			" WHERE uuid = "+quoteSQL(string(owner.UID))+" AND cluster_id = "+quoteSQL(testClusterID))
 
+		ownerRows, err := orm.DatabaseRows(server, testClusterID, string(owner.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ownerRows[string(owner.UID)].Trusted).To(BeFalse())
+
 		inB := addDatabase(cluster, namespaceB, "asker-b", "uid-asker-b", name)
 		reconcileAll(cluster, 3, inB)
-		Expect(databaseSays(cluster, inB)).To(Equal(messageNoPermission))
+		Expect(databaseOnServer(server, name)).To(BeTrue())
+		Expect(databaseSays(cluster, inB)).ToNot(Equal(messageInSync))
 		freshB := &mysqlv2alpha1.Database{}
 		Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(inB), freshB)).To(Succeed())
 		Expect(freshB.Status.Adopted).To(BeFalse())
@@ -440,10 +443,13 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		sameName.Status = mysqlv2alpha1.DatabaseStatus{}
 		Expect(cluster.client.Create(ctx, sameName)).To(Succeed())
 		reconcileAll(cluster, 3, sameName)
-		Expect(databaseSays(cluster, sameName)).To(Equal(messageNoPermission))
+		Expect(databaseSays(cluster, sameName)).ToNot(Equal(messageInSync))
+		freshSame := &mysqlv2alpha1.Database{}
+		Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(sameName), freshSame)).To(Succeed())
+		Expect(freshSame.Status.Adopted).To(BeFalse())
 	})
 
-	It("T5: moves a tombstoned account name to another namespace only by re-pointing the tombstone row", func() {
+	It("T5: re-pointing a tombstoned account name by hand no longer moves it to another namespace", func() {
 		server := serverDB()
 		const name = "handshake-user"
 		namespaceA, namespaceB := "move-user-a", "move-user-b"
@@ -474,12 +480,17 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_users SET namespace = "+quoteSQL(namespaceB)+
 			" WHERE uuid = "+quoteSQL(key)+" AND cluster_id = "+quoteSQL(testClusterID))
 
+		rows, err = orm.UserRows(server, testClusterID, key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows[key].Trusted).To(BeFalse())
 		reconcileAll(cluster, 3, inB)
-		Expect(userOnServer(server, name)).To(BeTrue())
-		Expect(cluster.adminConnection.UserRecorded(server, testClusterID, inB, name)).To(BeTrue())
+		Expect(userOnServer(server, name)).To(BeFalse())
+		Expect(userSays(cluster, inB)).ToNot(Equal(messageInSync))
+		_, err = cluster.adminConnection.UserRecorded(server, testClusterID, inB, name)
+		Expect(err).To(MatchError(orm.ErrUntrustedRow))
 		ownerRows, err := orm.UserRows(server, testClusterID, string(inB.UID))
 		Expect(err).ToNot(HaveOccurred())
-		Expect(ownerRows).To(HaveKey(string(inB.UID)))
+		Expect(ownerRows).To(BeEmpty())
 	})
 
 	It("T8: Retain on delete keeps the schema and tombstone, same-namespace recreate adopts it, Delete drops it", func() {

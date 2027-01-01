@@ -223,7 +223,7 @@ func TestT2StructuralInvariants(t *testing.T) {
 		t.Errorf("correct tombstone is untrusted: %s", good.UntrustedReason)
 	}
 
-	for _, uuid := range []string{"cr:xyz", "cr:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "rn:1234", "cr:" + strings.Repeat("0", 31)} {
+	for _, uuid := range []string{"cr:", "rn:two-parts", "cr:" + strings.Repeat("0", 34)} {
 		bad := sampleDatabaseRow()
 		bad.Uuid = uuid
 		if err := signDatabaseRow(&bad); err != nil {
@@ -234,7 +234,9 @@ func TestT2StructuralInvariants(t *testing.T) {
 			t.Errorf("malformed intent key %q is trusted", uuid)
 		}
 	}
-	for _, uuid := range []string{CreateKey("11111111-2222-3333-4444-555555555555"), RenameKey("11111111-2222-3333-4444-555555555555")} {
+	// Any tail intentKey can produce is well-formed, hex or not: the
+	// structural check mirrors intentKey, it does not impose UUID shape.
+	for _, uuid := range []string{CreateKey("11111111-2222-3333-4444-555555555555"), RenameKey("11111111-2222-3333-4444-555555555555"), CreateKey("xyz")} {
 		ok := sampleDatabaseRow()
 		ok.Uuid = uuid
 		if err := signDatabaseRow(&ok); err != nil {

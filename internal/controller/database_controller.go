@@ -824,7 +824,9 @@ func (r *DatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.ClusterID == "" {
 		return errNoClusterID
 	}
-	r.Recorder = mgr.GetEventRecorder("Database")
+	if recorder := mgr.GetEventRecorder("Database"); recorder != nil {
+		r.Recorder = recorder
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.Database{}).
 		Watches(&mysqlv2alpha1.AdminConnection{}, handler.EnqueueRequestsFromMapFunc(

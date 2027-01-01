@@ -456,6 +456,10 @@ var _ = Describe("Tombstones and cluster identity", func() {
 			Name: "case-cluster-user", Username: username,
 		}
 		Expect(server.Create(&userRow).Error).To(Succeed())
+		// Cluster A's rows are operator-written, hence signed; the case
+		// sensitivity being tested is unaffected.
+		Expect(orm.ResignDatabaseRow(server, "A", dbRow.Uuid)).To(Succeed())
+		Expect(orm.ResignUserRow(server, "A", userRow.Uuid)).To(Succeed())
 		DeferCleanup(func() {
 			server.Delete(&orm.ManagedDatabase{}, "uuid = ?", dbRow.Uuid)
 			server.Delete(&orm.ManagedUser{}, "uuid = ?", userRow.Uuid)
