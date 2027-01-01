@@ -228,12 +228,23 @@ func setupControllers(mgr ctrl.Manager, scope namespaceScope, clusterID string,
 	}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	return (&controller.ConnectionReconciler{
+	if err := (&controller.ConnectionReconciler{
 		Client:            mgr.GetClient(),
 		Log:               ctrl.Log.WithName("controller").WithName("Connection"),
 		Scheme:            mgr.GetScheme(),
 		AdminNamespace:    scope.AdminNamespace,
 		OperatorNamespace: scope.OperatorNamespace,
+	}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	return (&controller.OwnershipGrantReconciler{
+		Client:            mgr.GetClient(),
+		Log:               ctrl.Log.WithName("controller").WithName("OwnershipGrant"),
+		Scheme:            mgr.GetScheme(),
+		Connections:       connectionCache,
+		AdminNamespace:    scope.AdminNamespace,
+		OperatorNamespace: scope.OperatorNamespace,
+		ClusterID:         clusterID,
 	}).SetupWithManager(mgr)
 }
 
