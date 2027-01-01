@@ -378,10 +378,32 @@ func blockingUser(rows []orm.ManagedUser, clusterID, name string) string {
 	return fmt.Sprintf("a row of another cluster holds %q", name)
 }
 
+// leaseGuard decides whether one sourceCluster row may be taken over at
+// server time now. A foreign ts: reservation never carries a lease and
+// stays takeable. A foreign owner/intent row is takeable only with a
+// real lease that has expired: a row carrying no lease (zero or the
+// epoch sentinel) predates leases and pends, untouched, telling the
+// administrator to delete it and use Adopt instead — without this, every
+// row written before leases existed would read as expired and a
+// Takeover could supersede a live foreign owner. Returns "" when the
+// row is takeable.
+func leaseGuard(uuid string, tombstone bool, leaseUntil time.Time, now time.Time) string {
+	if tombstone {
+		return ""
+	}
+	if !orm.HasLease(leaseUntil) {
+		return fmt.Sprintf("ledger row %s predates leases and carries no lease_until; delete it and use Adopt", uuid)
+	}
+	if !orm.LeaseExpired(leaseUntil, now) {
+		return fmt.Sprintf("lease of ledger row %s has not expired", uuid)
+	}
+	return ""
+}
+
 // takeoverDatabase removes the eligible sourceCluster rows for the name
 // and writes this cluster's reservation. It is the sole path allowed to
 // delete another cluster's row, and only a row of sourceCluster in the
-// grant's namespace with an expired lease.
+// grant's namespace passing the lease guard.
 func (r *OwnershipGrantReconciler) takeoverDatabase(db *gorm.DB,
 	grant *mysqlv2alpha1.OwnershipGrant, named []orm.ManagedDatabase,
 	pending func(string) grantOutcome) grantOutcome {
@@ -418,8 +440,8 @@ func (r *OwnershipGrantReconciler) takeoverDatabase(db *gorm.DB,
 		return grantOutcome{err: err}
 	}
 	for _, row := range source {
-		if !orm.LeaseExpired(row.LeaseUntil, now) {
-			return pending(fmt.Sprintf("lease of ledger row %s has not expired", row.Uuid))
+		if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
+			return pending(message)
 		}
 	}
 	keys := make([]string, 0, len(source))
@@ -473,8 +495,8 @@ func (r *OwnershipGrantReconciler) takeoverUser(db *gorm.DB,
 		return grantOutcome{err: err}
 	}
 	for _, row := range source {
-		if !orm.LeaseExpired(row.LeaseUntil, now) {
-			return pending(fmt.Sprintf("lease of ledger row %s has not expired", row.Uuid))
+		if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
+			return pending(message)
 		}
 	}
 	keys := make([]string, 0, len(source))
@@ -533,8 +555,8 @@ func (r *OwnershipGrantReconciler) grantDatabaseNamespace(db *gorm.DB,
 		return grantOutcome{err: err}
 	}
 	for _, row := range source {
-		if !orm.LeaseExpired(row.LeaseUntil, now) {
-			return pending(fmt.Sprintf("lease of ledger row %s has not expired", row.Uuid))
+		if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
+			return pending(message)
 		}
 	}
 	keys := make([]string, 0, len(source))
@@ -598,8 +620,8 @@ func (r *OwnershipGrantReconciler) grantUserNamespace(db *gorm.DB,
 		return grantOutcome{err: err}
 	}
 	for _, row := range source {
-		if !orm.LeaseExpired(row.LeaseUntil, now) {
-			return pending(fmt.Sprintf("lease of ledger row %s has not expired", row.Uuid))
+		if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
+			return pending(message)
 		}
 	}
 	keys := make([]string, 0, len(source))

@@ -103,14 +103,24 @@ func userRow(loop *UserLoopContext, key string, username string) orm.ManagedUser
 // Call it only once the user has just been created or renamed to that name, or
 // is proven to be its own.
 func recordUser(loop *UserLoopContext, username string) error {
+	timeout, err := leaseTimeoutFor(loop.adminConnection)
+	if err != nil {
+		return err
+	}
 	uid := string(loop.instance.UID)
-	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, uid, username), orm.CreateKey(uid), orm.RenameKey(uid))
+	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, uid, username), timeout,
+		orm.CreateKey(uid), orm.RenameKey(uid))
 }
 
 // noteStep writes, under key, the name a step is about to give an account.
 // Call it only while no account has that name.
 func noteStep(loop *UserLoopContext, key string, username string) error {
-	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, key, username), string(loop.instance.UID))
+	timeout, err := leaseTimeoutFor(loop.adminConnection)
+	if err != nil {
+		return err
+	}
+	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, key, username), timeout,
+		string(loop.instance.UID))
 }
 
 // otherUserClaim reports whether another resource's row names the account.

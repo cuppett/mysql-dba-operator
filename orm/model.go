@@ -480,10 +480,27 @@ func ServerNow(gormDB *gorm.DB) (time.Time, error) {
 }
 
 // LeaseExpired reports whether a lease has lapsed as of the given server
-// time. A zero or epoch lease (tombstones, and C1a owner rows) reads as
-// expired; only untrusted rows ever reach that branch in a takeover.
+// time. A zero or epoch lease (tombstones) reads as expired. The takeover
+// lease guard does not rely on this alone for owner rows: an owner row
+// carrying no lease is not takeable, only pending (see the grant
+// reconciler), so the epoch sentinel never makes a live foreign owner row
+// takeable.
 func LeaseExpired(leaseUntil, now time.Time) bool {
 	return leaseUntil.IsZero() || leaseUntil.Equal(epochTime()) || !leaseUntil.After(now)
+}
+
+// HasLease reports whether a lease_until is a real lease: neither zero nor
+// the epoch sentinel, which stands for no lease at all (tombstones).
+func HasLease(leaseUntil time.Time) bool {
+	return !leaseUntil.IsZero() && !leaseUntil.Equal(epochTime())
+}
+
+// LeaseDue reports whether an owner row should be renewed at server time
+// now: when its lease is less than half the timeout away, or when it
+// carries no lease at all, so rows written before leases existed are
+// stamped on their first renewal pass.
+func LeaseDue(leaseUntil, now time.Time, leaseTimeout time.Duration) bool {
+	return !HasLease(leaseUntil) || leaseUntil.Sub(now) < leaseTimeout/2
 }
 
 // WriteGrantedDatabaseTombstone writes this cluster's signed ts:
@@ -499,7 +516,7 @@ func WriteGrantedDatabaseTombstone(gormDB *gorm.DB, clusterID, grantUID, namespa
 		Uuid: key, ClusterId: clusterID, Namespace: namespace, Name: databaseName,
 		DatabaseName: databaseName, CreatedAt: now, UpdatedAt: now, GrantUid: grantUID,
 	}
-	if err := writeSignedDatabaseRow(gormDB, clusterID, tombstone); err != nil {
+	if err := writeSignedDatabaseRow(gormDB, clusterID, tombstone, 0); err != nil {
 		return "", fmt.Errorf("writing the granted database tombstone: %w", err)
 	}
 	return key, nil
@@ -517,7 +534,7 @@ func WriteGrantedUserTombstone(gormDB *gorm.DB, clusterID, grantUID, namespace, 
 		Uuid: key, ClusterId: clusterID, Namespace: namespace, Name: username,
 		Username: username, Host: host, CreatedAt: now, UpdatedAt: now, GrantUid: grantUID,
 	}
-	if err := writeSignedUserRow(gormDB, clusterID, tombstone); err != nil {
+	if err := writeSignedUserRow(gormDB, clusterID, tombstone, 0); err != nil {
 		return "", fmt.Errorf("writing the granted user tombstone: %w", err)
 	}
 	return key, nil
@@ -529,9 +546,20 @@ func WriteGrantedUserTombstone(gormDB *gorm.DB, clusterID, grantUID, namespace, 
 // leave the column at its default. The row is then read back once and
 // must verify, or the write is an error. GrantUid is taken as given:
 // "" unless the row is written under an OwnershipGrant.
-func writeSignedDatabaseRow(gormDB *gorm.DB, clusterID string, record ManagedDatabase) error {
-	record.LeaseUntil = epochTime()
+//
+// Owner rows (a resource UID, or a cr:/rn: intent key) carry a real
+// lease, stamped from the server clock: ServerNow(db) + leaseTimeout,
+// inside the signature. Tombstone rows keep the epoch sentinel: a
+// reservation is permanent until claimed or superseded, so it never
+// carries a lease. A non-positive leaseTimeout stamps the epoch too,
+// for callers that resolved no timeout.
+func writeSignedDatabaseRow(gormDB *gorm.DB, clusterID string, record ManagedDatabase, leaseTimeout time.Duration) error {
 	record.ClusterId = clusterID
+	lease, err := stampLease(gormDB, record.Uuid, leaseTimeout)
+	if err != nil {
+		return err
+	}
+	record.LeaseUntil = lease
 	// DATETIME(3) stores milliseconds and rounds on write; sign the
 	// truncated values so the payload matches what the row reads back.
 	record.CreatedAt = record.CreatedAt.Truncate(time.Millisecond)
@@ -559,10 +587,30 @@ func writeSignedDatabaseRow(gormDB *gorm.DB, clusterID string, record ManagedDat
 	return nil
 }
 
+// stampLease returns the lease_until a row of the given uuid should
+// carry: the epoch sentinel for tombstones and for a non-positive
+// timeout, and otherwise the server clock plus leaseTimeout, truncated
+// to the millisecond DATETIME(3) stores, so the signed payload matches
+// what the row reads back.
+func stampLease(gormDB *gorm.DB, uuid string, leaseTimeout time.Duration) (time.Time, error) {
+	if IsTombstoneKey(uuid) || leaseTimeout <= 0 {
+		return epochTime(), nil
+	}
+	now, err := ServerNow(gormDB)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the server clock for the lease: %w", err)
+	}
+	return now.Add(leaseTimeout).Truncate(time.Millisecond), nil
+}
+
 // writeSignedUserRow is writeSignedDatabaseRow for a user row.
-func writeSignedUserRow(gormDB *gorm.DB, clusterID string, record ManagedUser) error {
-	record.LeaseUntil = epochTime()
+func writeSignedUserRow(gormDB *gorm.DB, clusterID string, record ManagedUser, leaseTimeout time.Duration) error {
 	record.ClusterId = clusterID
+	lease, err := stampLease(gormDB, record.Uuid, leaseTimeout)
+	if err != nil {
+		return err
+	}
+	record.LeaseUntil = lease
 	record.CreatedAt = record.CreatedAt.Truncate(time.Millisecond)
 	record.UpdatedAt = record.UpdatedAt.Truncate(time.Millisecond)
 	if err := signUserRow(&record); err != nil {
@@ -621,7 +669,10 @@ func userRowUpdates(record ManagedUser) clause.Set {
 // when the name is proven free: just after creating the database, or while it
 // does not exist. sameName reports whether a recorded name is this database.
 // own lists further keys of the same resource, whose rows are kept.
-func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, sameName func(string) bool, own ...string) error {
+// leaseTimeout is the AdminConnection's leaseTimeout: owner rows are
+// stamped ServerNow(db) + leaseTimeout, inside the signature.
+func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, leaseTimeout time.Duration,
+	sameName func(string) bool, own ...string) error {
 	others, err := DatabaseRecords(gormDB, clusterID, record.DatabaseName)
 	if err != nil {
 		return err
@@ -672,7 +723,7 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 	// Save, not Create: the record is still there when an object dropped
 	// outside the operator is created again. The write is signed and
 	// self-verified by writeSignedDatabaseRow.
-	if err := writeSignedDatabaseRow(gormDB, clusterID, record); err != nil {
+	if err := writeSignedDatabaseRow(gormDB, clusterID, record, leaseTimeout); err != nil {
 		return err
 	}
 	// Only once the new row is in: a failed write must not release the name.
@@ -690,7 +741,8 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 // another namespace is never touched. Call it only when the name is proven
 // free: just after creating or renaming the user, or while it does not exist.
 // own lists further keys of the same resource, whose rows are kept.
-func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...string) error {
+// leaseTimeout is as for RecordDatabase.
+func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, leaseTimeout time.Duration, own ...string) error {
 	if record.Host == "" {
 		record.Host = "%"
 	}
@@ -736,7 +788,7 @@ func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...st
 		createdAt = time.Now()
 	}
 	record.CreatedAt, record.UpdatedAt = createdAt, time.Now()
-	if err := writeSignedUserRow(gormDB, clusterID, record); err != nil {
+	if err := writeSignedUserRow(gormDB, clusterID, record, leaseTimeout); err != nil {
 		return err
 	}
 	for _, key := range append(stale, claimed...) {
@@ -775,7 +827,7 @@ func TombstoneDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase
 		CreatedAt:    createdAt,
 		UpdatedAt:    time.Now(),
 	}
-	if err := writeSignedDatabaseRow(gormDB, clusterID, tombstone); err != nil {
+	if err := writeSignedDatabaseRow(gormDB, clusterID, tombstone, 0); err != nil {
 		return fmt.Errorf("writing the database tombstone: %w", err)
 	}
 	return DeleteDatabaseRows(gormDB, clusterID, record.Uuid)
@@ -810,7 +862,7 @@ func TombstoneUser(gormDB *gorm.DB, clusterID string, record ManagedUser) error 
 		CreatedAt: createdAt,
 		UpdatedAt: time.Now(),
 	}
-	if err := writeSignedUserRow(gormDB, clusterID, tombstone); err != nil {
+	if err := writeSignedUserRow(gormDB, clusterID, tombstone, 0); err != nil {
 		return fmt.Errorf("writing the user tombstone: %w", err)
 	}
 	return DeleteUserRows(gormDB, clusterID, record.Uuid)

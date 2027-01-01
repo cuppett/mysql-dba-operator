@@ -122,8 +122,8 @@ type AdminConnectionSpec struct {
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
 
 	// leaseTimeout is how long an ownership row keeps its claim without a
-	// renewal from its owner. Default 24h, minimum 10s. C1a parses and
-	// validates it; the lease itself arrives with renewal.
+	// renewal from its owner. Default 24h, minimum 10s. Owner rows are
+	// stamped server NOW(3) + leaseTimeout and renewed at half-life.
 	// +optional
 	// +default="24h"
 	// +kubebuilder:validation:MinLength=2

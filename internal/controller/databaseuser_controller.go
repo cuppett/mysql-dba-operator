@@ -169,13 +169,25 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// the name: report it and end without error so the pass requeues on
 	// the recheck interval instead of retrying hot.
 	defer func() {
+		// Renew this resource's due leases on a pass that otherwise
+		// succeeded, as for Database. A deleting resource is left to
+		// its finalizer, which tombstones or removes its rows.
+		if err == nil && loop.db != nil && loop.adminConnection != nil &&
+			loop.instance.GetDeletionTimestamp() == nil {
+			if timeout, timeoutErr := leaseTimeoutFor(loop.adminConnection); timeoutErr == nil {
+				if renewErr := renewUserLeases(loop.db, loop.clusterID,
+					string(loop.instance.UID), timeout); renewErr != nil {
+					err = renewErr
+				}
+			}
+		}
 		if untrusted := untrustedRow(err); untrusted != nil {
 			reportUntrusted(ctx, r.Client, r.Recorder, loop.instance, loop.adminConnection, untrusted)
 			err = nil
 		} else if err == nil && loop.db != nil {
 			clearLedgerUntrusted(ctx, r.Client, loop.adminConnection)
 		}
-		result = recheck(result, err, loop.instance, r.RecheckInterval)
+		result = recheck(result, err, loop.instance, leaseAwareInterval(r.RecheckInterval, loop.adminConnection))
 	}()
 
 	// Getting admin connection
