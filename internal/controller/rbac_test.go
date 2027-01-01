@@ -16,7 +16,6 @@ import (
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -80,7 +79,6 @@ func bindManagerRole(user string, namespaces ...string) {
 func bindGrantRole(user string) {
 	GinkgoHelper()
 	role := &rbacv1.ClusterRole{
-		ObjectMeta: metav1.ObjectMeta{Name: "ownershipgrants-manager"},
 		Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{mysqlv2alpha1.GroupVersion.Group}, Resources: []string{"ownershipgrants"},
 				Verbs: []string{"get", "list", "watch"}},
@@ -88,13 +86,14 @@ func bindGrantRole(user string) {
 				Verbs: []string{"update"}},
 		},
 	}
+	role.Name = "ownershipgrants-manager"
 	Expect(k8sClient.Create(ctx, role)).To(Succeed())
 	DeferCleanup(deleteAndWait, role)
 	binding := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: user + "-grants"},
-		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
 	}
+	binding.Name = user + "-grants"
 	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
 	DeferCleanup(deleteAndWait, binding)
 }
