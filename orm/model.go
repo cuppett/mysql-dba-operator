@@ -43,6 +43,19 @@ type ManagedDatabase struct {
 	DatabaseName string `gorm:"size:64;index:idx_cluster_database,priority:2"`
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+	// Signature is the signing envelope over the canonical payload (see
+	// sign.go). NOT NULL, '' means untrusted. No NULL is ever a meaning.
+	Signature string `gorm:"type:varbinary(8192);not null;default:''"`
+	// LeaseUntil is the ownership lease; the epoch stands for no lease.
+	// Signed. NOT NULL.
+	LeaseUntil time.Time `gorm:"type:datetime(3);not null;default:'1970-01-01 00:00:00.000'"`
+	// GrantUid names the OwnershipGrant this row was written under, or ''
+	// when it was not. Signed. NOT NULL.
+	GrantUid string `gorm:"type:char(36);not null;default:''"`
+	// Trusted and UntrustedReason are set on read by verification of
+	// this cluster's rows; they are never persisted.
+	Trusted         bool   `gorm:"-"`
+	UntrustedReason string `gorm:"-"`
 }
 
 func (ManagedDatabase) TableName() string {
@@ -63,6 +76,13 @@ type ManagedUser struct {
 	Host      string `gorm:"size:255;not null;default:'%';index:idx_cluster_user,priority:3"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// Signature, LeaseUntil, GrantUid, Trusted and UntrustedReason are as
+	// on ManagedDatabase.
+	Signature       string    `gorm:"type:varbinary(8192);not null;default:''"`
+	LeaseUntil      time.Time `gorm:"type:datetime(3);not null;default:'1970-01-01 00:00:00.000'"`
+	GrantUid        string    `gorm:"type:char(36);not null;default:''"`
+	Trusted         bool      `gorm:"-"`
+	UntrustedReason string   `gorm:"-"`
 }
 
 func (ManagedUser) TableName() string {
@@ -227,6 +247,9 @@ func DatabaseRecords(gormDB *gorm.DB, clusterID string, name string) ([]ManagedD
 	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND LOWER(database_name) = LOWER(?)", clusterID, name).Error; err != nil {
 		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
 	}
+	for i := range records {
+		VerifyDatabaseRow(&records[i], clusterID)
+	}
 	return records, nil
 }
 
@@ -240,6 +263,9 @@ func UserRecords(gormDB *gorm.DB, clusterID string, name string, host string) ([
 	if err := gormDB.Find(&records, "cluster_id = BINARY ? AND LOWER(username) = LOWER(?) AND LOWER(host) = LOWER(?)", clusterID, name, host).Error; err != nil {
 		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
 	}
+	for i := range records {
+		VerifyUserRow(&records[i], clusterID)
+	}
 	return records, nil
 }
 
@@ -248,8 +274,9 @@ func UserRecords(gormDB *gorm.DB, clusterID string, name string, host string) ([
 // a tombstone is a reservation of the name itself, so a cluster must see
 // another cluster's tombstone to refuse the name. The caller decides which
 // tombstones block it: only its own cluster's tombstone for its own
-// namespace is claimable. Owner and intent rows are not returned.
-func DatabaseTombstoneClaims(gormDB *gorm.DB, name string) ([]ManagedDatabase, error) {
+// namespace is claimable. Owner and intent rows are not returned. Only
+// rows of clusterID are verified; foreign rows are not verified.
+func DatabaseTombstoneClaims(gormDB *gorm.DB, clusterID string, name string) ([]ManagedDatabase, error) {
 	var records []ManagedDatabase
 	if err := gormDB.Find(&records, "LOWER(database_name) = LOWER(?)", name).Error; err != nil {
 		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
@@ -257,6 +284,9 @@ func DatabaseTombstoneClaims(gormDB *gorm.DB, name string) ([]ManagedDatabase, e
 	claims := records[:0]
 	for _, record := range records {
 		if IsTombstoneKey(record.Uuid) {
+			if record.ClusterId == clusterID {
+				VerifyDatabaseRow(&record, clusterID)
+			}
 			claims = append(claims, record)
 		}
 	}
@@ -265,7 +295,8 @@ func DatabaseTombstoneClaims(gormDB *gorm.DB, name string) ([]ManagedDatabase, e
 
 // UserTombstoneClaims returns every tombstone row for one account, from
 // every cluster. As DatabaseTombstoneClaims, it is not scoped by cluster_id.
-func UserTombstoneClaims(gormDB *gorm.DB, name string, host string) ([]ManagedUser, error) {
+// Only rows of clusterID are verified; foreign rows are not verified.
+func UserTombstoneClaims(gormDB *gorm.DB, clusterID string, name string, host string) ([]ManagedUser, error) {
 	var records []ManagedUser
 	if err := gormDB.Find(&records, "LOWER(username) = LOWER(?) AND LOWER(host) = LOWER(?)", name, host).Error; err != nil {
 		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
@@ -274,6 +305,9 @@ func UserTombstoneClaims(gormDB *gorm.DB, name string, host string) ([]ManagedUs
 	for _, record := range records {
 		if IsTombstoneKey(record.Uuid) && strings.EqualFold(record.Username, name) &&
 			strings.EqualFold(record.Host, host) {
+			if record.ClusterId == clusterID {
+				VerifyUserRow(&record, clusterID)
+			}
 			claims = append(claims, record)
 		}
 	}
@@ -334,6 +368,7 @@ func DatabaseRows(gormDB *gorm.DB, clusterID string, keys ...string) (map[string
 	}
 	rows := map[string]ManagedDatabase{}
 	for _, record := range records {
+		VerifyDatabaseRow(&record, clusterID)
 		rows[record.Uuid] = record
 	}
 	return rows, nil
@@ -347,6 +382,7 @@ func UserRows(gormDB *gorm.DB, clusterID string, keys ...string) (map[string]Man
 	}
 	rows := map[string]ManagedUser{}
 	for _, record := range records {
+		VerifyUserRow(&record, clusterID)
 		rows[record.Uuid] = record
 	}
 	return rows, nil
@@ -364,6 +400,89 @@ func DeleteDatabaseRows(gormDB *gorm.DB, clusterID string, keys ...string) error
 func DeleteUserRows(gormDB *gorm.DB, clusterID string, keys ...string) error {
 	if err := gormDB.Delete(&ManagedUser{}, "cluster_id = BINARY ? AND uuid IN ?", clusterID, keys).Error; err != nil {
 		return fmt.Errorf("removing user ownership records: %w", err)
+	}
+	return nil
+}
+
+// writeSignedDatabaseRow saves record, then signs the values as stored.
+// Save may restamp UpdatedAt, so the signature is computed from a read-back
+// row and written with a raw UPDATE that touches no timestamp; the row is
+// then read back once more and must verify, or the write is an error.
+func writeSignedDatabaseRow(gormDB *gorm.DB, clusterID string, record ManagedDatabase) error {
+	record.LeaseUntil = epochTime()
+	record.GrantUid = ""
+	record.Signature = ""
+	if err := gormDB.Save(&record).Error; err != nil {
+		return fmt.Errorf("recording database ownership: %w", err)
+	}
+	if err := signStoredDatabaseRow(gormDB, clusterID, record.Uuid); err != nil {
+		return err
+	}
+	return nil
+}
+
+func signStoredDatabaseRow(gormDB *gorm.DB, clusterID string, uuid string) error {
+	rows, err := DatabaseRows(gormDB, clusterID, uuid)
+	if err != nil {
+		return err
+	}
+	stored, ok := rows[uuid]
+	if !ok {
+		return fmt.Errorf("ledger row %s is missing after writing it", uuid)
+	}
+	if err := signDatabaseRow(&stored); err != nil {
+		return fmt.Errorf("signing the database ledger row: %w", err)
+	}
+	if err := gormDB.Exec("UPDATE "+DatabaseName+".managed_databases SET signature = ? WHERE cluster_id = BINARY ? AND uuid = ?",
+		stored.Signature, clusterID, uuid).Error; err != nil {
+		return fmt.Errorf("writing the database ledger signature: %w", err)
+	}
+	rows, err = DatabaseRows(gormDB, clusterID, uuid)
+	if err != nil {
+		return err
+	}
+	if !rows[uuid].Trusted {
+		return fmt.Errorf("database ledger row %s did not verify after writing: %s", uuid, rows[uuid].UntrustedReason)
+	}
+	return nil
+}
+
+// writeSignedUserRow is writeSignedDatabaseRow for a user row.
+func writeSignedUserRow(gormDB *gorm.DB, clusterID string, record ManagedUser) error {
+	record.LeaseUntil = epochTime()
+	record.GrantUid = ""
+	record.Signature = ""
+	if err := gormDB.Save(&record).Error; err != nil {
+		return fmt.Errorf("recording user ownership: %w", err)
+	}
+	if err := signStoredUserRow(gormDB, clusterID, record.Uuid); err != nil {
+		return err
+	}
+	return nil
+}
+
+func signStoredUserRow(gormDB *gorm.DB, clusterID string, uuid string) error {
+	rows, err := UserRows(gormDB, clusterID, uuid)
+	if err != nil {
+		return err
+	}
+	stored, ok := rows[uuid]
+	if !ok {
+		return fmt.Errorf("ledger row %s is missing after writing it", uuid)
+	}
+	if err := signUserRow(&stored); err != nil {
+		return fmt.Errorf("signing the user ledger row: %w", err)
+	}
+	if err := gormDB.Exec("UPDATE "+DatabaseName+".managed_users SET signature = ? WHERE cluster_id = BINARY ? AND uuid = ?",
+		stored.Signature, clusterID, uuid).Error; err != nil {
+		return fmt.Errorf("writing the user ledger signature: %w", err)
+	}
+	rows, err = UserRows(gormDB, clusterID, uuid)
+	if err != nil {
+		return err
+	}
+	if !rows[uuid].Trusted {
+		return fmt.Errorf("user ledger row %s did not verify after writing: %s", uuid, rows[uuid].UntrustedReason)
 	}
 	return nil
 }
@@ -398,6 +517,10 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 		if other.Uuid == record.Uuid || !sameName(other.DatabaseName) {
 			continue
 		}
+		if !other.Trusted {
+			return &UntrustedRowError{Table: "managed_databases", Uuid: other.Uuid, ClusterID: other.ClusterId,
+				Name: other.DatabaseName, Reason: other.UntrustedReason}
+		}
 		if other.Namespace != record.Namespace {
 			// Another namespace's row keeps the name for its namespace.
 			continue
@@ -422,9 +545,10 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 	}
 	record.CreatedAt, record.UpdatedAt = createdAt, time.Now()
 	// Save, not Create: the record is still there when an object dropped
-	// outside the operator is created again.
-	if err := gormDB.Save(&record).Error; err != nil {
-		return fmt.Errorf("recording database ownership: %w", err)
+	// outside the operator is created again. The write is signed and
+	// self-verified by writeSignedDatabaseRow.
+	if err := writeSignedDatabaseRow(gormDB, clusterID, record); err != nil {
+		return err
 	}
 	// Only once the new row is in: a failed write must not release the name.
 	for _, key := range append(stale, claimed...) {
@@ -462,6 +586,10 @@ func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...st
 		if other.Uuid == record.Uuid || other.Username != record.Username || !strings.EqualFold(other.Host, record.Host) {
 			continue
 		}
+		if !other.Trusted {
+			return &UntrustedRowError{Table: "managed_users", Uuid: other.Uuid, ClusterID: other.ClusterId,
+				Name: other.Username, Reason: other.UntrustedReason}
+		}
 		if other.Namespace != record.Namespace {
 			// Another namespace's row keeps the account for its namespace.
 			continue
@@ -483,8 +611,8 @@ func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...st
 		createdAt = time.Now()
 	}
 	record.CreatedAt, record.UpdatedAt = createdAt, time.Now()
-	if err := gormDB.Save(&record).Error; err != nil {
-		return fmt.Errorf("recording user ownership: %w", err)
+	if err := writeSignedUserRow(gormDB, clusterID, record); err != nil {
+		return err
 	}
 	for _, key := range append(stale, claimed...) {
 		if err := gormDB.Delete(&ManagedUser{}, "cluster_id = BINARY ? AND uuid = ?", clusterID, key).Error; err != nil {
@@ -522,7 +650,7 @@ func TombstoneDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase
 		CreatedAt:    createdAt,
 		UpdatedAt:    time.Now(),
 	}
-	if err := gormDB.Save(&tombstone).Error; err != nil {
+	if err := writeSignedDatabaseRow(gormDB, clusterID, tombstone); err != nil {
 		return fmt.Errorf("writing the database tombstone: %w", err)
 	}
 	return DeleteDatabaseRows(gormDB, clusterID, record.Uuid)
@@ -557,7 +685,7 @@ func TombstoneUser(gormDB *gorm.DB, clusterID string, record ManagedUser) error 
 		CreatedAt: createdAt,
 		UpdatedAt: time.Now(),
 	}
-	if err := gormDB.Save(&tombstone).Error; err != nil {
+	if err := writeSignedUserRow(gormDB, clusterID, tombstone); err != nil {
 		return fmt.Errorf("writing the user tombstone: %w", err)
 	}
 	return DeleteUserRows(gormDB, clusterID, record.Uuid)

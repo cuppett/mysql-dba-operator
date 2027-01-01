@@ -42,6 +42,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -58,6 +59,8 @@ type DatabaseUserReconciler struct {
 	Log         logr.Logger
 	Scheme      *runtime.Scheme
 	Connections map[types.UID]*orm.ConnectionDefinition
+	// Recorder emits an Event per untrusted ledger row; nil disables Events.
+	Recorder record.EventRecorder
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
@@ -162,8 +165,18 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	loop.stored = loop.instance.Status.DeepCopy()
 	loop.username = loop.instance.EffectiveUsername()
 	loop.host = loop.instance.EffectiveHost()
-	// However the pass ends from here on.
-	defer func() { result = recheck(result, err, loop.instance, r.RecheckInterval) }()
+	// However the pass ends from here on. An untrusted ledger row blocks
+	// the name: report it and end without error so the pass requeues on
+	// the recheck interval instead of retrying hot.
+	defer func() {
+		if untrusted := untrustedRow(err); untrusted != nil {
+			reportUntrusted(ctx, r.Client, r.Log, r.Recorder, loop.instance, loop.adminConnection, untrusted)
+			err = nil
+		} else if err == nil && loop.db != nil {
+			clearLedgerUntrusted(ctx, r.Client, loop.adminConnection)
+		}
+		result = recheck(result, err, loop.instance, r.RecheckInterval)
+	}()
 
 	// Getting admin connection
 	var adminErr error
@@ -963,6 +976,7 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.ClusterID == "" {
 		return errNoClusterID
 	}
+	r.Recorder = mgr.GetEventRecorderFor("DatabaseUser")
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.DatabaseUser{}).
 		// By the name in the spec, not by owner: a supplied Secret has none,

@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -122,9 +123,11 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 	cluster.client = fakeClient
 	cluster.db = db
 	cluster.databases = &DatabaseReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
-		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID}
+		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
+		Recorder: record.NewFakeRecorder(100)}
 	cluster.users = &DatabaseUserReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
-		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID}
+		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
+		Recorder: record.NewFakeRecorder(100)}
 	cluster.connections = &ConnectionReconciler{Client: fakeClient, Scheme: scheme.Scheme,
 		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace}
 	return cluster

@@ -72,7 +72,16 @@ func readUserLedger(loop *UserLoopContext) (userLedger, error) {
 			!strings.EqualFold(row.Host, loop.host) {
 			return ""
 		}
+		if !row.Trusted {
+			// Handled by the caller through the recorded error below.
+			return ""
+		}
 		return row.Username
+	}
+	for _, row := range rows {
+		if !row.Trusted {
+			return ledger, untrustedError("managed_users", row.Uuid, row.ClusterId, row.Username, row.UntrustedReason)
+		}
 	}
 	ledger.recorded = name(uid)
 	ledger.creating = name(orm.CreateKey(uid))
@@ -112,9 +121,13 @@ func otherUserClaim(loop *UserLoopContext, username string) (bool, error) {
 	}
 	uid := string(loop.instance.UID)
 	for _, record := range records {
-		if record.Username == username && strings.EqualFold(record.Host, loop.host) && record.Uuid != uid &&
-			record.Uuid != orm.CreateKey(uid) && record.Uuid != orm.RenameKey(uid) {
-			return true, nil
+		if record.Username == username && strings.EqualFold(record.Host, loop.host) {
+			if !record.Trusted {
+				return false, untrustedError("managed_users", record.Uuid, record.ClusterId, record.Username, record.UntrustedReason)
+			}
+			if record.Uuid != uid && record.Uuid != orm.CreateKey(uid) && record.Uuid != orm.RenameKey(uid) {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
@@ -132,7 +145,7 @@ func couldBeOwn(loop *UserLoopContext, username string) (bool, error) {
 	}
 	// A tombstone of another cluster keeps the account, as in
 	// nameFree: an interrupted step here does not claim it.
-	foreign, err := orm.UserTombstoneClaims(loop.db, username, loop.host)
+	foreign, err := orm.UserTombstoneClaims(loop.db, loop.clusterID, username, loop.host)
 	if err != nil {
 		return false, err
 	}
@@ -358,6 +371,9 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 		note.Name != loop.instance.Name || note.Namespace != loop.instance.Namespace {
 		return false, nil
 	}
+	if !note.Trusted {
+		return false, untrustedError("managed_databases", note.Uuid, note.ClusterId, note.DatabaseName, note.UntrustedReason)
+	}
 	schema, err := orm.DatabaseExists(loop.db, loop.name)
 	if err != nil || schema == nil {
 		return false, err
@@ -370,7 +386,7 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 	// A tombstone of another cluster keeps the name: an interrupted
 	// creation here does not claim a database another cluster
 	// released.
-	foreign, err := orm.DatabaseTombstoneClaims(loop.db, loop.name)
+	foreign, err := orm.DatabaseTombstoneClaims(loop.db, loop.clusterID, loop.name)
 	if err != nil {
 		return false, err
 	}
@@ -388,6 +404,9 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 		return false, err
 	}
 	for _, claim := range claims {
+		if naming.SameName(claim.DatabaseName, loop.name) && !claim.Trusted {
+			return false, untrustedError("managed_databases", claim.Uuid, claim.ClusterId, claim.DatabaseName, claim.UntrustedReason)
+		}
 		if claim.Uuid != orm.CreateKey(uid) && naming.SameName(claim.DatabaseName, loop.name) {
 			own = false
 		}

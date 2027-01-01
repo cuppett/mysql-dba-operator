@@ -74,6 +74,14 @@ func (e *nameKeptError) Unwrap() error { return errNameKept }
 // ledgerRow is a ledger row's key and the resource it was written for.
 type ledgerRow struct {
 	key, namespace, name string
+	table                string
+	clusterID            string
+	trusted              bool
+	reason               string
+}
+
+func untrustedError(table, uuid, clusterID, name, reason string) error {
+	return &orm.UntrustedRowError{Table: table, Uuid: uuid, ClusterID: clusterID, Name: name, Reason: reason}
 }
 
 // keptByAnother returns errNameKept when a row keeps the name. A row whose
@@ -89,6 +97,9 @@ func keptByAnother(ctx context.Context, reader client.Reader, ownNamespace strin
 
 	var unknown error
 	for _, row := range rows {
+		if !row.trusted {
+			return untrustedError(row.table, row.key, row.clusterID, row.name, row.reason)
+		}
 		owner := object()
 		err := reader.Get(ctx, types.NamespacedName{Namespace: row.namespace, Name: row.name}, owner)
 		if apierrors.IsNotFound(err) {
@@ -138,6 +149,9 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 		if !naming.SameName(record.DatabaseName, loop.name) || orm.IsCreateKey(record.Uuid) {
 			continue
 		}
+		if !record.Trusted {
+			return untrustedError("managed_databases", record.Uuid, record.ClusterId, record.DatabaseName, record.UntrustedReason)
+		}
 		if orm.IsTombstoneKey(record.Uuid) {
 			if record.Namespace != loop.instance.Namespace {
 				return fmt.Errorf("%w: %q", errNameKept, record.Namespace)
@@ -150,13 +164,14 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 			own = true
 			continue
 		}
-		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name})
+		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name,
+			table: "managed_databases", clusterID: record.ClusterId, trusted: record.Trusted, reason: record.UntrustedReason})
 	}
 	// A tombstone of another cluster keeps the name, whatever
 	// namespace it names: only this cluster's tombstone for this
 	// namespace is claimable. The own-cluster loop above already
 	// refused a tombstone of another namespace here.
-	foreign, err := orm.DatabaseTombstoneClaims(loop.db, loop.name)
+	foreign, err := orm.DatabaseTombstoneClaims(loop.db, loop.clusterID, loop.name)
 	if err != nil {
 		return err
 	}
@@ -218,6 +233,9 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 		if record.Username != username || !strings.EqualFold(record.Host, loop.host) || orm.IsCreateKey(record.Uuid) || record.Uuid == orm.RenameKey(uid) {
 			continue
 		}
+		if !record.Trusted {
+			return untrustedError("managed_users", record.Uuid, record.ClusterId, record.Username, record.UntrustedReason)
+		}
 		if orm.IsTombstoneKey(record.Uuid) {
 			if record.Namespace != loop.instance.Namespace {
 				return fmt.Errorf("%w: %q", errNameKept, record.Namespace)
@@ -230,11 +248,12 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 			own = true
 			continue
 		}
-		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name})
+		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name,
+			table: "managed_users", clusterID: record.ClusterId, trusted: record.Trusted, reason: record.UntrustedReason})
 	}
 	// As for databases, a tombstone of another cluster keeps the
 	// account, whatever namespace it names.
-	foreign, err := orm.UserTombstoneClaims(loop.db, username, loop.host)
+	foreign, err := orm.UserTombstoneClaims(loop.db, loop.clusterID, username, loop.host)
 	if err != nil {
 		return err
 	}

@@ -121,6 +121,14 @@ type AdminConnectionSpec struct {
 	// +kubebuilder:validation:items:XValidation:rule="self.matches('^[a-z0-9](([-a-z0-9]*[a-z0-9])?|[-a-z0-9]*\\\\*)$')",message="must be a namespace name or a prefix pattern ending in *"
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
 
+	// leaseTimeout is how long an ownership row keeps its claim without a
+	// renewal from its owner. Default 24h, minimum 10s. C1a parses and
+	// validates it; the lease itself arrives with renewal.
+	// +optional
+	// +kubebuilder:default="24h"
+	// +kubebuilder:validation:Pattern=`^([0-9]+(h|m|s))+$`
+	LeaseTimeout string `json:"leaseTimeout,omitempty"`
+
 	// defaultReclaimPolicy is the default reclaim policy for Databases and
 	// DatabaseUsers that reference this AdminConnection and do not set their
 	// own reclaimPolicy, resolved axis by axis: data (Retain leaves the
@@ -235,12 +243,23 @@ const (
 	// AdminConnectionReady indicates whether the AdminConnection can be used:
 	// its endpoint resolves and the server answers.
 	AdminConnectionReady = "Ready"
+	// AdminConnectionLedgerVerifiable indicates whether every own-cluster
+	// ledger row seen during reconciliation verified. False names the
+	// untrusted row(s) and blocks the name.
+	AdminConnectionLedgerVerifiable = "LedgerVerifiable"
 )
 
 // Condition reasons for AdminConnection.
 const (
 	// AdminConnectionReasonReady the endpoint resolves and the server answered.
 	AdminConnectionReasonReady = "Ready"
+	// AdminConnectionReasonLedgerVerifiable every own-cluster row verified.
+	AdminConnectionReasonLedgerVerifiable = "LedgerVerifiable"
+	// AdminConnectionReasonUntrustedRow an own-cluster row did not verify.
+	AdminConnectionReasonUntrustedRow = "UntrustedLedgerRow"
+	// AdminConnectionReasonLeaseTimeoutInvalid spec.leaseTimeout is below
+	// the 10s minimum or not a duration.
+	AdminConnectionReasonLeaseTimeoutInvalid = "LeaseTimeoutInvalid"
 	// AdminConnectionReasonEndpointInvalid the endpoint could not be resolved
 	// from spec.endpointConfigMap: the ConfigMap is missing, the host key is
 	// missing or empty, or the port is not an integer between 1 and 65535.
@@ -283,6 +302,32 @@ type AdminConnectionList struct {
 
 func init() {
 	SchemeBuilder.Register(&AdminConnection{}, &AdminConnectionList{})
+}
+
+// ErrUntrustedRow is the sentinel wrapped by errors for an own-cluster
+// ledger row that does not verify. Callers block the name.
+var ErrUntrustedRow = orm.ErrUntrustedRow
+
+// MinimumLeaseTimeout is the smallest leaseTimeout the reconciler accepts.
+const MinimumLeaseTimeout = 10 * time.Second
+
+// DefaultLeaseTimeout applies when spec.leaseTimeout is unset.
+const DefaultLeaseTimeout = 24 * time.Hour
+
+// LeaseTimeout parses spec.leaseTimeout, applying the 24h default when
+// unset and refusing anything under 10s.
+func (in *AdminConnection) LeaseTimeout() (time.Duration, error) {
+	if in.Spec.LeaseTimeout == "" {
+		return DefaultLeaseTimeout, nil
+	}
+	parsed, err := time.ParseDuration(in.Spec.LeaseTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("leaseTimeout %q is not a duration: %w", in.Spec.LeaseTimeout, err)
+	}
+	if parsed < MinimumLeaseTimeout {
+		return 0, fmt.Errorf("leaseTimeout %q is below the %s minimum", in.Spec.LeaseTimeout, MinimumLeaseTimeout)
+	}
+	return parsed, nil
 }
 
 // errNamespaceNotPermitted is the sentinel wrapped by errors returned when
@@ -703,11 +748,15 @@ func (in *AdminConnection) AllowedNamespace(adminNamespace, namespace string) bo
 // claimable. Owner and intent rows are not consulted here.
 func databaseNameKeptByTombstone(gormDB *gorm.DB, clusterID string, namespace string, name string,
 	sameName func(a string, b string) bool) (bool, error) {
-	claims, err := orm.DatabaseTombstoneClaims(gormDB, name)
+	claims, err := orm.DatabaseTombstoneClaims(gormDB, clusterID, name)
 	if err != nil {
 		return false, err
 	}
 	for _, claim := range claims {
+		if sameName(claim.DatabaseName, name) && claim.ClusterId == clusterID && !claim.Trusted {
+			return false, &orm.UntrustedRowError{Table: "managed_databases", Uuid: claim.Uuid,
+				ClusterID: claim.ClusterId, Name: claim.DatabaseName, Reason: claim.UntrustedReason}
+		}
 		if sameName(claim.DatabaseName, name) && (claim.ClusterId != clusterID || claim.Namespace != namespace) {
 			return true, nil
 		}
@@ -717,11 +766,15 @@ func databaseNameKeptByTombstone(gormDB *gorm.DB, clusterID string, namespace st
 
 // userNameKeptByTombstone is databaseNameKeptByTombstone for one account.
 func userNameKeptByTombstone(gormDB *gorm.DB, clusterID string, namespace string, name string, host string) (bool, error) {
-	claims, err := orm.UserTombstoneClaims(gormDB, name, host)
+	claims, err := orm.UserTombstoneClaims(gormDB, clusterID, name, host)
 	if err != nil {
 		return false, err
 	}
 	for _, claim := range claims {
+		if claim.Username == name && strings.EqualFold(claim.Host, host) && claim.ClusterId == clusterID && !claim.Trusted {
+			return false, &orm.UntrustedRowError{Table: "managed_users", Uuid: claim.Uuid,
+				ClusterID: claim.ClusterId, Name: claim.Username, Reason: claim.UntrustedReason}
+		}
 		if claim.Username == name && strings.EqualFold(claim.Host, host) &&
 			(claim.ClusterId != clusterID || claim.Namespace != namespace) {
 			return true, nil
@@ -814,6 +867,10 @@ func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, 
 		if !naming.SameName(record.DatabaseName, database.EffectiveName()) {
 			continue
 		}
+		if !record.Trusted {
+			return false, &orm.UntrustedRowError{Table: "managed_databases", Uuid: record.Uuid,
+				ClusterID: record.ClusterId, Name: record.DatabaseName, Reason: record.UntrustedReason}
+		}
 		if orm.IsTombstoneKey(record.Uuid) {
 			if record.Namespace == database.Namespace {
 				authorized = true
@@ -858,10 +915,16 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, d
 
 	mine := false
 	for _, record := range records {
+		if !naming.SameName(record.DatabaseName, database.EffectiveName()) {
+			continue
+		}
+		if !record.Trusted {
+			return false, &orm.UntrustedRowError{Table: "managed_databases", Uuid: record.Uuid,
+				ClusterID: record.ClusterId, Name: record.DatabaseName, Reason: record.UntrustedReason}
+		}
 		// The resource's own note of a step in hand is not yet a record, and a
 		// tombstone is a record of no resource.
-		if !naming.SameName(record.DatabaseName, database.EffectiveName()) ||
-			record.Uuid == orm.CreateKey(string(database.UID)) || orm.IsTombstoneKey(record.Uuid) {
+		if record.Uuid == orm.CreateKey(string(database.UID)) || orm.IsTombstoneKey(record.Uuid) {
 			continue
 		}
 		if record.Uuid != string(database.UID) {
@@ -960,6 +1023,10 @@ func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user
 		if record.Username != name || !strings.EqualFold(record.Host, host) {
 			continue
 		}
+		if !record.Trusted {
+			return false, &orm.UntrustedRowError{Table: "managed_users", Uuid: record.Uuid,
+				ClusterID: record.ClusterId, Name: record.Username, Reason: record.UntrustedReason}
+		}
 		if orm.IsTombstoneKey(record.Uuid) {
 			if record.Namespace == user.Namespace {
 				authorized = true
@@ -1000,10 +1067,16 @@ func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, clusterID string, user 
 
 	mine := false
 	for _, record := range records {
+		if record.Username != name || !strings.EqualFold(record.Host, host) {
+			continue
+		}
+		if !record.Trusted {
+			return false, &orm.UntrustedRowError{Table: "managed_users", Uuid: record.Uuid,
+				ClusterID: record.ClusterId, Name: record.Username, Reason: record.UntrustedReason}
+		}
 		// The resource's own notes of steps in hand are not yet records, and a
 		// tombstone is a record of no resource.
-		if record.Username != name || !strings.EqualFold(record.Host, host) ||
-			record.Uuid == orm.CreateKey(string(user.UID)) ||
+		if record.Uuid == orm.CreateKey(string(user.UID)) ||
 			record.Uuid == orm.RenameKey(string(user.UID)) || orm.IsTombstoneKey(record.Uuid) {
 			continue
 		}

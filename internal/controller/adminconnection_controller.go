@@ -124,6 +124,20 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		err = goerrors.Join(err, r.Status().Update(ctx, instance))
 	}()
 
+	// leaseTimeout is parsed and validated here; the lease itself arrives
+	// with renewal. A value under the minimum is a stable refusal.
+	if _, leaseErr := instance.LeaseTimeout(); leaseErr != nil {
+		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+			Type:               mysqlv2alpha1.AdminConnectionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             mysqlv2alpha1.AdminConnectionReasonLeaseTimeoutInvalid,
+			Message:            leaseErr.Error(),
+			ObservedGeneration: instance.Generation,
+		})
+		instance.Status.Message = "Invalid leaseTimeout"
+		return ctrl.Result{}, nil
+	}
+
 	// Resolve the endpoint before dialing, so a ConfigMap that cannot be read
 	// is reported as such and never dialed with a fallback address.
 	if _, _, resolveErr := instance.ResolveEndpoint(ctx, r.Client); resolveErr != nil {
