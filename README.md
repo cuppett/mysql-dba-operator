@@ -152,7 +152,10 @@ frees the name for any cluster and namespace). Each axis defaults to
 
 <code>leaseTimeout</code> (optional, default <code>24h</code>, minimum
 <code>10s</code>) is how long an ownership row keeps its claim without a
-renewal from its owner; the lease itself arrives with renewal.
+renewal from its owner. Owner rows carry the lease inside their
+signature; an <code>OwnershipGrant</code> with action <code>Takeover</code>
+waits until the row's <code>lease_until</code> is at or before the
+server's clock before replacing it.
 
 With each <code>AdminConnection</code> an administrative database is created and
 updated to track the objects provisioned with this operator. This
@@ -181,8 +184,11 @@ mysql> describe zz_dba_operator.managed_databases;
 | database_name | varchar(64) | YES  | MUL | NULL    |       |
 | created_at    | datetime(3) | YES  |     | NULL    |       |
 | updated_at    | datetime(3) | YES  |     | NULL    |       |
+| signature     | varbinary(8192) | NO |     |          |       |
+| lease_until   | datetime(3) | NO   |     | 1970-01-01 00:00:00.000 |       |
+| grant_uid     | char(36)    | NO   |     |          |       |
 +---------------+-------------+------+-----+---------+-------+
-7 rows in set (0.00 sec)
+10 rows in set (0.00 sec)
 
 mysql> describe zz_dba_operator.managed_users;
 +------------+-------------+------+-----+---------+-------+
@@ -195,8 +201,11 @@ mysql> describe zz_dba_operator.managed_users;
 | username   | varchar(32) | YES  | MUL | NULL    |       |
 | created_at | datetime(3) | YES  |     | NULL    |       |
 | updated_at | datetime(3) | YES  |     | NULL    |       |
+| signature  | varbinary(8192) | NO |     |          |       |
+| lease_until | datetime(3) | NO |     | 1970-01-01 00:00:00.000 |       |
+| grant_uid  | char(36)    | NO   |     |          |       |
 +------------+-------------+------+-----+---------+-------+
-7 rows in set (0.00 sec)
+10 rows in set (0.00 sec)
 </pre>
 
 <p><code>cluster_id</code> identifies the cluster whose operator wrote the row;
@@ -229,14 +238,16 @@ the server in status and sets <code>status.adopted: true</code>. For a
 <code>DatabaseUser</code>, grants are then reconciled to
 <code>spec.databasePermissions</code> as usual (declared grants applied, undeclared
 database-level grants revoked), and the password is not changed until the
-password Secret's version changes. A tombstone row inserted ahead of time by an
-administrator for an existing object works the same way: it is a
+password Secret's version changes. A reservation written ahead of time by an
+<code>OwnershipGrant</code> works the same way: it is a signed
 <strong>reservation</strong> that authorizes exactly one namespace to adopt or
-create that name.
+create that name. A hand-inserted <code>ts:</code> row does not authorize
+anything — it is untrusted and blocks the name.
 
 To release a name entirely, move it to another namespace, or authorize brownfield
-adoption of an existing schema or account, an administrator edits these rows
-directly: see <a href="#ownership-ledger-administration">Ownership ledger
+adoption of an existing schema or account, an administrator applies an
+<code>OwnershipGrant</code>, or releases the row directly: see
+<a href="#ownership-ledger-administration">Ownership ledger
 administration</a>. There is deliberately no operator flag to release names on
 finalize — removing the tombstone on delete would hand the name straight to the
 next namespace that asks for it.
@@ -532,6 +543,38 @@ can quote a statement, so it is left out for any operation that may carry
 credentials, such as <code>create user</code> and <code>alter user</code>; look the
 number up in the server's error reference, or in the server's own log.
 
+### OwnershipGrant
+
+An <code>OwnershipGrant</code> is a cluster-scoped, immutable, one-shot
+authorization for a ledger row the operator did not write itself. Only people
+holding the <code>ownershipgrant-admin-role</code> ClusterRole may create one;
+the operator can only read grants and update their status. A grant names an
+<code>AdminConnection</code> through <code>serverRef</code>, a target
+<code>namespace</code> (which the connection must permit), a
+<code>resource</code> (<code>Database</code> or <code>DatabaseUser</code>), and an
+<code>action</code>:
+
+* <code>Adopt</code> requires a <code>name</code>. It applies only when the
+  ledger holds no row for that name, in any cluster. It writes a signed
+  <code>ts:</code> reservation bound to the namespace, and the tenant's
+  <code>Database</code> or <code>DatabaseUser</code> then adopts through the
+  ordinary observe-first path.
+* <code>Takeover</code> requires a <code>sourceCluster</code>. With a
+  <code>name</code> it takes over that cluster's row for the name; with no
+  <code>name</code> it takes over every row of that cluster in the namespace.
+  It applies only once the row's <code>lease_until</code> is at or before the
+  server's clock. A grant is the only way a foreign row is ever deleted.
+
+A grant that applies writes its signed reservation and sets the
+<code>Applied</code> condition to <code>True</code>, recording the rows it
+wrote in <code>status.rows</code>; it never fires again. One that cannot
+apply yet stays <code>Applied=False</code> with reason <code>Pending</code> and
+the reason in <code>status.message</code>, and is rechecked; deleting the
+grant disarms it. A grant never authorizes anything a <code>Database</code> or
+<code>DatabaseUser</code> could do on its own — the adoption still runs
+observe-first. See <a href="docs/OPERATIONS.md">Operations Guide</a> §1 for
+the adoption and takeover procedures.
+
 ### Deletion
 
 Deleting a Database drops its database under the <code>Delete</code> reclaim
@@ -672,7 +715,7 @@ Kubernetes garbage collection with its <code>DatabaseUser</code>.
 
 | ClusterRole | Contents |
 |-------------|----------|
-| <code>manager-role</code> | Secrets: get, list, watch, create. <code>adminconnections</code>: get, list, watch. <code>databases</code>, <code>databaseusers</code>: get, list, watch, update. Their status subresources and <code>databaseusers/finalizers</code>: update. |
+| <code>manager-role</code> | Secrets: get, list, watch, create. <code>adminconnections</code>: get, list, watch. <code>databases</code>, <code>databaseusers</code>: get, list, watch, update. Their status subresources and <code>databaseusers/finalizers</code>: update. <code>ownershipgrants</code>: get, list, watch; its status subresource: update. |
 | <code>metrics-auth-role</code> | <code>tokenreviews</code>, <code>subjectaccessreviews</code>: create, for the metrics endpoint. |
 
 <code>manager-role</code> holds namespaced permissions only, so it can be bound
@@ -685,7 +728,9 @@ operator also has a <code>Role</code> in its own namespace, for Leases and
 events.
 
 For people there are <code>adminconnection-editor-role</code>,
-<code>app-team-role</code> and <code>viewer-role</code>, none of which is
+<code>app-team-role</code>, <code>viewer-role</code> and
+<code>ownershipgrant-admin-role</code> (the only role that can create
+<code>OwnershipGrant</code>s), none of which is
 <a href="docs/shared-clusters.md#roles-for-people">bound by the install</a>.
 
 ## Changes since v0.3.0

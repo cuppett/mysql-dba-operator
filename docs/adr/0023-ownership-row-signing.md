@@ -1,25 +1,148 @@
-# ADR-0023: Ownership row signing
+# ADR-0023: Ownership row signing, grants and leases
 
-- **Status:** Proposed
-- **Date:** 2026-12-30
+- **Status:** Accepted
+- **Date:** 2027-01-01
+- **Issue:** #217
 
 ## Context
 
-The ownership ledger is on the database server, and anyone with write access to
-`zz_dba_operator` can forge a row that claims a name for a namespace. The
-operator trusts the ledger as the authority (ADR-0002), so a forged row is
-indistinguishable from a legitimate one.
+The ownership ledger on the database server (`zz_dba_operator.managed_databases`
+and `zz_dba_operator.managed_users`, ADR-0002) is the authority for who
+owns a schema or account. Anyone with write access to those tables can today
+insert, edit or delete rows and the operator obeys them: `DatabaseMine` /
+`DatabaseRecorded` / `DatabaseAdoptable` and the `User*` twins take rows at
+face value.
+
+Brownfield adoption is itself an admin SQL `INSERT` of a `ts:` reservation row
+(`docs/OPERATIONS.md` §1), accepted by `DatabaseAdoptable` when the row's
+namespace matches the claimant. A signature over the row alone would therefore
+be decorative: an attacker with SQL write would insert the same row the
+runbook tells the DBA to insert.
+
+Threat model. The principal we defend against has write access to
+`zz_dba_operator` and **no Kubernetes authority**. That principal can also
+DROP, GRANT and read the data (they hold, or can obtain, the server's admin
+credentials); nothing here changes that. What they cannot do is create
+Kubernetes objects. The platform admin who controls a participating cluster
+and its signing key is the trust anchor and is assumed honest.
+
+Cross-cluster: a server shared by several clusters is supported. Tombstone
+rows are read unscoped and a foreign tombstone blocks the name; owner and
+`cr:`/`rn:` rows are cluster-scoped. The two clusters share only the database,
+so any cross-cluster fact must live in the ledger.
 
 ## Decision
 
-Proposed (open issue #217): ownership rows would carry a signature the operator
-can verify against a key it holds, so a row inserted directly through SQL is
-refused unless it verifies. The design of key distribution, rotation, and the
-behavior for unsigned legacy rows has not been decided.
+1. **The operator is the sole signer.** Every row the operator writes carries
+   an algorithm-tagged, multi-signature envelope
+   `v1:<alg>:<keyid>:<base64>[,<alg>:<keyid>:<base64>...]` over a canonical,
+   length-prefixed, domain-separated payload covering `uuid`, `cluster_id`,
+   `namespace`, `name`, `database_name` (or `username` + `host`),
+   `created_at`, `updated_at`, `grant_uid`, `lease_until` and the table name.
+   `alg` is explicit (`ES256`, `MLDSA44/65/87`, ...), allowing classical + PQ
+   co-signatures during migration. A row is *trusted* iff every required
+   algorithm in the allowed-set has a verifying signature whose `(alg,
+   keyid)` is in the verifier set. The operator reads the row back and
+   self-verifies after writing.
+2. **Fail closed.** An untrusted row of this cluster never authorizes and
+   blocks the name — no CREATE, ADOPT, ALTER, RENAME, DROP or grant change —
+   and sets an `AdminConnection` condition plus an Event. Untrusted is never
+   "absent" and never "legacy". Foreign rows are not verified; existing
+   cluster scoping is unchanged.
+3. **Structural invariants are checked without crypto**: a `ts:` key must
+   equal `TombstoneKey(cluster_id, name)`, `cr:`/`rn:` must be
+   `CreateKey`/`RenameKey` of a UID-shaped tail.
+4. **The authority to admit a row moves to the Kubernetes API.** Admitting a
+   row the operator did not write, or a name a foreign row holds, is
+   authorized only by an `OwnershipGrant` (admin-only RBAC, cluster-scoped,
+   immutable spec): `serverRef`, `namespace`, `resource`, `name` (optional —
+   empty means every name in the namespace), `action` (`Adopt` | `Takeover`),
+   `sourceCluster` (required for `Takeover`). A grant is one-shot; its status
+   records the row it wrote. A grant always writes a **`ts:` reservation**
+   (uuid = `TombstoneKey(cluster_id, name)`, user variant with host, zero
+   `lease_until`, `grant_uid` in the payload); the existing `*Adoptable` /
+   `Record*` claim paths then run unchanged, so adoption stays observe-first.
+   `Adopt` applies to a name with no live row; `Takeover` applies to a foreign
+   row whose lease has expired or is absent, and never to a trusted live row.
+   `Takeover` is the **sole** path allowed to delete or replace another
+   cluster's row, and only one whose `cluster_id` equals `sourceCluster` and
+   whose name is in the grant's namespace. A namespace-wide `Takeover` with
+   `sourceCluster` also supersedes that cluster's tombstones for the namespace.
+5. **Grants are the only cross-cluster transition.** A cluster verifies only
+   its own rows. It never verifies a foreign row, so there is no shared key,
+   no keyring, no cross-account key policy: each cluster signs with its own key
+   and every handover is an audited Kubernetes object.
+6. **The lease.** Owner rows (`uuid`, `cr:`, `rn:`) carry
+   `lease_until = server NOW(3) + leaseTimeout`, inside the signature.
+   Tombstones carry the zero value (no lease). The owner renews on its recheck loop when
+   `lease_until − NOW(3) < leaseTimeout/2`, as a compare-and-swap on the old
+   signature; the requeue becomes `min(recheckInterval, leaseTimeout/4)`.
+   `leaseTimeout` is `AdminConnection.spec.leaseTimeout` (default `24h`,
+   minimum `10s`) and is a **writer-side** policy: the taker compares the
+   absolute `lease_until` against the server's clock, so no two clusters need
+   to agree and no cluster clock is involved. A row with no lease reads as
+   expired; only untrusted rows reach that branch.
+7. **Keys and crypto agility.** A `Signer`/`Verifier` interface keyed by
+   `(alg, keyid)`, built on `crypto.Signer` semantics with a per-algorithm
+   adapter (ECDSA signs `SHA-256(payload)`; ML-DSA signs the raw payload,
+   optionally with a fixed `mldsa.Options.Context` for domain separation).
+   Phase 1 is an operator-generated ECDSA P-256 keypair in a Secret in the
+   operator namespace (self-contained; no cert-manager), plus support for an
+   admin-provided Secret, stored as PKCS#8 so an `*mldsa.PrivateKey` needs no
+   format change. The verifier is a set loaded from a Secret of **public keys
+   only**, and verification is **offline** (no KMS call on read; KMS signs
+   writes only; an unknown `keyid` refreshes the set and then fails closed).
+   The operator creates the Secret on first start if absent and **reads** it on
+   every later start — it never regenerates it. Rotation is "new key/algorithm
+   signs, old verifies only" followed by an explicit re-sign sweep; a key or
+   algorithm is retired only after the sweep. Key loss is fail-closed;
+   recovery is restoring the key or grant-adopting, never implicit
+   regeneration. Phase 3 swaps in AWS KMS `Sign`/`Verify` via IRSA 1:1 and can
+   add `MLDSA65` with **no payload version or schema change**.
+   ML-DSA (FIPS 204) is the signature algorithm that affects this design:
+   Go 1.27's `crypto/mldsa` is already available in this repo, and AWS KMS
+   offers `ML_DSA_44/65/87` with `ML_DSA_SHAKE_256` and `RAW` messages up to
+   4 KB (our payload fits, so `EXTERNAL_MU` is unnecessary). Signatures are
+   2420 / 3309 / 4627 bytes, so the signature column is sized at 8 KB.
+   **ML-KEM (FIPS 203) is a KEM, not a signature**: it belongs to #222's TLS
+   key-exchange groups (`CurvePreferences`) and to any future envelope
+   encryption, never to the signer interface. Ledger rows carry no
+   confidential payload.
+8. **Disaster recovery is not gated by the lease.** Restore the key and the
+   rebuilt cluster is the same signer: restored rows verify and it owns them
+   with no takeover. Lost key, or a row that must change hands: delete the row
+   (absent name → `Adopt`) or `Takeover` after expiry — deleting the row makes
+   the lease moot. The lease only gates an in-place takeover of a surviving
+   foreign row while the old owner might still be renewing.
+9. **No migration.** There are no released installs to keep (no users, not on
+   OperatorHub, community project). There is no upgrade path, no backfill, no
+   NULL-means-legacy semantics and no sign-on-first-reconcile window: a row
+   without a verifying signature is untrusted and blocks, and the ledger
+   columns are `NOT NULL` (no NULL ever carries a meaning).
+10. **Transport is not the integrity boundary.** #222 adds configurable TLS
+    verification, TLS profiles and PQC key-exchange groups to
+    `AdminConnection`, replacing the hardcoded `preferred`. Its
+    `PQCRequired` profile buys confidentiality and harvest-now-decrypt-later
+    resistance; #217's signature verification buys ledger integrity. A
+    downgrade to plaintext still lets an on-path attacker read or alter the
+    ledger stream, but cannot make the operator accept a forged row. The two
+    mechanisms are independent and must not be coupled.
 
 ## Consequences
 
-- **Positive:** Direct-SQL ownership forgery would be detected rather than
-  obeyed.
-- **Trade-offs / limitations:** Not implemented; today the mitigation is that
-  the control schema's credentials are administrative credentials.
+- A DB-write-only principal cannot commandeer a name, drop another tenant's
+  object, or mint/kill a reservation through the operator. The operator's
+  actions are attributable to an admin-authored Kubernetes object.
+- The operator can no longer be tricked by an SQL `INSERT`; the runbook's
+  brownfield adoption becomes "create an `OwnershipGrant`", and `docs/
+  OPERATIONS.md` §1 changes accordingly.
+- Every deployment now depends on a signing key: losing it fails closed
+  (everything blocks) until restored or re-adopted. The Secret must be backed
+  up with the cluster, or moved to KMS.
+- SQL tampering is detected and surfaced (condition + Event) rather than
+  obeyed; tampering with a row is a way to halt that resource (fail-closed
+  DoS, same class as the forged-tombstone DoS).
+- Extra columns on both ledger tables (`signature VARBINARY(8192)` — sized for
+  ML-DSA-87's 4627-byte signature — `lease_until DATETIME(3)`,
+  `grant_uid CHAR(36)`), all `NOT NULL`; `AutoMigrate` ADD COLUMN only, no
+  backfill, no released-install migration.

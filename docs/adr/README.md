@@ -27,7 +27,7 @@ superseding a decision happens through a new ADR that references it.
 | [0020](0020-red-hat-hardened-images-and-multi-arch.md) | Red Hat Hardened Images and a multi-arch cross-compiled build | Accepted |
 | [0021](0021-supported-server-and-kubernetes-matrix.md) | Supported MariaDB/MySQL and Kubernetes test matrix | Accepted |
 | [0022](0022-olm-bundle-and-fbc-catalog.md) | OLM bundle and File-Based Catalog release artifacts | Proposed |
-| [0023](0023-ownership-row-signing.md) | Ownership row signing | Proposed |
+| [0023](0023-ownership-row-signing.md) | Ownership row signing, grants and leases | Accepted |
 
 Use [`0000-template.md`](0000-template.md) for new records.
 
