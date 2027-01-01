@@ -125,8 +125,10 @@ type AdminConnectionSpec struct {
 	// renewal from its owner. Default 24h, minimum 10s. C1a parses and
 	// validates it; the lease itself arrives with renewal.
 	// +optional
-	// +kubebuilder:default="24h"
-	// +kubebuilder:validation:Pattern=`^([0-9]+(h|m|s))+$`
+	// +default="24h"
+	// +kubebuilder:validation:MinLength=2
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="self.matches('^([0-9]+(h|m|s))+$')",message="leaseTimeout must be a duration such as 24h, 60m or 60s"
 	LeaseTimeout string `json:"leaseTimeout,omitempty"`
 
 	// defaultReclaimPolicy is the default reclaim policy for Databases and
@@ -754,7 +756,7 @@ func databaseNameKeptByTombstone(gormDB *gorm.DB, clusterID string, namespace st
 	}
 	for _, claim := range claims {
 		if sameName(claim.DatabaseName, name) && claim.ClusterId == clusterID && !claim.Trusted {
-			return false, &orm.UntrustedRowError{Table: "managed_databases", Uuid: claim.Uuid,
+			return false, &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: claim.Uuid,
 				ClusterID: claim.ClusterId, Name: claim.DatabaseName, Reason: claim.UntrustedReason}
 		}
 		if sameName(claim.DatabaseName, name) && (claim.ClusterId != clusterID || claim.Namespace != namespace) {
@@ -772,7 +774,7 @@ func userNameKeptByTombstone(gormDB *gorm.DB, clusterID string, namespace string
 	}
 	for _, claim := range claims {
 		if claim.Username == name && strings.EqualFold(claim.Host, host) && claim.ClusterId == clusterID && !claim.Trusted {
-			return false, &orm.UntrustedRowError{Table: "managed_users", Uuid: claim.Uuid,
+			return false, &orm.UntrustedRowError{Table: orm.TableUsers, Uuid: claim.Uuid,
 				ClusterID: claim.ClusterId, Name: claim.Username, Reason: claim.UntrustedReason}
 		}
 		if claim.Username == name && strings.EqualFold(claim.Host, host) &&
@@ -868,7 +870,7 @@ func (in *AdminConnection) DatabaseAdoptable(gormDB *gorm.DB, clusterID string, 
 			continue
 		}
 		if !record.Trusted {
-			return false, &orm.UntrustedRowError{Table: "managed_databases", Uuid: record.Uuid,
+			return false, &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: record.Uuid,
 				ClusterID: record.ClusterId, Name: record.DatabaseName, Reason: record.UntrustedReason}
 		}
 		if orm.IsTombstoneKey(record.Uuid) {
@@ -919,7 +921,7 @@ func (in *AdminConnection) DatabaseRecorded(gormDB *gorm.DB, clusterID string, d
 			continue
 		}
 		if !record.Trusted {
-			return false, &orm.UntrustedRowError{Table: "managed_databases", Uuid: record.Uuid,
+			return false, &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: record.Uuid,
 				ClusterID: record.ClusterId, Name: record.DatabaseName, Reason: record.UntrustedReason}
 		}
 		// The resource's own note of a step in hand is not yet a record, and a
@@ -1024,7 +1026,7 @@ func (in *AdminConnection) UserAdoptable(gormDB *gorm.DB, clusterID string, user
 			continue
 		}
 		if !record.Trusted {
-			return false, &orm.UntrustedRowError{Table: "managed_users", Uuid: record.Uuid,
+			return false, &orm.UntrustedRowError{Table: orm.TableUsers, Uuid: record.Uuid,
 				ClusterID: record.ClusterId, Name: record.Username, Reason: record.UntrustedReason}
 		}
 		if orm.IsTombstoneKey(record.Uuid) {
@@ -1071,7 +1073,7 @@ func (in *AdminConnection) UserRecorded(gormDB *gorm.DB, clusterID string, user 
 			continue
 		}
 		if !record.Trusted {
-			return false, &orm.UntrustedRowError{Table: "managed_users", Uuid: record.Uuid,
+			return false, &orm.UntrustedRowError{Table: orm.TableUsers, Uuid: record.Uuid,
 				ClusterID: record.ClusterId, Name: record.Username, Reason: record.UntrustedReason}
 		}
 		// The resource's own notes of steps in hand are not yet records, and a

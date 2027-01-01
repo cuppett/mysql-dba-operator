@@ -82,7 +82,7 @@ type ManagedUser struct {
 	LeaseUntil      time.Time `gorm:"type:datetime(3);not null;default:'1970-01-01 00:00:00.000'"`
 	GrantUid        string    `gorm:"type:char(36);not null;default:''"`
 	Trusted         bool      `gorm:"-"`
-	UntrustedReason string   `gorm:"-"`
+	UntrustedReason string    `gorm:"-"`
 }
 
 func (ManagedUser) TableName() string {
@@ -518,7 +518,7 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, s
 			continue
 		}
 		if !other.Trusted {
-			return &UntrustedRowError{Table: "managed_databases", Uuid: other.Uuid, ClusterID: other.ClusterId,
+			return &UntrustedRowError{Table: TableDatabases, Uuid: other.Uuid, ClusterID: other.ClusterId,
 				Name: other.DatabaseName, Reason: other.UntrustedReason}
 		}
 		if other.Namespace != record.Namespace {
@@ -587,7 +587,7 @@ func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, own ...st
 			continue
 		}
 		if !other.Trusted {
-			return &UntrustedRowError{Table: "managed_users", Uuid: other.Uuid, ClusterID: other.ClusterId,
+			return &UntrustedRowError{Table: TableUsers, Uuid: other.Uuid, ClusterID: other.ClusterId,
 				Name: other.Username, Reason: other.UntrustedReason}
 		}
 		if other.Namespace != record.Namespace {

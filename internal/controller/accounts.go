@@ -80,7 +80,7 @@ func readUserLedger(loop *UserLoopContext) (userLedger, error) {
 	}
 	for _, row := range rows {
 		if !row.Trusted {
-			return ledger, untrustedError("managed_users", row.Uuid, row.ClusterId, row.Username, row.UntrustedReason)
+			return ledger, untrustedError(orm.TableUsers, row.Uuid, row.ClusterId, row.Username, row.UntrustedReason)
 		}
 	}
 	ledger.recorded = name(uid)
@@ -123,7 +123,7 @@ func otherUserClaim(loop *UserLoopContext, username string) (bool, error) {
 	for _, record := range records {
 		if record.Username == username && strings.EqualFold(record.Host, loop.host) {
 			if !record.Trusted {
-				return false, untrustedError("managed_users", record.Uuid, record.ClusterId, record.Username, record.UntrustedReason)
+				return false, untrustedError(orm.TableUsers, record.Uuid, record.ClusterId, record.Username, record.UntrustedReason)
 			}
 			if record.Uuid != uid && record.Uuid != orm.CreateKey(uid) && record.Uuid != orm.RenameKey(uid) {
 				return true, nil
@@ -372,7 +372,7 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 		return false, nil
 	}
 	if !note.Trusted {
-		return false, untrustedError("managed_databases", note.Uuid, note.ClusterId, note.DatabaseName, note.UntrustedReason)
+		return false, untrustedError(orm.TableDatabases, note.Uuid, note.ClusterId, note.DatabaseName, note.UntrustedReason)
 	}
 	schema, err := orm.DatabaseExists(loop.db, loop.name)
 	if err != nil || schema == nil {
@@ -405,7 +405,7 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 	}
 	for _, claim := range claims {
 		if naming.SameName(claim.DatabaseName, loop.name) && !claim.Trusted {
-			return false, untrustedError("managed_databases", claim.Uuid, claim.ClusterId, claim.DatabaseName, claim.UntrustedReason)
+			return false, untrustedError(orm.TableDatabases, claim.Uuid, claim.ClusterId, claim.DatabaseName, claim.UntrustedReason)
 		}
 		if claim.Uuid != orm.CreateKey(uid) && naming.SameName(claim.DatabaseName, loop.name) {
 			own = false

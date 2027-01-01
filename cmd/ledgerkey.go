@@ -8,7 +8,6 @@ import (
 	"github.com/cuppett/mysql-dba-operator/orm"
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -46,11 +45,11 @@ func ensureLedgerKeys(ctx context.Context, c client.Client, namespace string) er
 		if err != nil {
 			return err
 		}
-		secret = &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: ledgerKeySecret, Namespace: namespace},
-			Type:       v1.SecretTypeOpaque,
-			Data:       map[string][]byte{"key.pem": privPEM, "pub.pem": pubPEM},
-		}
+		secret = &v1.Secret{}
+		secret.Name = ledgerKeySecret
+		secret.Namespace = namespace
+		secret.Type = v1.SecretTypeOpaque
+		secret.Data = map[string][]byte{"key.pem": privPEM, "pub.pem": pubPEM}
 		if err := c.Create(ctx, secret); err != nil {
 			return fmt.Errorf("creating the ledger key Secret: %w", err)
 		}
@@ -94,11 +93,11 @@ func ensureVerifiersSecret(ctx context.Context, c client.Client, namespace, keyI
 	secret := &v1.Secret{}
 	err := c.Get(ctx, key, secret)
 	if apierrors.IsNotFound(err) {
-		secret = &v1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: ledgerVerifiersSecret, Namespace: namespace},
-			Type:       v1.SecretTypeOpaque,
-			Data:       map[string][]byte{keyID + ".pem": pubPEM},
-		}
+		secret = &v1.Secret{}
+		secret.Name = ledgerVerifiersSecret
+		secret.Namespace = namespace
+		secret.Type = v1.SecretTypeOpaque
+		secret.Data = map[string][]byte{keyID + ".pem": pubPEM}
 		return c.Create(ctx, secret)
 	}
 	if err != nil {

@@ -250,6 +250,8 @@ var _ = Describe("Tombstones and cluster identity", func() {
 			Namespace: isolatedNamespace, Name: "foreign-obj", DatabaseName: name,
 		}
 		Expect(server.Create(&foreign).Error).To(Succeed())
+		// Signed, as the other cluster's operator would have written it.
+		Expect(orm.ResignDatabaseRow(server, otherCluster, "foreign-uid")).To(Succeed())
 
 		// This operator's resource takes the name: the foreign row neither
 		// blocks it nor is removed by recording.
@@ -350,14 +352,20 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(userRows["legacy-user-uid"].ClusterId).To(Equal("A"))
 
-		// The operator reconciles an object whose legacy row matches as owner.
+		// The rows carry no signature, so they are untrusted (R13: no
+		// migration, no legacy trust): the object whose row matches is
+		// blocked, not owned. Stamping the cluster id does not sign them.
+		Expect(dbRows["legacy-uid"].Trusted).To(BeFalse())
 		createTable(server, name)
 		cluster := newIsolatedCluster()
 		cluster.databases.ClusterID = "A"
 		database := addDatabase(cluster, isolatedNamespace, "legacy-obj", "legacy-uid", name)
 		Expect(cluster.reconcile(database)).To(Succeed())
-		Expect(databaseSays(cluster, database)).To(Equal(messageInSync))
-		Expect(cluster.adminConnection.DatabaseRecorded(server, "A", database)).To(BeTrue())
+		Expect(databaseSays(cluster, database)).ToNot(Equal(messageInSync))
+		recorded, err := cluster.adminConnection.DatabaseRecorded(server, "A", database)
+		Expect(err).To(HaveOccurred())
+		Expect(recorded).To(BeFalse())
+		Expect(databaseOnServer(server, name)).To(BeTrue())
 
 		// A second run changes nothing.
 		Expect(orm.MigrateLedger(server, "A")).To(Succeed())
@@ -409,26 +417,26 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(bTs).To(BeEmpty())
 
-		// A cannot adopt B's database either: UID mismatch on an existing database.
+		// A cannot adopt B's database either: the row it sees is untrusted.
 		asker := addDatabase(clusterA, "team-a", "a-asker", "a-asker-uid", shared)
 		Expect(clusterA.reconcile(asker)).To(Succeed())
-		Expect(databaseSays(clusterA, asker)).To(Equal(messageNoPermission))
+		Expect(databaseSays(clusterA, asker)).ToNot(Equal(messageInSync))
 		Expect(databaseOnServer(server, shared)).To(BeTrue())
 
-		// A row whose Kubernetes object does not exist in A keeps nothing: with
-		// the database gone, another resource in A takes the name.
+		// An unsigned leftover row blocks the name for good (R2): with the
+		// database gone, another resource in A does not take it.
 		execSQL(server, "DROP DATABASE "+owned)
 		taker := addDatabase(clusterA, "team-a", "a-taker", "a-taker-uid", owned)
 		Expect(clusterA.reconcile(taker)).To(Succeed())
-		Expect(databaseOnServer(server, owned)).To(BeTrue())
-		Expect(clusterA.adminConnection.DatabaseRecorded(server, "A", taker)).To(BeTrue())
+		Expect(databaseOnServer(server, owned)).To(BeFalse())
 
-		// The documented reassignment hands B's rows back to B.
+		// Reassignment alone does not restore trust: the row is still
+		// unsigned, so B stays blocked too.
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET cluster_id = 'B' WHERE namespace IN ('team-b')")
 		bAgain := addDatabase(clusterB, "team-b", "b-obj", "b-uid", shared)
 		Expect(clusterB.reconcile(bAgain)).To(Succeed())
-		Expect(databaseSays(clusterB, bAgain)).To(Equal(messageInSync))
-		Expect(clusterB.adminConnection.DatabaseRecorded(server, "B", bAgain)).To(BeTrue())
+		Expect(databaseSays(clusterB, bAgain)).ToNot(Equal(messageInSync))
+		Expect(databaseOnServer(server, shared)).To(BeTrue())
 	})
 
 	It("T10: cluster ids differing only in case are different clusters", func() {

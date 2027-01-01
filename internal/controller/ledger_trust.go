@@ -6,12 +6,12 @@ import (
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 	"github.com/cuppett/mysql-dba-operator/orm"
-	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"k8s.io/client-go/tools/record"
 )
 
 // reportUntrusted records one untrusted own-cluster ledger row: one log
@@ -19,15 +19,14 @@ import (
 // LedgerVerifiable condition on the AdminConnection. The caller blocks the
 // name and returns without error, so the pass requeues on the recheck
 // interval rather than retrying hot.
-func reportUntrusted(ctx context.Context, c client.Client, log logr.Logger,
-	recorder record.EventRecorder, object client.Object,
-	adminConnection *mysqlv2alpha1.AdminConnection, untrusted *orm.UntrustedRowError) {
+func reportUntrusted(ctx context.Context, c client.Client, recorder events.EventRecorder,
+	object client.Object, adminConnection *mysqlv2alpha1.AdminConnection, untrusted *orm.UntrustedRowError) {
 
-	log.Info("Ledger row is untrusted", "uuid", untrusted.Uuid, "clusterID", untrusted.ClusterID,
+	ctrl.Log.Info("Ledger row is untrusted", "uuid", untrusted.Uuid, "clusterID", untrusted.ClusterID,
 		"name", untrusted.Name, "table", untrusted.Table, "reason", untrusted.Reason)
 	if recorder != nil {
-		recorder.Event(object, "Warning", "UntrustedLedgerRow",
-			"Untrusted ledger row "+untrusted.Uuid+" ("+untrusted.Table+", "+untrusted.Name+"): "+untrusted.Reason)
+		recorder.Eventf(object, nil, "Warning", "UntrustedLedgerRow", "",
+			"Untrusted ledger row %s (%s, %s): %s", untrusted.Uuid, untrusted.Table, untrusted.Name, untrusted.Reason)
 	}
 	if adminConnection == nil {
 		return
@@ -73,8 +72,8 @@ func clearLedgerUntrusted(ctx context.Context, c client.Client, adminConnection 
 
 // untrustedRow returns the first untrusted row error wrapped in err, if any.
 func untrustedRow(err error) *orm.UntrustedRowError {
-	var untrusted *orm.UntrustedRowError
-	if goerrors.As(err, &untrusted) {
+	untrusted, ok := goerrors.AsType[*orm.UntrustedRowError](err)
+	if ok {
 		return untrusted
 	}
 	return nil

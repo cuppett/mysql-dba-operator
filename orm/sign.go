@@ -38,11 +38,11 @@ const (
 	// MaxEnvelopeLength bounds the signature column's envelope. The
 	// verifier rejects anything longer, before decoding it.
 	MaxEnvelopeLength = 8192
-	envelopeVersion = "v1"
-	// zeroLease is the stored form of a zero lease_until: the column is
-	// NOT NULL and the server rejects a zero date, so the epoch stands
-	// for "no lease" and the payload writes it as empty.
-	zeroLease = "1970-01-01 00:00:00.000"
+	envelopeVersion   = "v1"
+	// TableDatabases and TableUsers name the ledger tables in errors and
+	// canonical payloads.
+	TableDatabases = "managed_databases"
+	TableUsers     = "managed_users"
 )
 
 var (
@@ -218,7 +218,7 @@ type es256Signer struct {
 }
 
 func (s *es256Signer) Algorithm() string { return AlgES256 }
-func (s *es256Signer) KeyID() string    { return s.keyID }
+func (s *es256Signer) KeyID() string     { return s.keyID }
 
 func (s *es256Signer) Sign(payload []byte) ([]byte, error) {
 	digest := sha256.Sum256(payload)
@@ -385,7 +385,7 @@ func signUserRow(row *ManagedUser) error {
 // v1|<table>| followed by <len>:<value> fields joined with |, in a fixed
 // order. The length prefix is what makes cluster_id="a/b" unambiguous.
 func DatabasePayload(row ManagedDatabase) string {
-	return payload("managed_databases",
+	return payload(TableDatabases,
 		row.Uuid, row.ClusterId, row.Namespace, row.Name, row.DatabaseName,
 		formatTime(row.CreatedAt), formatTime(row.UpdatedAt),
 		row.GrantUid, formatLease(row.LeaseUntil))
@@ -393,7 +393,7 @@ func DatabasePayload(row ManagedDatabase) string {
 
 // UserPayload is DatabasePayload for a user row.
 func UserPayload(row ManagedUser) string {
-	return payload("managed_users",
+	return payload(TableUsers,
 		row.Uuid, row.ClusterId, row.Namespace, row.Name, row.Username, row.Host,
 		formatTime(row.CreatedAt), formatTime(row.UpdatedAt),
 		row.GrantUid, formatLease(row.LeaseUntil))

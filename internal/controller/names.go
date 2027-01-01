@@ -150,7 +150,7 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 			continue
 		}
 		if !record.Trusted {
-			return untrustedError("managed_databases", record.Uuid, record.ClusterId, record.DatabaseName, record.UntrustedReason)
+			return untrustedError(orm.TableDatabases, record.Uuid, record.ClusterId, record.DatabaseName, record.UntrustedReason)
 		}
 		if orm.IsTombstoneKey(record.Uuid) {
 			if record.Namespace != loop.instance.Namespace {
@@ -165,7 +165,7 @@ func (r *DatabaseReconciler) nameFree(ctx context.Context, loop *DatabaseLoopCon
 			continue
 		}
 		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name,
-			table: "managed_databases", clusterID: record.ClusterId, trusted: record.Trusted, reason: record.UntrustedReason})
+			table: orm.TableDatabases, clusterID: record.ClusterId, trusted: record.Trusted, reason: record.UntrustedReason})
 	}
 	// A tombstone of another cluster keeps the name, whatever
 	// namespace it names: only this cluster's tombstone for this
@@ -234,7 +234,7 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 			continue
 		}
 		if !record.Trusted {
-			return untrustedError("managed_users", record.Uuid, record.ClusterId, record.Username, record.UntrustedReason)
+			return untrustedError(orm.TableUsers, record.Uuid, record.ClusterId, record.Username, record.UntrustedReason)
 		}
 		if orm.IsTombstoneKey(record.Uuid) {
 			if record.Namespace != loop.instance.Namespace {
@@ -249,7 +249,7 @@ func (r *DatabaseUserReconciler) nameFree(ctx context.Context, loop *UserLoopCon
 			continue
 		}
 		others = append(others, ledgerRow{key: record.Uuid, namespace: record.Namespace, name: record.Name,
-			table: "managed_users", clusterID: record.ClusterId, trusted: record.Trusted, reason: record.UntrustedReason})
+			table: orm.TableUsers, clusterID: record.ClusterId, trusted: record.Trusted, reason: record.UntrustedReason})
 	}
 	// As for databases, a tombstone of another cluster keeps the
 	// account, whatever namespace it names.

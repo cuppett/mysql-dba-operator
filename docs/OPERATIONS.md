@@ -39,6 +39,17 @@ re-pointed or deleted by hand.
 
 ### 1. Brownfield adoption (#226)
 
+> **Ledger signing (#217, C1a).** A hand-inserted `ts:` row is **no
+> longer an authorization**: every ledger row the operator acts on must
+> carry a signature written by the operator, and an untrusted row of this
+> cluster blocks the name (no CREATE, ADOPT, ALTER, RENAME or DROP) and
+> sets the `LedgerVerifiable` condition on the AdminConnection. The
+> reservation procedure below therefore no longer works; brownfield
+> adoption returns via the `OwnershipGrant` resource (C1b), which writes
+> a signed reservation. Tombstones the operator itself writes on delete
+> are signed, so recreating in the same namespace still claims them.
+> Until then, delete any unsigned hand-inserted rows by hand.
+
 To let a tenant adopt an existing database or account, insert a reservation row
 bound to the target namespace **before** creating its
 `Database` or `DatabaseUser`:

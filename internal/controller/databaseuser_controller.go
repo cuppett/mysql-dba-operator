@@ -42,7 +42,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -60,7 +60,7 @@ type DatabaseUserReconciler struct {
 	Scheme      *runtime.Scheme
 	Connections map[types.UID]*orm.ConnectionDefinition
 	// Recorder emits an Event per untrusted ledger row; nil disables Events.
-	Recorder record.EventRecorder
+	Recorder events.EventRecorder
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
@@ -170,7 +170,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// the recheck interval instead of retrying hot.
 	defer func() {
 		if untrusted := untrustedRow(err); untrusted != nil {
-			reportUntrusted(ctx, r.Client, r.Log, r.Recorder, loop.instance, loop.adminConnection, untrusted)
+			reportUntrusted(ctx, r.Client, r.Recorder, loop.instance, loop.adminConnection, untrusted)
 			err = nil
 		} else if err == nil && loop.db != nil {
 			clearLedgerUntrusted(ctx, r.Client, loop.adminConnection)
@@ -976,7 +976,7 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.ClusterID == "" {
 		return errNoClusterID
 	}
-	r.Recorder = mgr.GetEventRecorderFor("DatabaseUser")
+	r.Recorder = mgr.GetEventRecorder("DatabaseUser")
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.DatabaseUser{}).
 		// By the name in the spec, not by owner: a supplied Secret has none,

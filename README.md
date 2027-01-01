@@ -150,11 +150,22 @@ a tombstone binding the name to the resource's namespace, <code>Delete</code>
 frees the name for any cluster and namespace). Each axis defaults to
 <code>Delete</code> when unset.
 
+<code>leaseTimeout</code> (optional, default <code>24h</code>, minimum
+<code>10s</code>) is how long an ownership row keeps its claim without a
+renewal from its owner; the lease itself arrives with renewal.
+
 With each <code>AdminConnection</code> an administrative database is created and
 updated to track the objects provisioned with this operator. This
 database helps ensure that unique UID, name and namespace databases
 are created and that those previously existing or provisioned in other
 namespaces are not overridden, commandeered or inadvertently removed.
+Every ledger row the operator writes is signed with the operator's
+ledger key (stored in Secrets in the operator namespace, never
+regenerated), and every own-cluster row is verified on read. A row
+that does not verify blocks its name and sets the
+<code>LedgerVerifiable</code> condition to <code>False</code> on the
+<code>AdminConnection</code>; a hand-inserted <code>ts:</code> row no
+longer authorizes adoption (see <code>docs/OPERATIONS.md</code>).
 
 The following tables are created and updated as objects are created/destroyed:
 

@@ -18,22 +18,21 @@ import (
 	"github.com/cuppett/mysql-dba-operator/orm"
 )
 
-// insertReservation writes the row an administrator inserts ahead of time to
-// authorize namespace to adopt or claim name, exactly as in the README.
+// insertReservation writes the signed tombstone the operator writes to
+// authorize namespace to adopt or claim name. A hand-inserted ts: row no
+// longer authorizes anything (issue #217); only an operator-written,
+// signed tombstone does.
 func insertReservation(c *isolatedCluster, namespace, name string, user bool) {
 	GinkgoHelper()
 	if user {
-		execSQL(c.db, "INSERT INTO "+orm.DatabaseName+".managed_users "+
-			"(uuid, cluster_id, namespace, name, username, host, created_at, updated_at) VALUES ("+
-			quoteSQL(orm.TombstoneUserKey(testClusterID, name, "%"))+", "+quoteSQL(testClusterID)+", "+quoteSQL(namespace)+", "+quoteSQL(name)+", "+
-			quoteSQL(name)+", '%', NOW(3), NOW(3))")
+		Expect(orm.TombstoneUser(c.db, testClusterID, orm.ManagedUser{
+			Namespace: namespace, Name: name, Username: name, Host: "%",
+		})).To(Succeed())
 		return
 	}
-	key := orm.TombstoneKey(testClusterID, name)
-	execSQL(c.db, "INSERT INTO "+orm.DatabaseName+".managed_databases "+
-		"(uuid, cluster_id, namespace, name, database_name, created_at, updated_at) VALUES ("+
-		quoteSQL(key)+", "+quoteSQL(testClusterID)+", "+quoteSQL(namespace)+", "+quoteSQL(name)+", "+
-		quoteSQL(name)+", NOW(3), NOW(3))")
+	Expect(orm.TombstoneDatabase(c.db, testClusterID, orm.ManagedDatabase{
+		Namespace: namespace, Name: name, DatabaseName: name,
+	})).To(Succeed())
 }
 
 func quoteSQL(value string) string {
@@ -678,6 +677,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 					"(uuid, cluster_id, namespace, name, database_name, created_at, updated_at) VALUES ("+
 					quoteSQL(orm.TombstoneKey(testClusterID, name))+","+quoteSQL(testClusterID)+","+
 					quoteSQL(isolatedNamespace)+","+quoteSQL(database.Name)+","+quoteSQL(name)+", NOW(3), NOW(3))")
+				Expect(orm.ResignDatabaseRow(server, testClusterID, orm.TombstoneKey(testClusterID, name))).To(Succeed())
 				Expect(cluster.reconcile(database)).To(Succeed())
 				Expect(cluster.gone(database)).To(BeTrue())
 				Expect(databaseOnServer(server, name)).To(BeTrue())
@@ -701,6 +701,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 				"(uuid, cluster_id, namespace, name, username, host, created_at, updated_at) VALUES ("+
 				quoteSQL(orm.TombstoneUserKey(testClusterID, name, "%"))+", "+quoteSQL(testClusterID)+","+
 				quoteSQL(isolatedNamespace)+", "+quoteSQL(user.Name)+", "+quoteSQL(name)+", '%', NOW(3), NOW(3))")
+			Expect(orm.ResignUserRow(server, testClusterID, orm.TombstoneUserKey(testClusterID, name, "%"))).To(Succeed())
 			Expect(cluster.reconcile(user)).To(Succeed())
 			Expect(cluster.gone(user)).To(BeTrue())
 			Expect(userOnServer(server, name)).To(BeTrue())
