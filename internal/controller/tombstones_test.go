@@ -251,7 +251,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		}
 		Expect(server.Create(&foreign).Error).To(Succeed())
 		// Signed, as the other cluster's operator would have written it.
-		Expect(orm.ResignDatabaseRow(server, otherCluster, "foreign-uid")).To(Succeed())
+		Expect(orm.AdminSweepResignDatabaseRow(server, otherCluster, "foreign-uid")).To(Succeed())
 
 		// This operator's resource takes the name: the foreign row neither
 		// blocks it nor is removed by recording.
@@ -458,8 +458,8 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		Expect(server.Create(&userRow).Error).To(Succeed())
 		// Cluster A's rows are operator-written, hence signed; the case
 		// sensitivity being tested is unaffected.
-		Expect(orm.ResignDatabaseRow(server, "A", dbRow.Uuid)).To(Succeed())
-		Expect(orm.ResignUserRow(server, "A", userRow.Uuid)).To(Succeed())
+		Expect(orm.AdminSweepResignDatabaseRow(server, "A", dbRow.Uuid)).To(Succeed())
+		Expect(orm.AdminSweepResignUserRow(server, "A", userRow.Uuid)).To(Succeed())
 		DeferCleanup(func() {
 			server.Delete(&orm.ManagedDatabase{}, "uuid = ?", dbRow.Uuid)
 			server.Delete(&orm.ManagedUser{}, "uuid = ?", userRow.Uuid)

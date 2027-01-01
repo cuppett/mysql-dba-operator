@@ -51,7 +51,14 @@ func ensureLedgerKeys(ctx context.Context, c client.Client, namespace string) er
 		secret.Type = v1.SecretTypeOpaque
 		secret.Data = map[string][]byte{"key.pem": privPEM, "pub.pem": pubPEM}
 		if err := c.Create(ctx, secret); err != nil {
-			return fmt.Errorf("creating the ledger key Secret: %w", err)
+			if !apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("creating the ledger key Secret: %w", err)
+			}
+			// Two replicas starting at once: the other one created it.
+			// Read it back and use it; never regenerate over it.
+			if err := c.Get(ctx, key, secret); err != nil {
+				return fmt.Errorf("reading the ledger key Secret after a concurrent create: %w", err)
+			}
 		}
 	} else if err != nil {
 		return fmt.Errorf("reading the ledger key Secret: %w", err)
@@ -98,7 +105,18 @@ func ensureVerifiersSecret(ctx context.Context, c client.Client, namespace, keyI
 		secret.Namespace = namespace
 		secret.Type = v1.SecretTypeOpaque
 		secret.Data = map[string][]byte{keyID + ".pem": pubPEM}
-		return c.Create(ctx, secret)
+		if err := c.Create(ctx, secret); err != nil {
+			if !apierrors.IsAlreadyExists(err) {
+				return err
+			}
+			// A concurrent start created it; fall through to the read
+			// below and add this key if it is not there.
+			if err := c.Get(ctx, key, secret); err != nil {
+				return fmt.Errorf("reading the ledger verifiers Secret after a concurrent create: %w", err)
+			}
+		} else {
+			return nil
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("reading the ledger verifiers Secret: %w", err)

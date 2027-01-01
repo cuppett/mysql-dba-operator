@@ -688,7 +688,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 					"(uuid, cluster_id, namespace, name, database_name, created_at, updated_at) VALUES ("+
 					quoteSQL(orm.TombstoneKey(testClusterID, name))+","+quoteSQL(testClusterID)+","+
 					quoteSQL(isolatedNamespace)+","+quoteSQL(database.Name)+","+quoteSQL(name)+", NOW(3), NOW(3))")
-				Expect(orm.ResignDatabaseRow(server, testClusterID, orm.TombstoneKey(testClusterID, name))).To(Succeed())
+				Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, orm.TombstoneKey(testClusterID, name))).To(Succeed())
 				Expect(cluster.reconcile(database)).To(Succeed())
 				Expect(cluster.gone(database)).To(BeTrue())
 				Expect(databaseOnServer(server, name)).To(BeTrue())
@@ -712,7 +712,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 				"(uuid, cluster_id, namespace, name, username, host, created_at, updated_at) VALUES ("+
 				quoteSQL(orm.TombstoneUserKey(testClusterID, name, "%"))+", "+quoteSQL(testClusterID)+","+
 				quoteSQL(isolatedNamespace)+", "+quoteSQL(user.Name)+", "+quoteSQL(name)+", '%', NOW(3), NOW(3))")
-			Expect(orm.ResignUserRow(server, testClusterID, orm.TombstoneUserKey(testClusterID, name, "%"))).To(Succeed())
+			Expect(orm.AdminSweepResignUserRow(server, testClusterID, orm.TombstoneUserKey(testClusterID, name, "%"))).To(Succeed())
 			Expect(cluster.reconcile(user)).To(Succeed())
 			Expect(cluster.gone(user)).To(BeTrue())
 			Expect(userOnServer(server, name)).To(BeTrue())

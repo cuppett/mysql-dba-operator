@@ -205,7 +205,7 @@ func TestT2StructuralInvariants(t *testing.T) {
 	if err := signDatabaseRow(&row); err != nil {
 		t.Fatalf("signing: %v", err)
 	}
-	VerifyDatabaseRow(&row, row.ClusterId)
+	VerifyDatabaseRow(&row)
 	if row.Trusted {
 		t.Error("tombstone with mismatched uuid is trusted")
 	}
@@ -218,7 +218,7 @@ func TestT2StructuralInvariants(t *testing.T) {
 	if err := signDatabaseRow(&good); err != nil {
 		t.Fatalf("signing good tombstone: %v", err)
 	}
-	VerifyDatabaseRow(&good, good.ClusterId)
+	VerifyDatabaseRow(&good)
 	if !good.Trusted {
 		t.Errorf("correct tombstone is untrusted: %s", good.UntrustedReason)
 	}
@@ -229,7 +229,7 @@ func TestT2StructuralInvariants(t *testing.T) {
 		if err := signDatabaseRow(&bad); err != nil {
 			t.Fatalf("signing %q: %v", uuid, err)
 		}
-		VerifyDatabaseRow(&bad, bad.ClusterId)
+		VerifyDatabaseRow(&bad)
 		if bad.Trusted {
 			t.Errorf("malformed intent key %q is trusted", uuid)
 		}
@@ -242,7 +242,7 @@ func TestT2StructuralInvariants(t *testing.T) {
 		if err := signDatabaseRow(&ok); err != nil {
 			t.Fatalf("signing %q: %v", uuid, err)
 		}
-		VerifyDatabaseRow(&ok, ok.ClusterId)
+		VerifyDatabaseRow(&ok)
 		if !ok.Trusted {
 			t.Errorf("well-formed intent key %q is untrusted: %s", uuid, ok.UntrustedReason)
 		}
@@ -253,7 +253,7 @@ func TestT2StructuralInvariants(t *testing.T) {
 	if err := signUserRow(&user); err != nil {
 		t.Fatalf("signing user row: %v", err)
 	}
-	VerifyUserRow(&user, user.ClusterId)
+	VerifyUserRow(&user)
 	if user.Trusted {
 		t.Error("user tombstone with the database key is trusted")
 	}

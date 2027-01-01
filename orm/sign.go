@@ -335,10 +335,12 @@ func LedgerVerifier() *VerifierSet {
 	return ledgerVerifier
 }
 
-// ResignDatabaseRow signs the stored database row again, under the current
-// signer. It is the re-sign primitive for a later rotation sweep; tests use
-// it to sign rows inserted by hand.
-func ResignDatabaseRow(gormDB *gorm.DB, clusterID string, uuid string) error {
+// AdminSweepResignDatabaseRow signs the stored database row again, under the
+// current signer. It exists for the C3 rotation re-sign sweep, run by an
+// administrator over rows the operator itself wrote; it signs whatever row
+// it finds, so a reconcile path must never call it — that would launder
+// any untrusted row into a trusted one.
+func AdminSweepResignDatabaseRow(gormDB *gorm.DB, clusterID string, uuid string) error {
 	var row ManagedDatabase
 	if err := gormDB.First(&row, "cluster_id = BINARY ? AND uuid = ?", clusterID, uuid).Error; err != nil {
 		return fmt.Errorf("reading the row to resign: %w", err)
@@ -350,8 +352,8 @@ func ResignDatabaseRow(gormDB *gorm.DB, clusterID string, uuid string) error {
 		row.Signature, clusterID, uuid).Error
 }
 
-// ResignUserRow is ResignDatabaseRow for a user row.
-func ResignUserRow(gormDB *gorm.DB, clusterID string, uuid string) error {
+// AdminSweepResignUserRow is AdminSweepResignDatabaseRow for a user row.
+func AdminSweepResignUserRow(gormDB *gorm.DB, clusterID string, uuid string) error {
 	var row ManagedUser
 	if err := gormDB.First(&row, "cluster_id = BINARY ? AND uuid = ?", clusterID, uuid).Error; err != nil {
 		return fmt.Errorf("reading the row to resign: %w", err)
@@ -431,16 +433,17 @@ func epochTime() time.Time {
 }
 
 // VerifyDatabaseRow checks one row of this cluster: structural invariants
-// first, then the envelope. It sets Trusted and UntrustedReason.
-func VerifyDatabaseRow(row *ManagedDatabase, clusterID string) {
+// first, then the envelope. It sets Trusted and UntrustedReason. The row's
+// own ClusterId is part of the payload, so no separate cluster id is
+// needed; callers verify only rows they have already scoped to this
+// cluster.
+func VerifyDatabaseRow(row *ManagedDatabase) {
 	verifyRow(row, DatabasePayload(*row), row.Signature, func() string { return databaseShape(*row) })
-	_ = clusterID
 }
 
 // VerifyUserRow is VerifyDatabaseRow for a user row.
-func VerifyUserRow(row *ManagedUser, clusterID string) {
+func VerifyUserRow(row *ManagedUser) {
 	verifyRow(row, UserPayload(*row), row.Signature, func() string { return userShape(*row) })
-	_ = clusterID
 }
 
 func verifyRow(row any, payloadText, envelope string, shape func() string) {
