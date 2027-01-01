@@ -3,4 +3,6 @@ resources:
 - mysql_v2alpha1_adminconnection.yaml
 - mysql_v2alpha1_database.yaml
 - mysql_v2alpha1_databaseuser.yaml
+- mysql_v2alpha1_ownershipgrant-adopt.yaml
+- mysql_v2alpha1_ownershipgrant-takeover.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

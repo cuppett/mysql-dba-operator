@@ -131,6 +131,8 @@ func TestOperatorRolesAreExactlyWhatItUses(t *testing.T) {
 			own + "databaseusers watch",
 			own + "databaseusers/finalizers update",
 			own + "databaseusers/status update",
+			own + "ownershipgrants get", own + "ownershipgrants list", own + "ownershipgrants watch",
+			own + "ownershipgrants/status update",
 		},
 		"metrics-auth-role": {
 			"authentication.k8s.io/tokenreviews create",

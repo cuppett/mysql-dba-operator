@@ -52,6 +52,9 @@ func TestRolesForPeople(t *testing.T) {
 			allow(read, "adminconnections", "connections", "databases", "databaseusers"),
 			allow([]string{"get"}, "adminconnections/status", "connections/status", "databases/status",
 				"databaseusers/status"))},
+		{"ownershipgrant_admin_role.yaml", "ownershipgrant-admin-role", slices.Concat(
+			allow(manage, "ownershipgrants"),
+			allow([]string{"get"}, "ownershipgrants/status"))},
 	}
 
 	for _, expected := range roles {
@@ -111,6 +114,7 @@ func TestShippedRoles(t *testing.T) {
 		"ClusterRole manager-role",
 		"ClusterRole metrics-auth-role",
 		"ClusterRole metrics-reader",
+		"ClusterRole ownershipgrant-admin-role",
 		"ClusterRole viewer-role",
 		"ClusterRoleBinding manager-rolebinding",
 		"ClusterRoleBinding metrics-auth-rolebinding",

@@ -29,6 +29,7 @@ rules:
   resources:
   - adminconnections
   - connections
+  - ownershipgrants
   verbs:
   - get
   - list
@@ -43,6 +44,7 @@ rules:
   - databases/status
   - databaseusers/finalizers
   - databaseusers/status
+  - ownershipgrants/status
   verbs:
   - update
 - apiGroups:

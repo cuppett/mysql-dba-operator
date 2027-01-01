@@ -1,0 +1,12 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: OwnershipGrant
+metadata:
+  name: adopt-sample
+spec:
+  serverRef:
+    namespace: mysql-dba-operator-admin
+    name: admin-connection-sample
+  namespace: sample-tenant
+  kind: Database
+  name: sample
+  action: Adopt

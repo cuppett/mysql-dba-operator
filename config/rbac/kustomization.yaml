@@ -18,3 +18,4 @@ resources:
 - adminconnection_editor_role.yaml
 - app_team_role.yaml
 - viewer_role.yaml
+- ownershipgrant_admin_role.yaml
