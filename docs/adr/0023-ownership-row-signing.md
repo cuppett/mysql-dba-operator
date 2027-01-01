@@ -63,11 +63,19 @@ so any cross-cluster fact must live in the ledger.
    `lease_until`, `grant_uid` in the payload); the existing `*Adoptable` /
    `Record*` claim paths then run unchanged, so adoption stays observe-first.
    `Adopt` applies to a name with no live row; `Takeover` applies to a foreign
-   row whose lease has expired or is absent, and never to a trusted live row.
+   row whose lease has expired, and never to a trusted live row.
    `Takeover` is the **sole** path allowed to delete or replace another
    cluster's row, and only one whose `cluster_id` equals `sourceCluster` and
    whose name is in the grant's namespace. A namespace-wide `Takeover` with
    `sourceCluster` also supersedes that cluster's tombstones for the namespace.
+   **Lease guard:** a foreign owner/intent row (`uuid`, `cr:`, `rn:`) is
+   takeable only with a **real** lease (not zero, not the epoch sentinel)
+   that has expired against the server's clock. A row with no lease
+   pends, untouched, saying it predates leases — delete it and use
+   `Adopt`. Foreign `ts:` rows stay takeable without a lease, since
+   reservations never carry one. Without this guard every row written
+   before leases existed would read as expired and a Takeover could
+   supersede a live foreign owner.
 5. **Grants are the only cross-cluster transition.** A cluster verifies only
    its own rows. It never verifies a foreign row, so there is no shared key,
    no keyring, no cross-account key policy: each cluster signs with its own key
@@ -81,7 +89,9 @@ so any cross-cluster fact must live in the ledger.
    minimum `10s`) and is a **writer-side** policy: the taker compares the
    absolute `lease_until` against the server's clock, so no two clusters need
    to agree and no cluster clock is involved. A row with no lease reads as
-   expired; only untrusted rows reach that branch.
+   expired for `LeaseExpired`, but the takeover lease guard (decision 4)
+   does not treat a leaseless foreign owner row as takeable: it pends
+   until deleted and re-granted with `Adopt`.
 7. **Keys and crypto agility.** A `Signer`/`Verifier` interface keyed by
    `(alg, keyid)`, built on `crypto.Signer` semantics with a per-algorithm
    adapter (ECDSA signs `SHA-256(payload)`; ML-DSA signs the raw payload,

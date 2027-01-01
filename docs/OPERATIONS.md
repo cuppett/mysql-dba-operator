@@ -105,6 +105,31 @@ row of `sourceCluster` in the namespace, owner rows and `ts:` rows
 alike. A grant that is not yet eligible stays pending and rechecks;
 delete the grant to disarm it.
 
+The lease guard distinguishes the row kind. A foreign **owner/intent**
+row (`uuid`, `cr:`, `rn:`) is takeable only if it carries a **real**
+lease (not zero, not the epoch sentinel) and that lease has expired
+against the server's clock. A foreign owner row with **no** lease —
+written before leases existed — stays pending, untouched, with a
+"predates leases" message: delete the row by hand and use an `Adopt`
+grant instead. A foreign **`ts:`** row stays takeable without a lease,
+since reservations never carry one.
+
+**Promotion / disaster recovery.** To move ownership from a source
+cluster that is going away, stop the source cluster's operator first,
+then wait out its leases, then create the `Takeover` grant: a live
+source operator keeps renewing its owner rows, so the grant would
+stay pending while it runs. The wait is bounded by the source cluster's
+`leaseTimeout`, and that setting is the **owner's** — it is read from
+the `AdminConnection` on the source cluster, not from the taking
+cluster's. Pre-flight for a fast promotion is therefore to lower
+`leaseTimeout` on the source cluster's `AdminConnection` *before* you
+need a fast promotion, so the source's rows expire quickly once it
+stops. The lease never gates a fresh `Adopt`: if the row is deleted
+(or the server has no row for the name), `Adopt` applies at once.
+Restoring the signing key and the ledger together makes a rebuilt
+cluster the same signer again — its rows verify and it owns them with
+no grant at all.
+
 What happens on adoption:
 
 * **Observe-first:** if the schema or account already exists, the

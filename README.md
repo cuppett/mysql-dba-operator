@@ -152,10 +152,21 @@ frees the name for any cluster and namespace). Each axis defaults to
 
 <code>leaseTimeout</code> (optional, default <code>24h</code>, minimum
 <code>10s</code>) is how long an ownership row keeps its claim without a
-renewal from its owner. Owner rows carry the lease inside their
-signature; an <code>OwnershipGrant</code> with action <code>Takeover</code>
-waits until the row's <code>lease_until</code> is at or before the
-server's clock before replacing it.
+renewal from its owner. Owner rows (<code>uuid</code>, <code>cr:</code>,
+<code>rn:</code>) carry a real lease inside their signature,
+<code>lease_until = server NOW(3) + leaseTimeout</code>; the owner renews it
+on its recheck loop when less than half the timeout remains, as a
+compare-and-swap on the old signature, and requeues at
+<code>min(recheckInterval, leaseTimeout/4)</code>. With the default 24h
+that is roughly two signed writes per row per day. Tombstones
+(<code>ts:</code>) never carry a lease: the epoch sentinel
+<code>1970-01-01 00:00:00.000</code> stands for no lease, and a
+reservation is permanent until claimed or superseded. An
+<code>OwnershipGrant</code> with action <code>Takeover</code> replaces a
+foreign owner row only once its real lease has expired against the
+server's clock; a foreign owner row with no lease pends as
+predating leases, and a foreign <code>ts:</code> row is takeable
+without one.
 
 With each <code>AdminConnection</code> an administrative database is created and
 updated to track the objects provisioned with this operator. This
@@ -562,8 +573,11 @@ the operator can only read grants and update their status. A grant names an
 * <code>Takeover</code> requires a <code>sourceCluster</code>. With a
   <code>name</code> it takes over that cluster's row for the name; with no
   <code>name</code> it takes over every row of that cluster in the namespace.
-  It applies only once the row's <code>lease_until</code> is at or before the
-  server's clock. A grant is the only way a foreign row is ever deleted.
+  It applies only once a foreign owner row's real <code>lease_until</code> is
+  at or before the server's clock; a foreign owner row with no lease
+  (the epoch sentinel) pends until it is deleted and re-granted with
+  <code>Adopt</code>, while a foreign <code>ts:</code> row needs no lease.
+  A grant is the only way a foreign row is ever deleted.
 
 A grant that applies writes its signed reservation and sets the
 <code>Applied</code> condition to <code>True</code>, recording the rows it
