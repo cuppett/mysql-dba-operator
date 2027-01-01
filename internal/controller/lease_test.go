@@ -1,0 +1,528 @@
+package controller
+
+// Leases (#217, chunk C2): owner rows are stamped from the server
+// clock, renewed at half-life as a compare-and-swap on the recheck
+// loop, and a Takeover may replace a foreign owner row only once its
+// real lease has expired. These specs cover T7, T8, T9, T10, T13
+// and T19.
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"gorm.io/gorm"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
+	"github.com/cuppett/mysql-dba-operator/orm"
+)
+
+// setLeaseTimeout sets the isolated cluster's AdminConnection
+// leaseTimeout, in the fake API and on the cluster's copy, so the
+// reconcilers and direct calls resolve the same value.
+func setLeaseTimeout(c *isolatedCluster, value string) {
+	GinkgoHelper()
+	changeAdminConnection(c, func(spec *mysqlv2alpha1.AdminConnectionSpec) {
+		spec.LeaseTimeout = value
+	})
+	c.adminConnection.Spec.LeaseTimeout = value
+}
+
+// databaseLease returns the stored lease_until of one database row.
+func databaseLease(server *gorm.DB, clusterID, uid string) time.Time {
+	GinkgoHelper()
+	rows, err := orm.DatabaseRows(server, clusterID, uid)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(rows).To(HaveKey(uid))
+	return rows[uid].LeaseUntil
+}
+
+var _ = Describe("Leases (#217)", func() {
+
+	It("T7: Takeover refuses a foreign row whose lease is still running", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t7_db"}, []string{})
+		foreignDatabaseRow(server, grantSourceCluster, "t7-uid", isolatedNamespace, "t7_db")
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
+			"SET lease_until = DATE_ADD(NOW(3), INTERVAL 1 HOUR) WHERE uuid = 't7-uid'")
+
+		cluster := newIsolatedCluster()
+		setLeaseTimeout(cluster, "60s")
+		grant := addGrant(cluster, "takeover-t7", "grant-t7", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "t7_db",
+			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		expectPending(cluster.fetchGrant(grant), "has not expired")
+
+		// Nothing changed: the foreign row is intact, no reservation written.
+		rows, err := orm.DatabaseRows(server, grantSourceCluster, "t7-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey("t7-uid"))
+		ours, err := orm.DatabaseRows(server, testClusterID, orm.TombstoneKey(testClusterID, "t7_db"))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ours).To(BeEmpty())
+	})
+
+	It("T7: Takeover refuses a foreign account whose lease is still running", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{}, []string{"t7-user"})
+		foreignUserRow(server, grantSourceCluster, "t7-user-uid", isolatedNamespace, "t7-user")
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_users "+
+			"SET lease_until = DATE_ADD(NOW(3), INTERVAL 1 HOUR) WHERE uuid = 't7-user-uid'")
+
+		cluster := newIsolatedCluster()
+		setLeaseTimeout(cluster, "60s")
+		grant := addGrant(cluster, "takeover-t7-user", "grant-t7-user", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabaseUser, Name: "t7-user",
+			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		expectPending(cluster.fetchGrant(grant), "has not expired")
+
+		rows, err := orm.UserRows(server, grantSourceCluster, "t7-user-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey("t7-user-uid"))
+	})
+
+	It("T8: an expired lease lets Takeover fire once, and only once", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t8_db"}, []string{})
+		createTable(server, "t8_db")
+		foreignDatabaseRow(server, grantSourceCluster, "t8-uid", isolatedNamespace, "t8_db")
+
+		cluster := newIsolatedCluster()
+		setLeaseTimeout(cluster, "60s")
+		grant := addGrant(cluster, "takeover-t8", "grant-t8", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "t8_db",
+			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		applied := cluster.fetchGrant(grant)
+		expectApplied(applied)
+
+		// The foreign row is replaced by this cluster's signed reservation,
+		// carrying the grant's UID and no lease.
+		gone, err := orm.DatabaseRows(server, grantSourceCluster, "t8-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(gone).To(BeEmpty())
+		key := orm.TombstoneKey(testClusterID, "t8_db")
+		Expect(applied.Status.Rows).To(Equal([]string{key}))
+		rows, err := orm.DatabaseRows(server, testClusterID, key)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows[key].Trusted).To(BeTrue(), rows[key].UntrustedReason)
+		Expect(rows[key].GrantUid).To(Equal(string(grant.UID)))
+		Expect(orm.HasLease(rows[key].LeaseUntil)).To(BeFalse())
+
+		// The object itself is untouched by adoption: it still exists on
+		// the server and no owner row was written for any tenant yet.
+		Expect(databaseOnServer(server, "t8_db")).To(BeTrue())
+		owner, err := orm.DatabaseRows(server, testClusterID, "database-t8-asker")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(owner).To(BeEmpty())
+
+		// A second pass re-fires nothing.
+		cluster.reconcileGrant(grant)
+		Expect(cluster.fetchGrant(grant).Status).To(Equal(applied.Status))
+	})
+
+	It("T9: renewal moves lease_until forward on recheck, only when due", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t9_db"}, []string{})
+		database := isolatedDatabase("t9-db", "t9_db")
+		cluster := newIsolatedCluster(database)
+		setLeaseTimeout(cluster, "60s")
+		Expect(cluster.reconcile(database)).To(Succeed())
+
+		uid := string(database.UID)
+		before, err := orm.DatabaseRows(server, testClusterID, uid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(before[uid].Trusted).To(BeTrue(), before[uid].UntrustedReason)
+		Expect(orm.HasLease(before[uid].LeaseUntil)).To(BeTrue())
+		now, err := orm.ServerNow(server)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(before[uid].LeaseUntil.Sub(now)).To(BeNumerically(">", 30*time.Second))
+		Expect(before[uid].LeaseUntil.Sub(now)).To(BeNumerically("<=", 61*time.Second))
+
+		// A fresh lease is not renewed: the pass writes nothing to the row.
+		Expect(cluster.reconcile(database)).To(Succeed())
+		fresh, err := orm.DatabaseRows(server, testClusterID, uid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(fresh[uid].LeaseUntil).To(Equal(before[uid].LeaseUntil))
+		Expect(fresh[uid].Signature).To(Equal(before[uid].Signature))
+
+		// Past half-life (here, already past) the next pass renews: only
+		// lease_until and signature change.
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
+			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 5 MINUTE) WHERE uuid = '"+uid+"'")
+		Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, uid)).To(Succeed())
+		due, err := orm.DatabaseRows(server, testClusterID, uid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(due[uid].Trusted).To(BeTrue(), due[uid].UntrustedReason)
+
+		result, err := cluster.databases.Reconcile(ctx, requestFor(database))
+		Expect(err).ToNot(HaveOccurred())
+		renewed, err := orm.DatabaseRows(server, testClusterID, uid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(renewed[uid].Trusted).To(BeTrue(), renewed[uid].UntrustedReason)
+		Expect(renewed[uid].LeaseUntil.After(due[uid].LeaseUntil)).To(BeTrue())
+		now, err = orm.ServerNow(server)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(renewed[uid].LeaseUntil.Sub(now)).To(BeNumerically(">", 30*time.Second))
+		Expect(renewed[uid].LeaseUntil.Sub(now)).To(BeNumerically("<=", 61*time.Second))
+		Expect(renewed[uid].Signature).ToNot(Equal(due[uid].Signature))
+		Expect(renewed[uid].CreatedAt).To(Equal(due[uid].CreatedAt))
+		Expect(renewed[uid].UpdatedAt).To(Equal(due[uid].UpdatedAt))
+		Expect(renewed[uid].Namespace).To(Equal(due[uid].Namespace))
+		Expect(renewed[uid].Name).To(Equal(due[uid].Name))
+		Expect(renewed[uid].DatabaseName).To(Equal(due[uid].DatabaseName))
+		Expect(renewed[uid].GrantUid).To(Equal(due[uid].GrantUid))
+
+		// The requeue is min(recheck, leaseTimeout/4): 15s, ±10% spread.
+		Expect(result.RequeueAfter).To(BeNumerically(">=", 13500*time.Millisecond))
+		Expect(result.RequeueAfter).To(BeNumerically("<=", 16500*time.Millisecond))
+	})
+
+	It("T9: a lost compare-and-swap re-reads and never clobbers", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t9-cas_db"}, []string{})
+		database := isolatedDatabase("t9-cas-db", "t9-cas_db")
+		cluster := newIsolatedCluster(database)
+		setLeaseTimeout(cluster, "60s")
+		Expect(cluster.reconcile(database)).To(Succeed())
+		uid := string(database.UID)
+
+		// Make the stored row due, then take a stale snapshot of it.
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
+			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 5 MINUTE) WHERE uuid = '"+uid+"'")
+		Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, uid)).To(Succeed())
+		rows, err := orm.DatabaseRows(server, testClusterID, uid)
+		Expect(err).ToNot(HaveOccurred())
+		stale := rows[uid]
+		Expect(stale.Trusted).To(BeTrue(), stale.UntrustedReason)
+
+		// A concurrent writer renews the lease underneath the snapshot.
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
+			"SET lease_until = DATE_ADD(NOW(3), INTERVAL 1 HOUR) WHERE uuid = '"+uid+"'")
+		Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, uid)).To(Succeed())
+		concurrent, err := orm.DatabaseRows(server, testClusterID, uid)
+		Expect(err).ToNot(HaveOccurred())
+
+		renewed, err := orm.RenewDatabaseLease(server, testClusterID, stale, 60*time.Second)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(renewed).To(BeFalse())
+
+		// The concurrent writer's row is exactly as it left it.
+		after, err := orm.DatabaseRows(server, testClusterID, uid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(after[uid].LeaseUntil).To(Equal(concurrent[uid].LeaseUntil))
+		Expect(after[uid].Signature).To(Equal(concurrent[uid].Signature))
+
+		// A concurrent write that breaks the signature is reported,
+		// not overwritten.
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET signature = 'tampered' WHERE uuid = '"+uid+"'")
+		renewed, err = orm.RenewDatabaseLease(server, testClusterID, stale, 60*time.Second)
+		Expect(renewed).To(BeFalse())
+		Expect(err).To(MatchError(orm.ErrUntrustedRow))
+		Expect(databaseLease(server, testClusterID, uid)).To(Equal(concurrent[uid].LeaseUntil))
+	})
+
+	It("T10: namespace-wide Takeover supersedes only the source cluster's rows", func() {
+		server := serverDB()
+		const ns = "ns-lease-wide"
+		DeferCleanup(forgetOnServer, server, []string{"ns_take1_db", "ns_take2_db", "ns_blocked_db"}, []string{})
+
+		foreignDatabaseRow(server, grantSourceCluster, "ns-take1", ns, "ns_take1_db")
+		foreignDatabaseTombstone(server, grantSourceCluster, ns, "ns_take2_db")
+		// A third cluster's tombstone in the same namespace is not the
+		// grant's to remove, and still binds its name.
+		foreignDatabaseTombstone(server, grantThirdCluster, ns, "ns_blocked_db")
+
+		cluster := newIsolatedCluster()
+		allow(cluster, ns)
+		grant := addGrant(cluster, "takeover-ns-lease", "grant-ns-lease", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: ns,
+			Resource: mysqlv2alpha1.GrantResourceDatabase,
+			Action:   mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		fetched := cluster.fetchGrant(grant)
+		expectApplied(fetched)
+		Expect(fetched.Status.Rows).To(Equal([]string{
+			orm.TombstoneKey(testClusterID, "ns_take1_db"),
+			orm.TombstoneKey(testClusterID, "ns_take2_db"),
+		}))
+
+		for _, uid := range []string{"ns-take1", orm.TombstoneKey(grantSourceCluster, "ns_take2_db")} {
+			rows, err := orm.DatabaseRows(server, grantSourceCluster, uid)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rows).To(BeEmpty(), uid)
+		}
+		blocked, err := orm.DatabaseRows(server, grantThirdCluster,
+			orm.TombstoneKey(grantThirdCluster, "ns_blocked_db"))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(blocked).To(HaveKey(orm.TombstoneKey(grantThirdCluster, "ns_blocked_db")))
+
+		// The third cluster's tombstone still refuses its tenant.
+		createTable(server, "ns_blocked_db")
+		database := isolatedDatabase("ns-blocked-asker", "ns_blocked_db")
+		database.Namespace = ns
+		database.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{
+			Namespace: isolatedNamespace, Name: "server",
+		}
+		cluster = newIsolatedCluster(database)
+		allow(cluster, ns)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		Expect(databaseSays(cluster, database)).To(Equal(messageNoPermission))
+	})
+
+	It("T13: a rebuilt cluster with the same key owns restored rows with no grant", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t13_db"}, []string{})
+		database := isolatedDatabase("t13-db", "t13_db")
+		cluster := newIsolatedCluster(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		Expect(databaseOnServer(server, "t13_db")).To(BeTrue())
+
+		// Rebuilt: a fresh reconciler over the same server and the
+		// same key sees the row as its own, with no grant.
+		rebuilt := newIsolatedCluster(database)
+		recorded, err := rebuilt.adminConnection.DatabaseRecorded(server, testClusterID, database)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(recorded).To(BeTrue())
+		Expect(rebuilt.reconcile(database)).To(Succeed())
+		Expect(databaseOnServer(server, "t13_db")).To(BeTrue())
+	})
+
+	It("T13: a rebuilt cluster with a different key must delete and Adopt", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t13-lost_db"}, []string{})
+		database := isolatedDatabase("t13-lost-db", "t13-lost_db")
+		cluster := newIsolatedCluster(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		uid := string(database.UID)
+		Expect(orm.HasLease(databaseLease(server, testClusterID, uid))).To(BeTrue())
+
+		// A different key: the restored rows no longer verify, so the
+		// rebuilt cluster blocks instead of owning them.
+		priv, err := orm.GenerateLedgerKey()
+		Expect(err).ToNot(HaveOccurred())
+		signer, err := orm.NewES256Signer(priv)
+		Expect(err).ToNot(HaveOccurred())
+		verifiers := orm.NewVerifierSet()
+		Expect(verifiers.Add(&priv.PublicKey)).To(Succeed())
+		savedSigner, savedVerifier := orm.LedgerSigner(), orm.LedgerVerifier()
+		orm.SetLedgerSigner(signer)
+		orm.SetLedgerVerifier(verifiers)
+		DeferCleanup(func() {
+			orm.SetLedgerSigner(savedSigner)
+			orm.SetLedgerVerifier(savedVerifier)
+		})
+
+		rebuilt := newIsolatedCluster(database)
+		_, err = rebuilt.adminConnection.DatabaseRecorded(server, testClusterID, database)
+		Expect(err).To(MatchError(orm.ErrUntrustedRow))
+		Expect(rebuilt.reconcile(database)).To(Succeed())
+		Expect(databaseOnServer(server, "t13-lost_db")).To(BeTrue())
+		rows, err := orm.DatabaseRows(server, testClusterID, uid)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(uid))
+
+		// Restore the key and delete the row: the fresh Adopt applies
+		// at once, whatever lease the deleted row had carried.
+		orm.SetLedgerSigner(savedSigner)
+		orm.SetLedgerVerifier(savedVerifier)
+		execSQL(server, "DELETE FROM "+orm.DatabaseName+".managed_databases WHERE uuid = '"+uid+"' AND cluster_id = '"+testClusterID+"'")
+
+		restored := newIsolatedCluster(database)
+		grant := addGrant(restored, "adopt-t13", "grant-t13", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "t13-lost_db",
+			Action: mysqlv2alpha1.GrantActionAdopt,
+		})
+		restored.reconcileGrant(grant)
+		expectApplied(restored.fetchGrant(grant))
+		Expect(restored.reconcile(database)).To(Succeed())
+		fresh := &mysqlv2alpha1.Database{}
+		Expect(restored.client.Get(ctx, client.ObjectKeyFromObject(database), fresh)).To(Succeed())
+		Expect(fresh.Status.Adopted).To(BeTrue())
+	})
+
+	It("T19: a foreign owner row with no lease pends as predating leases", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t19_db"}, []string{})
+		// An owner row with the epoch lease, as written before leases.
+		row := orm.ManagedDatabase{
+			Uuid: "t19-uid", ClusterId: grantSourceCluster,
+			Namespace: isolatedNamespace, Name: "foreign-obj", DatabaseName: "t19_db",
+		}
+		Expect(server.Create(&row).Error).To(Succeed())
+		Expect(orm.AdminSweepResignDatabaseRow(server, grantSourceCluster, "t19-uid")).To(Succeed())
+		Expect(orm.HasLease(databaseLease(server, grantSourceCluster, "t19-uid"))).To(BeFalse())
+
+		cluster := newIsolatedCluster()
+		grant := addGrant(cluster, "takeover-t19", "grant-t19", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "t19_db",
+			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		expectPending(cluster.fetchGrant(grant), "predates leases")
+
+		// The row is untouched and no reservation was written.
+		rows, err := orm.DatabaseRows(server, grantSourceCluster, "t19-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey("t19-uid"))
+		ours, err := orm.DatabaseRows(server, testClusterID, orm.TombstoneKey(testClusterID, "t19_db"))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ours).To(BeEmpty())
+
+		// The same row with a real, expired lease is taken over.
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
+			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = 't19-uid'")
+		Expect(orm.AdminSweepResignDatabaseRow(server, grantSourceCluster, "t19-uid")).To(Succeed())
+		cluster.reconcileGrant(grant)
+		expectApplied(cluster.fetchGrant(grant))
+		gone, err := orm.DatabaseRows(server, grantSourceCluster, "t19-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(gone).To(BeEmpty())
+	})
+
+	It("T19: a foreign account with no lease pends as predating leases", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{}, []string{"t19-user"})
+		row := orm.ManagedUser{
+			Uuid: "t19-user-uid", ClusterId: grantSourceCluster,
+			Namespace: isolatedNamespace, Name: "foreign-obj", Username: "t19-user", Host: "%",
+		}
+		Expect(server.Create(&row).Error).To(Succeed())
+		Expect(orm.AdminSweepResignUserRow(server, grantSourceCluster, "t19-user-uid")).To(Succeed())
+
+		cluster := newIsolatedCluster()
+		grant := addGrant(cluster, "takeover-t19-user", "grant-t19-user", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabaseUser, Name: "t19-user",
+			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		expectPending(cluster.fetchGrant(grant), "predates leases")
+
+		rows, err := orm.UserRows(server, grantSourceCluster, "t19-user-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey("t19-user-uid"))
+	})
+
+	It("T19: a foreign ts: row with no lease is still takeable", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t19-ts_db"}, []string{})
+		foreignDatabaseTombstone(server, grantSourceCluster, isolatedNamespace, "t19-ts_db")
+
+		cluster := newIsolatedCluster()
+		grant := addGrant(cluster, "takeover-t19-ts", "grant-t19-ts", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "t19-ts_db",
+			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		expectApplied(cluster.fetchGrant(grant))
+		gone, err := orm.DatabaseRows(server, grantSourceCluster,
+			orm.TombstoneKey(grantSourceCluster, "t19-ts_db"))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(gone).To(BeEmpty())
+	})
+
+	It("owner rows carry a real lease and tombstones never do", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"lease-shape_db"}, []string{})
+		database := isolatedDatabase("lease-shape-db", "lease-shape_db")
+		database.Spec.ReclaimPolicy = reclaim(mysqlv2alpha1.ReclaimDelete, mysqlv2alpha1.ReclaimRetain)
+		cluster := newIsolatedCluster(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		Expect(orm.HasLease(databaseLease(server, testClusterID, string(database.UID)))).To(BeTrue())
+
+		cluster = newIsolatedCluster(database)
+		cluster.deleteResource(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		rows, err := orm.DatabaseRows(server, testClusterID,
+			orm.TombstoneKey(testClusterID, "lease-shape_db"))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(orm.TombstoneKey(testClusterID, "lease-shape_db")))
+		Expect(orm.HasLease(rows[orm.TombstoneKey(testClusterID, "lease-shape_db")].LeaseUntil)).To(BeFalse())
+	})
+
+	It("user owner rows carry a real lease", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{}, []string{"lease-shape-user"})
+		user := isolatedUser("lease-shape-user")
+		cluster := newIsolatedCluster(user)
+		for range 3 {
+			Expect(cluster.reconcile(user)).To(Succeed())
+		}
+		rows, err := orm.UserRows(server, testClusterID, string(user.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows[string(user.UID)].Trusted).To(BeTrue(), rows[string(user.UID)].UntrustedReason)
+		Expect(orm.HasLease(rows[string(user.UID)].LeaseUntil)).To(BeTrue())
+	})
+})
+
+// T9: the requeue is min(recheckInterval, leaseTimeout/4), keeping the
+// existing spread. Unit-level: the interval handed to recheck.
+func TestLeaseAwareInterval(t *testing.T) {
+	withTimeout := func(value string) *mysqlv2alpha1.AdminConnection {
+		return &mysqlv2alpha1.AdminConnection{
+			Spec: mysqlv2alpha1.AdminConnectionSpec{LeaseTimeout: value},
+		}
+	}
+	if got := leaseAwareInterval(10*time.Minute, withTimeout("60s")); got != 15*time.Second {
+		t.Errorf("10m base, 60s lease: got %v, want 15s", got)
+	}
+	if got := leaseAwareInterval(0, withTimeout("60s")); got != 15*time.Second {
+		t.Errorf("zero base, 60s lease: got %v, want 15s", got)
+	}
+	if got := leaseAwareInterval(10*time.Minute, withTimeout("")); got != 10*time.Minute {
+		t.Errorf("10m base, default 24h lease: got %v, want 10m", got)
+	}
+	if got := leaseAwareInterval(10*time.Minute, withTimeout("1m")); got != 15*time.Second {
+		t.Errorf("10m base, 1m lease: got %v, want 15s (quarter of 1m)", got)
+	}
+	if got := leaseAwareInterval(5*time.Second, withTimeout("60s")); got != 5*time.Second {
+		t.Errorf("5s base, 60s lease: got %v, want 5s", got)
+	}
+	if got := leaseAwareInterval(10*time.Minute, withTimeout("5s")); got != 10*time.Minute {
+		t.Errorf("10m base, invalid leaseTimeout: got %v, want 10m", got)
+	}
+	if got := leaseAwareInterval(10*time.Minute, nil); got != 10*time.Minute {
+		t.Errorf("10m base, no connection: got %v, want 10m", got)
+	}
+	if got := leaseAwareInterval(0, nil); got != recheckInterval {
+		t.Errorf("zero base, no connection: got %v, want %v", got, recheckInterval)
+	}
+}
+
+func TestLeaseGuard(t *testing.T) {
+	now := time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC)
+	epoch := time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC)
+	if got := leaseGuard("uid", true, epoch, now); got != "" {
+		t.Errorf("tombstone with no lease: got %q, want takeable", got)
+	}
+	if got := leaseGuard("uid", false, epoch, now); got == "" || !contains(got, "predates leases") {
+		t.Errorf("owner row with epoch lease: got %q, want predates-leases pending", got)
+	}
+	if got := leaseGuard("uid", false, time.Time{}, now); got == "" || !contains(got, "predates leases") {
+		t.Errorf("owner row with zero lease: got %q, want predates-leases pending", got)
+	}
+	if got := leaseGuard("uid", false, now.Add(time.Hour), now); got == "" || !contains(got, "has not expired") {
+		t.Errorf("owner row with live lease: got %q, want not-expired pending", got)
+	}
+	if got := leaseGuard("uid", false, now.Add(-time.Minute), now); got != "" {
+		t.Errorf("owner row with expired real lease: got %q, want takeable", got)
+	}
+}
+
+func contains(s, substr string) bool { return strings.Contains(s, substr) }

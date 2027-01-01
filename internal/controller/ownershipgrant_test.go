@@ -79,7 +79,10 @@ func expectPending(grant *mysqlv2alpha1.OwnershipGrant, messageSubstr string) {
 	Expect(grant.Status.Message).To(ContainSubstring(messageSubstr))
 }
 
-// foreignDatabaseRow writes a signed owner row of another cluster.
+// foreignDatabaseRow writes a signed owner row of another cluster, with a
+// real lease already expired: the C2 lease guard only takes over owner
+// rows whose lease has lapsed, so fixtures for takeable rows must carry
+// one. The lease is set by SQL and the row re-signed over it.
 func foreignDatabaseRow(server *gorm.DB, clusterID, uid, namespace, name string) {
 	GinkgoHelper()
 	row := orm.ManagedDatabase{
@@ -87,6 +90,8 @@ func foreignDatabaseRow(server *gorm.DB, clusterID, uid, namespace, name string)
 		Namespace: namespace, Name: "foreign-obj", DatabaseName: name,
 	}
 	Expect(server.Create(&row).Error).To(Succeed())
+	execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
+		"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = "+quoteSQL(uid))
 	Expect(orm.AdminSweepResignDatabaseRow(server, clusterID, uid)).To(Succeed())
 }
 
@@ -101,7 +106,8 @@ func foreignDatabaseTombstone(server *gorm.DB, clusterID, namespace, name string
 	Expect(orm.AdminSweepResignDatabaseRow(server, clusterID, row.Uuid)).To(Succeed())
 }
 
-// foreignUserRow writes a signed owner row of another cluster for an account.
+// foreignUserRow writes a signed owner row of another cluster for an
+// account, with a real lease already expired, as foreignDatabaseRow.
 func foreignUserRow(server *gorm.DB, clusterID, uid, namespace, name string) {
 	GinkgoHelper()
 	row := orm.ManagedUser{
@@ -109,6 +115,8 @@ func foreignUserRow(server *gorm.DB, clusterID, uid, namespace, name string) {
 		Namespace: namespace, Name: "foreign-obj", Username: name, Host: "%",
 	}
 	Expect(server.Create(&row).Error).To(Succeed())
+	execSQL(server, "UPDATE "+orm.DatabaseName+".managed_users "+
+		"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = "+quoteSQL(uid))
 	Expect(orm.AdminSweepResignUserRow(server, clusterID, uid)).To(Succeed())
 }
 
@@ -540,9 +548,11 @@ var _ = Describe("Ownership grants (#217)", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows).To(HaveKey("leased-uid"))
 
-		// Once the lease lapses the same grant fires.
+		// Once the lease lapses the same grant fires. The lapsed lease
+		// is a real one: an epoch lease now pends as predating leases
+		// (T19), so set it in the past by SQL.
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
-			"SET lease_until = '1970-01-01 00:00:00.000' WHERE uuid = 'leased-uid'")
+			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = 'leased-uid'")
 		cluster.reconcileGrant(grant)
 		expectApplied(cluster.fetchGrant(grant))
 		gone, err := orm.DatabaseRows(server, grantSourceCluster, "leased-uid")
