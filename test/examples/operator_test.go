@@ -385,10 +385,11 @@ func hasRule(rules []rbacv1.PolicyRule, apiGroups, resources, verbs, resourceNam
 
 // The rendered namespaced install grants exactly what the manager needs at
 // startup and for its grant controller: the ledger-key reader Role reads the
-// two key Secrets by name and creates and updates them on first start, the
-// grant controller's ClusterRole covers OwnershipGrants and its status
-// and nothing else, and the cluster-identity ClusterRole reads only the
-// kube-system namespace.
+// two key Secrets by name, creates them on first start, and updates only
+// the verifiers Secret; the grant controller's ClusterRole covers
+// OwnershipGrants and its status and nothing else, with a Role in the
+// default namespace for its Events; and the cluster-identity ClusterRole
+// reads only the kube-system namespace.
 func TestNamespacedInstallRBACCoversTheManager(t *testing.T) {
 	objects, err := render.Kustomize(filepath.Join("config", "examples", "namespaced-install"))
 	if err != nil {
@@ -412,8 +413,12 @@ func TestNamespacedInstallRBACCoversTheManager(t *testing.T) {
 		[]string{"mysql-dba-operator-ledger-key", "mysql-dba-operator-ledger-verifiers"}) {
 		t.Error("ledger-key reader Role does not grant get on the two key Secrets by name")
 	}
-	if !hasRule(reader.Rules, []string{""}, []string{"secrets"}, []string{"create", "update"}, nil) {
-		t.Error("ledger-key reader Role does not grant create and update on Secrets for first start")
+	if !hasRule(reader.Rules, []string{""}, []string{"secrets"}, []string{"create"}, nil) {
+		t.Error("ledger-key reader Role does not grant create on Secrets for first start")
+	}
+	if !hasRule(reader.Rules, []string{""}, []string{"secrets"}, []string{"update"},
+		[]string{"mysql-dba-operator-ledger-verifiers"}) {
+		t.Error("ledger-key reader Role does not grant update on the verifiers Secret only")
 	}
 	find("RoleBinding", "mysql-dba-operator-ledger-key-reader")
 
@@ -433,6 +438,22 @@ func TestNamespacedInstallRBACCoversTheManager(t *testing.T) {
 		t.Error("grant controller ClusterRole does not grant update on ownershipgrants/status")
 	}
 	find("ClusterRoleBinding", "mysql-dba-operator-grant-controller")
+
+	// The grant controller's Events land in the default namespace, so a
+	// Role there grants create and patch on events, both groups.
+	var grantEvents rbacv1.Role
+	if err := render.Into(find("Role", "mysql-dba-operator-grant-events"), &grantEvents); err != nil {
+		t.Fatal(err)
+	}
+	if grantEvents.GetNamespace() != "default" {
+		t.Errorf("grant-events Role is in %q, want default", grantEvents.GetNamespace())
+	}
+	for _, group := range []string{"", "events.k8s.io"} {
+		if !hasRule(grantEvents.Rules, []string{group}, []string{"events"}, []string{"create", "patch"}, nil) {
+			t.Errorf("grant-events Role does not grant create/patch on events in group %q", group)
+		}
+	}
+	find("RoleBinding", "mysql-dba-operator-grant-events")
 
 	var identity rbacv1.ClusterRole
 	if err := render.Into(find("ClusterRole", "mysql-dba-operator-cluster-identity"), &identity); err != nil {

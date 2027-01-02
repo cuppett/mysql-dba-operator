@@ -2,7 +2,10 @@
 # ClusterRole: get, list and watch on ownershipgrants and update on its
 # status, and nothing else. Binding manager-role cluster-wide instead
 # would also grant cluster-wide Secret access, which this example exists
-# to avoid.
+# to avoid. Events for a cluster-scoped object are written into the
+# default namespace, where no manager-role binding reaches, so a Role
+# there grants the matching events permission (create and patch on
+# events, both groups) for the grant controller alone.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -23,6 +26,33 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: mysql-dba-operator-grant-controller
+subjects:
+- kind: ServiceAccount
+  name: mysql-dba-operator-controller-manager
+  namespace: mysql-dba-operator-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mysql-dba-operator-grant-events
+  namespace: default
+rules:
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+- apiGroups: ["events.k8s.io"]
+  resources: ["events"]
+  verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mysql-dba-operator-grant-events
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mysql-dba-operator-grant-events
 subjects:
 - kind: ServiceAccount
   name: mysql-dba-operator-controller-manager

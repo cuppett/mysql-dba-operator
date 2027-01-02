@@ -7,10 +7,11 @@
 # The admin namespace, mysql-dba-operator-admin, comes from config/default. Put
 # central AdminConnections and their Secrets there. In the operator's own
 # namespace it needs the leader election Role and the ledger-key reader Role
-# (ledger-key-reader.yaml: get, create and update on the two ledger Secrets,
-# read at startup and created on first start). OwnershipGrant is
+# (ledger-key-reader.yaml: get on the two ledger Secrets by name, create on
+# first start, and update on the verifiers Secret only). OwnershipGrant is
 # cluster-scoped, so the grant controller gets its own narrow ClusterRole
-# (grant-controller.yaml: get/list/watch and status update only). With no
+# (grant-controller.yaml: get/list/watch and status update only, plus a
+# Role in the default namespace for its Events, which land there). With no
 # --cluster-id, the kube-system read for the cluster identity gets its own
 # narrow ClusterRole (cluster-identity.yaml). The RoleBindings here cover the
 # namespaced resources only.
