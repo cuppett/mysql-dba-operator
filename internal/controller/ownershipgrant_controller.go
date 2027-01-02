@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -29,7 +30,7 @@ import (
 	"github.com/go-logr/logr"
 	"gorm.io/gorm"
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -46,6 +47,12 @@ import (
 // ts: reservation, and the tenant's Database or DatabaseUser adopts
 // through the ordinary *Adoptable path. A grant fires once; an unapplied
 // grant stays armed until it is eligible or deleted.
+//
+// Every grant step that decides eligibility and writes runs in one database
+// transaction with the ledger rows for the name locked (SELECT ... FOR
+// UPDATE): the decision and the write cannot be split by a concurrent
+// reconcile, and a crash between a takeover's delete and its reservation write
+// rolls both back. The ledger tables are InnoDB (MigrateLedger ensures it).
 type OwnershipGrantReconciler struct {
 	client.Client
 	Log    logr.Logger
@@ -85,17 +92,34 @@ type OwnershipGrantReconciler struct {
 type grantOutcome struct {
 	result  ctrl.Result
 	written []string
-	err     error
+	// note is appended to the applied status, e.g. rows a namespace-wide
+	// account takeover skipped because they are not at host %.
+	note string
+	err  error
 	// done means result is final and written must not be applied.
 	done bool
 }
+
+// grantDecision is what one transaction-guarded grant step decided: a pending
+// message (nothing was written; the transaction rolled back), the reservation
+// keys written, and any note to carry into the applied status.
+type grantDecision struct {
+	message string
+	written []string
+	note    string
+}
+
+// errPendingDecision aborts a grant transaction to roll back when the grant
+// cannot apply yet. Nothing is written before a pending decision is taken, but
+// rolling back keeps it that way even if that changes.
+var errPendingDecision = errors.New("grant pending")
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
 func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	grant := &mysqlv2alpha1.OwnershipGrant{}
 	if err := r.Get(ctx, req.NamespacedName, grant); err != nil {
-		if errors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
 		}
 		r.Log.Error(err, "Failed to get OwnershipGrant")
@@ -137,7 +161,7 @@ func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.Get(ctx, types.NamespacedName{
 		Namespace: grant.Spec.ServerRef.Namespace, Name: grant.Spec.ServerRef.Name,
 	}, adminConnection); err != nil {
-		if errors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) {
 			outcome := pending(fmt.Sprintf("AdminConnection %s/%s does not exist",
 				grant.Spec.ServerRef.Namespace, grant.Spec.ServerRef.Name))
 			return outcome.result, outcome.err
@@ -156,13 +180,14 @@ func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	// A reservation already written under this grant's UID means the
-	// write landed and only the status write was lost: record it
-	// without writing again, and without touching any row.
+	// A reservation already written under this grant's UID — or an owner row
+	// that claimed it and carries its grant_uid — means the write landed and
+	// only the status write was lost: record it without writing again, and
+	// without touching any row.
 	if written, ok, err := r.writtenBy(db, grant); err != nil {
 		return ctrl.Result{}, err
 	} else if ok {
-		return r.apply(ctx, grant, written)
+		return r.apply(ctx, grant, written, "")
 	}
 
 	var outcome grantOutcome
@@ -180,24 +205,31 @@ func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if outcome.done {
 		return outcome.result, nil
 	}
-	return r.apply(ctx, grant, outcome.written)
+	return r.apply(ctx, grant, outcome.written, outcome.note)
 }
 
 // apply records the grant as applied, once.
 func (r *OwnershipGrantReconciler) apply(ctx context.Context, grant *mysqlv2alpha1.OwnershipGrant,
-	rows []string) (ctrl.Result, error) {
+	rows []string, note string) (ctrl.Result, error) {
 
+	message := "Grant applied"
+	if note != "" {
+		message = "Grant applied; " + note
+		if len(message) > 250 {
+			message = message[:247] + "..."
+		}
+	}
 	now := metav1.Now()
 	grant.Status.AppliedAt = &now
 	grant.Status.Rows = rows
-	grant.Status.Message = "Grant applied"
+	grant.Status.Message = message
 	generation := grant.Generation
 	grant.Status.ObservedGeneration = &generation
 	meta.SetStatusCondition(&grant.Status.Conditions, metav1.Condition{
 		Type:               mysqlv2alpha1.OwnershipGrantApplied,
 		Status:             metav1.ConditionTrue,
 		Reason:             mysqlv2alpha1.OwnershipGrantReasonApplied,
-		Message:            "Grant applied",
+		Message:            message,
 		ObservedGeneration: grant.Generation,
 	})
 	if err := r.Status().Update(ctx, grant); err != nil {
@@ -205,83 +237,170 @@ func (r *OwnershipGrantReconciler) apply(ctx context.Context, grant *mysqlv2alph
 	}
 	if r.Recorder != nil {
 		r.Recorder.Eventf(grant, nil, "Normal", "GrantApplied", "",
-			"Grant applied, writing reservation(s) %v", rows)
+			"Grant applied, writing reservation(s) %v %s", rows, note)
 	}
 	r.Log.Info("Ownership grant applied", "OwnershipGrant", client.ObjectKeyFromObject(grant), "rows", rows)
 	return ctrl.Result{}, nil
 }
 
-// writtenBy reports the reservations this grant already wrote: the ts:
-// row(s) carrying its UID. For a name-scoped grant that is the one key;
-// for a namespace-wide grant, the keys found once no source row
-// remains in the namespace.
+// settled turns one transaction-guarded decision into a grantOutcome: a
+// pending message stays armed, a database error retries, and otherwise the
+// written reservations are recorded.
+func settled(decision grantDecision, err error, pending func(string) grantOutcome) grantOutcome {
+	switch {
+	case errors.Is(err, errPendingDecision):
+		return pending(decision.message)
+	case err != nil:
+		return grantOutcome{err: err}
+	case decision.message != "":
+		return pending(decision.message)
+	default:
+		return grantOutcome{written: decision.written, note: decision.note}
+	}
+}
+
+// writtenBy reports the reservations this grant already wrote: a ts: row
+// carrying its UID, or a trusted owner row of this cluster for the granted
+// name carrying its grant_uid (RecordDatabase and RecordUser carry the
+// claimed reservation's grant_uid into the owner row, so a tenant claiming the
+// reservation before this status write still shows the grant applied). An
+// untrusted row carrying the UID is never counted: it is reported by the
+// ordinary blocking path instead. For a namespace-wide grant, the rows are
+// those found once no source row remains in the namespace. For accounts, the
+// namespace-wide scope is host "%" only.
 func (r *OwnershipGrantReconciler) writtenBy(db *gorm.DB, grant *mysqlv2alpha1.OwnershipGrant) ([]string, bool, error) {
 	uid := string(grant.UID)
 	switch grant.Spec.Resource {
 	case mysqlv2alpha1.GrantResourceDatabase:
 		if grant.Spec.Name != "" {
-			key := orm.TombstoneKey(r.ClusterID, grant.Spec.Name)
-			rows, err := orm.DatabaseRows(db, r.ClusterID, key)
-			if err != nil {
-				return nil, false, err
-			}
-			if row, ok := rows[key]; ok && row.GrantUid == uid && row.Trusted {
-				return []string{row.Uuid}, true, nil
-			}
-			return nil, false, nil
+			return r.writtenDatabaseName(db, grant, uid)
 		}
-		all, err := orm.DatabaseRowsInNamespace(db, r.ClusterID, grant.Spec.Namespace)
-		if err != nil {
-			return nil, false, err
-		}
-		var written []string
-		sourceRemains := false
-		for _, row := range all {
-			if row.ClusterId == grant.Spec.SourceCluster {
-				sourceRemains = true
-			}
-			if row.ClusterId == r.ClusterID && row.GrantUid == uid && orm.IsTombstoneKey(row.Uuid) {
-				written = append(written, row.Uuid)
-			}
-		}
-		if len(written) == 0 || sourceRemains {
-			return nil, false, nil
-		}
-		slices.Sort(written)
-		return written, true, nil
+		return r.writtenDatabaseNamespace(db, grant, uid)
 	case mysqlv2alpha1.GrantResourceDatabaseUser:
 		if grant.Spec.Name != "" {
-			key := orm.TombstoneUserKey(r.ClusterID, grant.Spec.Name, "%")
-			rows, err := orm.UserRows(db, r.ClusterID, key)
-			if err != nil {
-				return nil, false, err
-			}
-			if row, ok := rows[key]; ok && row.GrantUid == uid && row.Trusted {
-				return []string{row.Uuid}, true, nil
-			}
-			return nil, false, nil
+			return r.writtenUserName(db, grant, uid)
 		}
-		all, err := orm.UserRowsInNamespace(db, r.ClusterID, grant.Spec.Namespace)
+		return r.writtenUserNamespace(db, grant, uid)
+	}
+	return nil, false, nil
+}
+
+func (r *OwnershipGrantReconciler) writtenDatabaseName(db *gorm.DB, grant *mysqlv2alpha1.OwnershipGrant,
+	uid string) ([]string, bool, error) {
+
+	key := orm.TombstoneKey(r.ClusterID, grant.Spec.Name)
+	rows, err := orm.DatabaseRows(db, r.ClusterID, key)
+	if err != nil {
+		return nil, false, err
+	}
+	if row, ok := rows[key]; ok && row.Trusted && row.GrantUid == uid && row.Namespace == grant.Spec.Namespace {
+		return []string{row.Uuid}, true, nil
+	}
+	return r.claimedByGrant(db, grant, uid, true)
+}
+
+func (r *OwnershipGrantReconciler) writtenUserName(db *gorm.DB, grant *mysqlv2alpha1.OwnershipGrant,
+	uid string) ([]string, bool, error) {
+
+	key := orm.TombstoneUserKey(r.ClusterID, grant.Spec.Name, "%")
+	rows, err := orm.UserRows(db, r.ClusterID, key)
+	if err != nil {
+		return nil, false, err
+	}
+	if row, ok := rows[key]; ok && row.Trusted && row.GrantUid == uid && row.Namespace == grant.Spec.Namespace {
+		return []string{row.Uuid}, true, nil
+	}
+	return r.claimedByGrant(db, grant, uid, false)
+}
+
+// claimedByGrant looks for a trusted own-cluster owner row that claimed this
+// grant's reservation: it carries the grant's UID and names the granted
+// account or database in the grant's namespace.
+func (r *OwnershipGrantReconciler) claimedByGrant(db *gorm.DB, grant *mysqlv2alpha1.OwnershipGrant,
+	uid string, database bool) ([]string, bool, error) {
+
+	if database {
+		records, err := orm.DatabaseRecords(db, r.ClusterID, grant.Spec.Name)
 		if err != nil {
 			return nil, false, err
 		}
-		var written []string
-		sourceRemains := false
-		for _, row := range all {
-			if row.ClusterId == grant.Spec.SourceCluster {
-				sourceRemains = true
-			}
-			if row.ClusterId == r.ClusterID && row.GrantUid == uid && orm.IsTombstoneKey(row.Uuid) {
-				written = append(written, row.Uuid)
+		for _, row := range records {
+			if row.Trusted && row.GrantUid == uid && row.Namespace == grant.Spec.Namespace &&
+				row.DatabaseName == grant.Spec.Name && !orm.IsTombstoneKey(row.Uuid) {
+				return []string{row.Uuid}, true, nil
 			}
 		}
-		if len(written) == 0 || sourceRemains {
-			return nil, false, nil
+		return nil, false, nil
+	}
+	records, err := orm.UserRecords(db, r.ClusterID, grant.Spec.Name, "%")
+	if err != nil {
+		return nil, false, err
+	}
+	for _, row := range records {
+		if row.Trusted && row.GrantUid == uid && row.Namespace == grant.Spec.Namespace &&
+			row.Username == grant.Spec.Name && strings.EqualFold(row.Host, "%") && !orm.IsTombstoneKey(row.Uuid) {
+			return []string{row.Uuid}, true, nil
 		}
-		slices.Sort(written)
-		return written, true, nil
 	}
 	return nil, false, nil
+}
+
+func (r *OwnershipGrantReconciler) writtenDatabaseNamespace(db *gorm.DB, grant *mysqlv2alpha1.OwnershipGrant,
+	uid string) ([]string, bool, error) {
+
+	all, err := orm.DatabaseRowsInNamespace(db, r.ClusterID, grant.Spec.Namespace)
+	if err != nil {
+		return nil, false, err
+	}
+	var written []string
+	sourceRemains := false
+	for _, row := range all {
+		if row.Namespace != grant.Spec.Namespace {
+			continue
+		}
+		if row.ClusterId == grant.Spec.SourceCluster {
+			sourceRemains = true
+		}
+		// Only a trusted row counts as evidence the grant applied: a forged
+		// or tampered row carrying the UID must never mark it applied.
+		if row.ClusterId == r.ClusterID && row.Trusted && row.GrantUid == uid {
+			written = append(written, row.Uuid)
+		}
+	}
+	if len(written) == 0 || sourceRemains {
+		return nil, false, nil
+	}
+	slices.Sort(written)
+	return written, true, nil
+}
+
+func (r *OwnershipGrantReconciler) writtenUserNamespace(db *gorm.DB, grant *mysqlv2alpha1.OwnershipGrant,
+	uid string) ([]string, bool, error) {
+
+	all, err := orm.UserRowsInNamespace(db, r.ClusterID, grant.Spec.Namespace)
+	if err != nil {
+		return nil, false, err
+	}
+	var written []string
+	sourceRemains := false
+	for _, row := range all {
+		if row.Namespace != grant.Spec.Namespace {
+			continue
+		}
+		// The namespace-wide account scope is host "%" only: source rows at
+		// other hosts are never taken over, and never hold the grant pending.
+		if row.ClusterId == grant.Spec.SourceCluster && strings.EqualFold(row.Host, "%") {
+			sourceRemains = true
+		}
+		if row.ClusterId == r.ClusterID && row.Trusted && row.GrantUid == uid {
+			written = append(written, row.Uuid)
+		}
+	}
+	if len(written) == 0 || sourceRemains {
+		return nil, false, nil
+	}
+	slices.Sort(written)
+	return written, true, nil
 }
 
 func (r *OwnershipGrantReconciler) grantDatabase(db *gorm.DB,
@@ -290,32 +409,49 @@ func (r *OwnershipGrantReconciler) grantDatabase(db *gorm.DB,
 	if grant.Spec.Name == "" {
 		return r.grantDatabaseNamespace(db, grant, pending)
 	}
-	rows, err := orm.DatabaseRowsByName(db, r.ClusterID, grant.Spec.Name)
-	if err != nil {
-		return grantOutcome{err: err}
-	}
-	var named []orm.ManagedDatabase
-	for _, row := range rows {
-		if strings.EqualFold(row.DatabaseName, grant.Spec.Name) {
-			named = append(named, row)
-		}
-	}
-	switch grant.Spec.Action {
-	case mysqlv2alpha1.GrantActionAdopt:
-		if len(named) > 0 {
-			return pending(blockingDatabase(named, r.ClusterID, grant.Spec.Name))
-		}
-		key, err := orm.WriteGrantedDatabaseTombstone(db, r.ClusterID, string(grant.UID),
-			grant.Spec.Namespace, grant.Spec.Name)
+	var decision grantDecision
+	err := db.Transaction(func(tx *gorm.DB) error {
+		// The eligibility check and the reservation write are one
+		// transaction with the name's rows locked: a reconcile cannot claim
+		// the name between them.
+		rows, err := orm.LockDatabaseRowsForName(tx, r.ClusterID, grant.Spec.Name)
 		if err != nil {
-			return grantOutcome{err: err}
+			return err
 		}
-		return grantOutcome{written: []string{key}}
-	case mysqlv2alpha1.GrantActionTakeover:
-		return r.takeoverDatabase(db, grant, named, pending)
-	default:
-		return pending(fmt.Sprintf("unknown action %q", grant.Spec.Action))
-	}
+		var named []orm.ManagedDatabase
+		for _, row := range rows {
+			if strings.EqualFold(row.DatabaseName, grant.Spec.Name) {
+				named = append(named, row)
+			}
+		}
+		switch grant.Spec.Action {
+		case mysqlv2alpha1.GrantActionAdopt:
+			if len(named) > 0 {
+				decision.message = blockingDatabase(named, r.ClusterID, grant.Spec.Name)
+				return errPendingDecision
+			}
+			key, err := orm.WriteGrantedDatabaseTombstone(tx, r.ClusterID, string(grant.UID),
+				grant.Spec.Namespace, grant.Spec.Name)
+			if err != nil {
+				return err
+			}
+			decision.written = []string{key}
+			return nil
+		case mysqlv2alpha1.GrantActionTakeover:
+			decision, err = r.takeoverDatabase(tx, grant, named)
+			if err != nil {
+				return err
+			}
+			if decision.message != "" {
+				return errPendingDecision
+			}
+			return nil
+		default:
+			decision.message = fmt.Sprintf("unknown action %q", grant.Spec.Action)
+			return errPendingDecision
+		}
+	})
+	return settled(decision, err, pending)
 }
 
 // grantUser is grantDatabase for accounts. Grants name the account at
@@ -326,32 +462,46 @@ func (r *OwnershipGrantReconciler) grantUser(db *gorm.DB,
 	if grant.Spec.Name == "" {
 		return r.grantUserNamespace(db, grant, pending)
 	}
-	rows, err := orm.UserRowsByName(db, r.ClusterID, grant.Spec.Name, "%")
-	if err != nil {
-		return grantOutcome{err: err}
-	}
-	var named []orm.ManagedUser
-	for _, row := range rows {
-		if row.Username == grant.Spec.Name && strings.EqualFold(row.Host, "%") {
-			named = append(named, row)
-		}
-	}
-	switch grant.Spec.Action {
-	case mysqlv2alpha1.GrantActionAdopt:
-		if len(named) > 0 {
-			return pending(blockingUser(named, r.ClusterID, grant.Spec.Name))
-		}
-		key, err := orm.WriteGrantedUserTombstone(db, r.ClusterID, string(grant.UID),
-			grant.Spec.Namespace, grant.Spec.Name, "%")
+	var decision grantDecision
+	err := db.Transaction(func(tx *gorm.DB) error {
+		rows, err := orm.LockUserRowsByName(tx, r.ClusterID, grant.Spec.Name, "%")
 		if err != nil {
-			return grantOutcome{err: err}
+			return err
 		}
-		return grantOutcome{written: []string{key}}
-	case mysqlv2alpha1.GrantActionTakeover:
-		return r.takeoverUser(db, grant, named, pending)
-	default:
-		return pending(fmt.Sprintf("unknown action %q", grant.Spec.Action))
-	}
+		var named []orm.ManagedUser
+		for _, row := range rows {
+			if row.Username == grant.Spec.Name && strings.EqualFold(row.Host, "%") {
+				named = append(named, row)
+			}
+		}
+		switch grant.Spec.Action {
+		case mysqlv2alpha1.GrantActionAdopt:
+			if len(named) > 0 {
+				decision.message = blockingUser(named, r.ClusterID, grant.Spec.Name)
+				return errPendingDecision
+			}
+			key, err := orm.WriteGrantedUserTombstone(tx, r.ClusterID, string(grant.UID),
+				grant.Spec.Namespace, grant.Spec.Name, "%")
+			if err != nil {
+				return err
+			}
+			decision.written = []string{key}
+			return nil
+		case mysqlv2alpha1.GrantActionTakeover:
+			decision, err = r.takeoverUser(tx, grant, named)
+			if err != nil {
+				return err
+			}
+			if decision.message != "" {
+				return errPendingDecision
+			}
+			return nil
+		default:
+			decision.message = fmt.Sprintf("unknown action %q", grant.Spec.Action)
+			return errPendingDecision
+		}
+	})
+	return settled(decision, err, pending)
 }
 
 func blockingDatabase(rows []orm.ManagedDatabase, clusterID, name string) string {
@@ -401,21 +551,30 @@ func leaseGuard(uuid string, tombstone bool, leaseUntil time.Time, now time.Time
 }
 
 // takeoverDatabase removes the eligible sourceCluster rows for the name
-// and writes this cluster's reservation. It is the sole path allowed to
-// delete another cluster's row, and only a row of sourceCluster in the
-// grant's namespace passing the lease guard.
-func (r *OwnershipGrantReconciler) takeoverDatabase(db *gorm.DB,
-	grant *mysqlv2alpha1.OwnershipGrant, named []orm.ManagedDatabase,
-	pending func(string) grantOutcome) grantOutcome {
+// and writes this cluster's reservation, all inside tx with the name's rows
+// locked. It is the sole path allowed to delete another cluster's row, and
+// only a row of sourceCluster in the grant's namespace passing the lease
+// guard.
+//
+// The foreign lease is unverified data by design: we hold no foreign public
+// keys, so lease_until is taken as stored. What the lock buys is the renew
+// race: a source cluster renewing its lease under the same row blocks on the
+// lock until this transaction commits, and its compare-and-swap then affects
+// no rows. The signature limit stays: a foreign row can lie about its lease.
+func (r *OwnershipGrantReconciler) takeoverDatabase(tx *gorm.DB,
+	grant *mysqlv2alpha1.OwnershipGrant, named []orm.ManagedDatabase) (grantDecision, error) {
 
+	var decision grantDecision
 	for _, row := range named {
 		if row.ClusterId == r.ClusterID {
 			if !row.Trusted {
-				return pending(fmt.Sprintf("untrusted ledger row %s for %q is not takeable",
-					row.Uuid, grant.Spec.Name))
+				decision.message = fmt.Sprintf("untrusted ledger row %s for %q is not takeable",
+					row.Uuid, grant.Spec.Name)
+				return decision, nil
 			}
-			return pending(fmt.Sprintf("trusted ledger row %s of this cluster is never replaced",
-				row.Uuid))
+			decision.message = fmt.Sprintf("trusted ledger row %s of this cluster is never replaced",
+				row.Uuid)
+			return decision, nil
 		}
 	}
 	// Rows of other clusters are never touched: they do not block a
@@ -424,238 +583,356 @@ func (r *OwnershipGrantReconciler) takeoverDatabase(db *gorm.DB,
 	var source []orm.ManagedDatabase
 	for _, row := range named {
 		if row.ClusterId == grant.Spec.SourceCluster && row.Namespace != grant.Spec.Namespace {
-			return pending(fmt.Sprintf("ledger row %s of cluster %s is bound to namespace %q, not %q",
-				row.Uuid, row.ClusterId, row.Namespace, grant.Spec.Namespace))
+			decision.message = fmt.Sprintf("ledger row %s of cluster %s is bound to namespace %q, not %q",
+				row.Uuid, row.ClusterId, row.Namespace, grant.Spec.Namespace)
+			return decision, nil
 		}
 		if row.ClusterId == grant.Spec.SourceCluster {
 			source = append(source, row)
 		}
 	}
 	if len(source) == 0 {
-		return pending(fmt.Sprintf("no row of cluster %s holds %q",
-			grant.Spec.SourceCluster, grant.Spec.Name))
+		decision.message = fmt.Sprintf("no row of cluster %s holds %q",
+			grant.Spec.SourceCluster, grant.Spec.Name)
+		return decision, nil
 	}
-	now, err := orm.ServerNow(db)
+	now, err := orm.ServerNow(tx)
 	if err != nil {
-		return grantOutcome{err: err}
+		return decision, err
 	}
 	for _, row := range source {
 		if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
-			return pending(message)
+			decision.message = message
+			return decision, nil
 		}
 	}
 	keys := make([]string, 0, len(source))
 	for _, row := range source {
 		keys = append(keys, row.Uuid)
 	}
-	if err := db.Delete(&orm.ManagedDatabase{},
+	if err := tx.Delete(&orm.ManagedDatabase{},
 		"cluster_id = BINARY ? AND uuid IN ?", grant.Spec.SourceCluster, keys).Error; err != nil {
-		return grantOutcome{err: fmt.Errorf("removing taken-over database rows: %w", err)}
+		return decision, fmt.Errorf("removing taken-over database rows: %w", err)
 	}
-	key, err := orm.WriteGrantedDatabaseTombstone(db, r.ClusterID, string(grant.UID),
+	key, err := orm.WriteGrantedDatabaseTombstone(tx, r.ClusterID, string(grant.UID),
 		grant.Spec.Namespace, grant.Spec.Name)
 	if err != nil {
-		return grantOutcome{err: err}
+		return decision, err
 	}
-	return grantOutcome{written: []string{key}}
+	decision.written = []string{key}
+	return decision, nil
 }
 
 // takeoverUser is takeoverDatabase for accounts at host "%".
-func (r *OwnershipGrantReconciler) takeoverUser(db *gorm.DB,
-	grant *mysqlv2alpha1.OwnershipGrant, named []orm.ManagedUser,
-	pending func(string) grantOutcome) grantOutcome {
+func (r *OwnershipGrantReconciler) takeoverUser(tx *gorm.DB,
+	grant *mysqlv2alpha1.OwnershipGrant, named []orm.ManagedUser) (grantDecision, error) {
 
+	var decision grantDecision
 	for _, row := range named {
 		if row.ClusterId == r.ClusterID {
 			if !row.Trusted {
-				return pending(fmt.Sprintf("untrusted ledger row %s for %q is not takeable",
-					row.Uuid, grant.Spec.Name))
+				decision.message = fmt.Sprintf("untrusted ledger row %s for %q is not takeable",
+					row.Uuid, grant.Spec.Name)
+				return decision, nil
 			}
-			return pending(fmt.Sprintf("trusted ledger row %s of this cluster is never replaced",
-				row.Uuid))
+			decision.message = fmt.Sprintf("trusted ledger row %s of this cluster is never replaced",
+				row.Uuid)
+			return decision, nil
 		}
 	}
 	// Rows of other clusters are never touched, as in takeoverDatabase.
 	var source []orm.ManagedUser
 	for _, row := range named {
 		if row.ClusterId == grant.Spec.SourceCluster && row.Namespace != grant.Spec.Namespace {
-			return pending(fmt.Sprintf("ledger row %s of cluster %s is bound to namespace %q, not %q",
-				row.Uuid, row.ClusterId, row.Namespace, grant.Spec.Namespace))
+			decision.message = fmt.Sprintf("ledger row %s of cluster %s is bound to namespace %q, not %q",
+				row.Uuid, row.ClusterId, row.Namespace, grant.Spec.Namespace)
+			return decision, nil
 		}
 		if row.ClusterId == grant.Spec.SourceCluster {
 			source = append(source, row)
 		}
 	}
 	if len(source) == 0 {
-		return pending(fmt.Sprintf("no row of cluster %s holds %q",
-			grant.Spec.SourceCluster, grant.Spec.Name))
+		decision.message = fmt.Sprintf("no row of cluster %s holds %q",
+			grant.Spec.SourceCluster, grant.Spec.Name)
+		return decision, nil
 	}
-	now, err := orm.ServerNow(db)
+	now, err := orm.ServerNow(tx)
 	if err != nil {
-		return grantOutcome{err: err}
+		return decision, err
 	}
 	for _, row := range source {
 		if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
-			return pending(message)
+			decision.message = message
+			return decision, nil
 		}
 	}
 	keys := make([]string, 0, len(source))
 	for _, row := range source {
 		keys = append(keys, row.Uuid)
 	}
-	if err := db.Delete(&orm.ManagedUser{},
+	if err := tx.Delete(&orm.ManagedUser{},
 		"cluster_id = BINARY ? AND uuid IN ?", grant.Spec.SourceCluster, keys).Error; err != nil {
-		return grantOutcome{err: fmt.Errorf("removing taken-over user rows: %w", err)}
+		return decision, fmt.Errorf("removing taken-over user rows: %w", err)
 	}
-	key, err := orm.WriteGrantedUserTombstone(db, r.ClusterID, string(grant.UID),
+	key, err := orm.WriteGrantedUserTombstone(tx, r.ClusterID, string(grant.UID),
 		grant.Spec.Namespace, grant.Spec.Name, "%")
 	if err != nil {
-		return grantOutcome{err: err}
+		return decision, err
 	}
-	return grantOutcome{written: []string{key}}
+	decision.written = []string{key}
+	return decision, nil
 }
 
 // grantDatabaseNamespace takes over every sourceCluster row in the
 // grant's namespace, writing one reservation per distinct name. Rows
 // of other clusters are untouched and do not block: they still bind
-// their names through the ordinary claim rules.
+// their names through the ordinary claim rules. One transaction holds the
+// lock on the namespace's rows and on each taken-over name's rows.
 func (r *OwnershipGrantReconciler) grantDatabaseNamespace(db *gorm.DB,
 	grant *mysqlv2alpha1.OwnershipGrant, pending func(string) grantOutcome) grantOutcome {
 
-	all, err := orm.DatabaseRowsInNamespace(db, r.ClusterID, grant.Spec.Namespace)
-	if err != nil {
-		return grantOutcome{err: err}
-	}
-	var inNamespace []orm.ManagedDatabase
-	for _, row := range all {
-		if row.Namespace == grant.Spec.Namespace {
-			inNamespace = append(inNamespace, row)
-		}
-	}
-	var source []orm.ManagedDatabase
-	for _, row := range inNamespace {
-		if row.ClusterId == r.ClusterID {
-			if !row.Trusted {
-				return pending(fmt.Sprintf("untrusted ledger row %s in namespace %q is not takeable",
-					row.Uuid, grant.Spec.Namespace))
-			}
-			return pending(fmt.Sprintf("trusted ledger row %s of this cluster in namespace %q is never replaced",
-				row.Uuid, grant.Spec.Namespace))
-		}
-		if row.ClusterId == grant.Spec.SourceCluster {
-			source = append(source, row)
-		}
-	}
-	if len(source) == 0 {
-		return pending(fmt.Sprintf("no rows of cluster %s in namespace %q",
-			grant.Spec.SourceCluster, grant.Spec.Namespace))
-	}
-	now, err := orm.ServerNow(db)
-	if err != nil {
-		return grantOutcome{err: err}
-	}
-	for _, row := range source {
-		if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
-			return pending(message)
-		}
-	}
-	keys := make([]string, 0, len(source))
-	names := map[string]bool{}
-	for _, row := range source {
-		keys = append(keys, row.Uuid)
-		names[row.DatabaseName] = true
-	}
-	if err := db.Delete(&orm.ManagedDatabase{},
-		"cluster_id = BINARY ? AND uuid IN ?", grant.Spec.SourceCluster, keys).Error; err != nil {
-		return grantOutcome{err: fmt.Errorf("removing taken-over database rows: %w", err)}
-	}
-	sorted := slices.Sorted(maps.Keys(names))
-	written := make([]string, 0, len(sorted))
-	for _, name := range sorted {
-		key, err := orm.WriteGrantedDatabaseTombstone(db, r.ClusterID, string(grant.UID),
-			grant.Spec.Namespace, name)
+	var decision grantDecision
+	err := db.Transaction(func(tx *gorm.DB) error {
+		all, err := orm.LockDatabaseRowsInNamespace(tx, r.ClusterID, grant.Spec.Namespace)
 		if err != nil {
-			return grantOutcome{err: err}
+			return err
 		}
-		written = append(written, key)
-	}
-	return grantOutcome{written: written}
+		var inNamespace []orm.ManagedDatabase
+		for _, row := range all {
+			if row.Namespace == grant.Spec.Namespace {
+				inNamespace = append(inNamespace, row)
+			}
+		}
+		var source []orm.ManagedDatabase
+		names := map[string]bool{}
+		for _, row := range inNamespace {
+			if row.ClusterId == grant.Spec.SourceCluster {
+				source = append(source, row)
+				names[row.DatabaseName] = true
+			}
+		}
+		if len(source) == 0 {
+			decision.message = fmt.Sprintf("no rows of cluster %s in namespace %q",
+				grant.Spec.SourceCluster, grant.Spec.Namespace)
+			return errPendingDecision
+		}
+		// Only this cluster's rows for the names actually being taken over
+		// block: an unrelated own-cluster name in the same namespace is
+		// someone else's and does not pend the grant.
+		if message := r.blockingOwnDatabase(inNamespace, names, grant.Spec.Namespace); message != "" {
+			decision.message = message
+			return errPendingDecision
+		}
+		sorted := slices.Sorted(maps.Keys(names))
+		// A reservation key is (cluster_id, name) with no namespace, so the
+		// upsert for a name would rewrite this cluster's row for that name
+		// bound to another namespace. Never move a reservation across
+		// namespaces implicitly: pend naming the row that holds it.
+		for _, name := range sorted {
+			cross, err := orm.LockDatabaseRowsForName(tx, r.ClusterID, name)
+			if err != nil {
+				return err
+			}
+			for _, row := range cross {
+				if row.ClusterId == r.ClusterID && row.Namespace != grant.Spec.Namespace {
+					decision.message = fmt.Sprintf("ledger row %s of this cluster for %q is bound to namespace %q, not %q",
+						row.Uuid, name, row.Namespace, grant.Spec.Namespace)
+					return errPendingDecision
+				}
+			}
+		}
+		now, err := orm.ServerNow(tx)
+		if err != nil {
+			return err
+		}
+		for _, row := range source {
+			if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
+				decision.message = message
+				return errPendingDecision
+			}
+		}
+		keys := make([]string, 0, len(source))
+		for _, row := range source {
+			keys = append(keys, row.Uuid)
+		}
+		if err := tx.Delete(&orm.ManagedDatabase{},
+			"cluster_id = BINARY ? AND uuid IN ?", grant.Spec.SourceCluster, keys).Error; err != nil {
+			return fmt.Errorf("removing taken-over database rows: %w", err)
+		}
+		written := make([]string, 0, len(sorted))
+		for _, name := range sorted {
+			key, err := orm.WriteGrantedDatabaseTombstone(tx, r.ClusterID, string(grant.UID),
+				grant.Spec.Namespace, name)
+			if err != nil {
+				return err
+			}
+			written = append(written, key)
+		}
+		decision.written = written
+		return nil
+	})
+	return settled(decision, err, pending)
 }
 
-// grantUserNamespace is grantDatabaseNamespace for accounts, taking over
-// each distinct (username, host) pair.
+// blockingOwnDatabase reports this cluster's own rows whose database name is
+// one of names: a trusted one is never replaced, an untrusted one is not
+// takeable.
+func (r *OwnershipGrantReconciler) blockingOwnDatabase(rows []orm.ManagedDatabase, names map[string]bool,
+	namespace string) string {
+	for _, row := range rows {
+		if row.ClusterId != r.ClusterID || !names[row.DatabaseName] {
+			continue
+		}
+		if !row.Trusted {
+			return fmt.Sprintf("untrusted ledger row %s in namespace %q is not takeable",
+				row.Uuid, namespace)
+		}
+		return fmt.Sprintf("trusted ledger row %s of this cluster in namespace %q is never replaced",
+			row.Uuid, namespace)
+	}
+	return ""
+}
+
+// grantUserNamespace is grantDatabaseNamespace for accounts, taking over each
+// distinct account at host "%". The documented namespace-wide account scope is
+// host "%" only: source rows at other hosts are left untouched and reported in
+// the applied status.
 func (r *OwnershipGrantReconciler) grantUserNamespace(db *gorm.DB,
 	grant *mysqlv2alpha1.OwnershipGrant, pending func(string) grantOutcome) grantOutcome {
 
-	all, err := orm.UserRowsInNamespace(db, r.ClusterID, grant.Spec.Namespace)
-	if err != nil {
-		return grantOutcome{err: err}
-	}
-	var inNamespace []orm.ManagedUser
-	for _, row := range all {
-		if row.Namespace == grant.Spec.Namespace {
-			inNamespace = append(inNamespace, row)
-		}
-	}
-	var source []orm.ManagedUser
-	for _, row := range inNamespace {
-		if row.ClusterId == r.ClusterID {
-			if !row.Trusted {
-				return pending(fmt.Sprintf("untrusted ledger row %s in namespace %q is not takeable",
-					row.Uuid, grant.Spec.Namespace))
-			}
-			return pending(fmt.Sprintf("trusted ledger row %s of this cluster in namespace %q is never replaced",
-				row.Uuid, grant.Spec.Namespace))
-		}
-		if row.ClusterId == grant.Spec.SourceCluster {
-			source = append(source, row)
-		}
-	}
-	if len(source) == 0 {
-		return pending(fmt.Sprintf("no rows of cluster %s in namespace %q",
-			grant.Spec.SourceCluster, grant.Spec.Namespace))
-	}
-	now, err := orm.ServerNow(db)
-	if err != nil {
-		return grantOutcome{err: err}
-	}
-	for _, row := range source {
-		if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
-			return pending(message)
-		}
-	}
-	keys := make([]string, 0, len(source))
 	type account struct{ username, host string }
-	seen := map[account]bool{}
-	var accounts []account
-	for _, row := range source {
-		keys = append(keys, row.Uuid)
-		a := account{username: row.Username, host: row.Host}
-		if !seen[a] {
-			seen[a] = true
-			accounts = append(accounts, a)
-		}
-	}
-	if err := db.Delete(&orm.ManagedUser{},
-		"cluster_id = BINARY ? AND uuid IN ?", grant.Spec.SourceCluster, keys).Error; err != nil {
-		return grantOutcome{err: fmt.Errorf("removing taken-over user rows: %w", err)}
-	}
-	slices.SortFunc(accounts, func(a, b account) int {
-		if c := strings.Compare(a.username, b.username); c != 0 {
-			return c
-		}
-		return strings.Compare(a.host, b.host)
-	})
-	written := make([]string, 0, len(accounts))
-	for _, a := range accounts {
-		key, err := orm.WriteGrantedUserTombstone(db, r.ClusterID, string(grant.UID),
-			grant.Spec.Namespace, a.username, a.host)
+	var decision grantDecision
+	err := db.Transaction(func(tx *gorm.DB) error {
+		all, err := orm.LockUserRowsInNamespace(tx, r.ClusterID, grant.Spec.Namespace)
 		if err != nil {
-			return grantOutcome{err: err}
+			return err
 		}
-		written = append(written, key)
+		var inNamespace []orm.ManagedUser
+		for _, row := range all {
+			if row.Namespace == grant.Spec.Namespace {
+				inNamespace = append(inNamespace, row)
+			}
+		}
+		var source []orm.ManagedUser
+		seen := map[account]bool{}
+		var accounts []account
+		var skipped []string
+		for _, row := range inNamespace {
+			if row.ClusterId != grant.Spec.SourceCluster {
+				continue
+			}
+			if !strings.EqualFold(row.Host, "%") {
+				skipped = append(skipped, row.Username+"@"+row.Host)
+				continue
+			}
+			source = append(source, row)
+			a := account{username: row.Username, host: row.Host}
+			if !seen[a] {
+				seen[a] = true
+				accounts = append(accounts, a)
+			}
+		}
+		if len(source) == 0 {
+			decision.message = fmt.Sprintf("no rows of cluster %s in namespace %q",
+				grant.Spec.SourceCluster, grant.Spec.Namespace)
+			return errPendingDecision
+		}
+		// Only this cluster's own rows for the accounts being taken over
+		// (username at host %) block.
+		usernames := map[string]bool{}
+		for _, a := range accounts {
+			usernames[a.username] = true
+		}
+		for _, row := range inNamespace {
+			if row.ClusterId != r.ClusterID || !usernames[row.Username] || !strings.EqualFold(row.Host, "%") {
+				continue
+			}
+			if !row.Trusted {
+				decision.message = fmt.Sprintf("untrusted ledger row %s in namespace %q is not takeable",
+					row.Uuid, grant.Spec.Namespace)
+				return errPendingDecision
+			}
+			decision.message = fmt.Sprintf("trusted ledger row %s of this cluster in namespace %q is never replaced",
+				row.Uuid, grant.Spec.Namespace)
+			return errPendingDecision
+		}
+		slices.SortFunc(accounts, func(a, b account) int {
+			if c := strings.Compare(a.username, b.username); c != 0 {
+				return c
+			}
+			return strings.Compare(a.host, b.host)
+		})
+		// Never move a reservation across namespaces: (cluster_id, username,
+		// host) is the reservation key with no namespace.
+		for _, a := range accounts {
+			cross, err := orm.LockUserRowsByName(tx, r.ClusterID, a.username, "%")
+			if err != nil {
+				return err
+			}
+			for _, row := range cross {
+				if row.ClusterId == r.ClusterID && row.Namespace != grant.Spec.Namespace &&
+					row.Username == a.username && strings.EqualFold(row.Host, "%") {
+					decision.message = fmt.Sprintf("ledger row %s of this cluster for %q is bound to namespace %q, not %q",
+						row.Uuid, a.username, row.Namespace, grant.Spec.Namespace)
+					return errPendingDecision
+				}
+			}
+		}
+		now, err := orm.ServerNow(tx)
+		if err != nil {
+			return err
+		}
+		for _, row := range source {
+			if message := leaseGuard(row.Uuid, orm.IsTombstoneKey(row.Uuid), row.LeaseUntil, now); message != "" {
+				decision.message = message
+				return errPendingDecision
+			}
+		}
+		keys := make([]string, 0, len(source))
+		for _, row := range source {
+			keys = append(keys, row.Uuid)
+		}
+		if err := tx.Delete(&orm.ManagedUser{},
+			"cluster_id = BINARY ? AND uuid IN ?", grant.Spec.SourceCluster, keys).Error; err != nil {
+			return fmt.Errorf("removing taken-over user rows: %w", err)
+		}
+		written := make([]string, 0, len(accounts))
+		for _, a := range accounts {
+			key, err := orm.WriteGrantedUserTombstone(tx, r.ClusterID, string(grant.UID),
+				grant.Spec.Namespace, a.username, a.host)
+			if err != nil {
+				return err
+			}
+			written = append(written, key)
+		}
+		decision.written = written
+		if len(skipped) > 0 {
+			slices.Sort(skipped)
+			decision.note = skippedNote(skipped)
+		}
+		return nil
+	})
+	return settled(decision, err, pending)
+}
+
+// skippedNote names the source rows a namespace-wide account takeover left
+// alone because they are not at host "%". It is bounded so the status message
+// stays inside its length limit.
+func skippedNote(skipped []string) string {
+	const room = 160
+	note := "skipped rows not at host %: "
+	for i, name := range skipped {
+		next := name
+		if i < len(skipped)-1 {
+			next += ", "
+		}
+		if len(note)+len(next)+16 > room {
+			return note + fmt.Sprintf("and %d more", len(skipped)-i)
+		}
+		note += next
 	}
-	return grantOutcome{written: written}
+	return note
 }
 
 // SetupWithManager sets up the controller with the Manager.

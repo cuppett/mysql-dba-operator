@@ -541,6 +541,74 @@ func OwnUserRow(gormDB *gorm.DB, clusterID, uuid string) (ManagedUser, bool, err
 	return row, true, nil
 }
 
+// LockDatabaseRowsForName locks and returns every ledger row for a database
+// name, from every cluster, with SELECT ... FOR UPDATE. Own-cluster rows are
+// verified. It is the one-transaction eligibility read the grant reconciler
+// takes before writing or replacing a reservation, so a reconcile cannot
+// claim the name between the check and the write. The ledger tables are InnoDB
+// (MigrateLedger makes them so), so the row locks hold.
+func LockDatabaseRowsForName(tx *gorm.DB, clusterID string, name string) ([]ManagedDatabase, error) {
+	var records []ManagedDatabase
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Find(&records, "LOWER(database_name) = LOWER(?)", name).Error; err != nil {
+		return nil, fmt.Errorf("locking the database ownership ledger rows for %q: %w", name, err)
+	}
+	for i := range records {
+		if records[i].ClusterId == clusterID {
+			VerifyDatabaseRow(&records[i], ServerIdentity(tx))
+		}
+	}
+	return records, nil
+}
+
+// LockUserRowsByName is LockDatabaseRowsForName for one account name at one
+// host.
+func LockUserRowsByName(tx *gorm.DB, clusterID string, name string, host string) ([]ManagedUser, error) {
+	var records []ManagedUser
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Find(&records, "LOWER(username) = LOWER(?) AND LOWER(host) = LOWER(?)", name, host).Error; err != nil {
+		return nil, fmt.Errorf("locking the user ownership ledger rows for %q: %w", name, err)
+	}
+	for i := range records {
+		if records[i].ClusterId == clusterID {
+			VerifyUserRow(&records[i], ServerIdentity(tx))
+		}
+	}
+	return records, nil
+}
+
+// LockDatabaseRowsInNamespace locks and returns every ledger row bound to a
+// namespace, of every kind and cluster, with SELECT ... FOR UPDATE. Own-cluster
+// rows are verified.
+func LockDatabaseRowsInNamespace(tx *gorm.DB, clusterID string, namespace string) ([]ManagedDatabase, error) {
+	var records []ManagedDatabase
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Find(&records, "namespace = ?", namespace).Error; err != nil {
+		return nil, fmt.Errorf("locking the database ownership ledger rows in namespace %q: %w", namespace, err)
+	}
+	for i := range records {
+		if records[i].Namespace == namespace && records[i].ClusterId == clusterID {
+			VerifyDatabaseRow(&records[i], ServerIdentity(tx))
+		}
+	}
+	return records, nil
+}
+
+// LockUserRowsInNamespace is LockDatabaseRowsInNamespace for accounts.
+func LockUserRowsInNamespace(tx *gorm.DB, clusterID string, namespace string) ([]ManagedUser, error) {
+	var records []ManagedUser
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Find(&records, "namespace = ?", namespace).Error; err != nil {
+		return nil, fmt.Errorf("locking the user ownership ledger rows in namespace %q: %w", namespace, err)
+	}
+	for i := range records {
+		if records[i].Namespace == namespace && records[i].ClusterId == clusterID {
+			VerifyUserRow(&records[i], ServerIdentity(tx))
+		}
+	}
+	return records, nil
+}
+
 // ServerNow reads the server's clock, NOW(3). Lease decisions compare a
 // row's lease_until against the server's time, never a cluster clock.
 func ServerNow(gormDB *gorm.DB) (time.Time, error) {
@@ -825,6 +893,13 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, l
 		}
 		if IsTombstoneKey(other.Uuid) {
 			claimed = append(claimed, other.Uuid)
+			if record.GrantUid == "" && other.GrantUid != "" {
+				// Carrying the reservation's grant_uid into the owner row
+				// keeps its provenance: a tenant claiming a granted
+				// reservation before the grant's status write lands leaves
+				// the grant recognisable as applied.
+				record.GrantUid = other.GrantUid
+			}
 			inherit(other)
 			continue
 		}
@@ -895,6 +970,9 @@ func RecordUser(gormDB *gorm.DB, clusterID string, record ManagedUser, leaseTime
 		}
 		if IsTombstoneKey(other.Uuid) {
 			claimed = append(claimed, other.Uuid)
+			if record.GrantUid == "" && other.GrantUid != "" {
+				record.GrantUid = other.GrantUid
+			}
 			inherit(other)
 			continue
 		}
@@ -1003,6 +1081,21 @@ func MigrateLedger(gormDB *gorm.DB, clusterID string) error {
 		query := "UPDATE " + DatabaseName + "." + table + " SET cluster_id = ? WHERE cluster_id = ''"
 		if err := gormDB.Exec(query, clusterID).Error; err != nil {
 			return fmt.Errorf("stamping the cluster id on %s: %w", table, err)
+		}
+	}
+	// The ledger's grant reconciler locks rows for one transaction, which
+	// needs the row locks to hold: make both ledger tables InnoDB. On a
+	// server whose default engine is already InnoDB this changes nothing.
+	for _, table := range []string{"managed_databases", "managed_users"} {
+		var engine string
+		if err := gormDB.Raw("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+			DatabaseName, table).Scan(&engine).Error; err != nil {
+			return fmt.Errorf("reading the engine of %s: %w", table, err)
+		}
+		if !strings.EqualFold(engine, "InnoDB") {
+			if err := gormDB.Exec("ALTER TABLE " + DatabaseName + "." + table + " ENGINE=InnoDB").Error; err != nil {
+				return fmt.Errorf("making %s InnoDB: %w", table, err)
+			}
 		}
 	}
 	// Rows written before the host column existed were all '%' accounts:
