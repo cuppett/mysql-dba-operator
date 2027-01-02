@@ -827,6 +827,7 @@ func checkUserNotAnotherClusters(gormDB *gorm.DB, clusterID, uuid string) error 
 	}
 	return nil
 }
+
 // row: every column but the uuid key, so a rewrite stores exactly the
 // signed values rather than restamping any of them.
 func databaseRowUpdates(record ManagedDatabase) clause.Set {

@@ -118,6 +118,7 @@ func TestOperatorRolesAreExactlyWhatItUses(t *testing.T) {
 			"/secrets watch",
 			"/configmaps create", "/configmaps get", "/configmaps list", "/configmaps patch",
 			"/configmaps update", "/configmaps watch",
+			"/events create", "/events patch",
 			"/namespaces get",
 			own + "adminconnections get", own + "adminconnections list", own + "adminconnections watch",
 			own + "adminconnections/status update",

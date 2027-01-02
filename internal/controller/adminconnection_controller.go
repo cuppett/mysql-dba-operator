@@ -50,8 +50,8 @@ import (
 // AdminConnectionReconciler reconciles a AdminConnection object
 type AdminConnectionReconciler struct {
 	client.Client
-	Log         logr.Logger
-	Scheme      *runtime.Scheme
+	Log    logr.Logger
+	Scheme *runtime.Scheme
 	// Connections is the shared connection cache, as for the other
 	// reconcilers.
 	Connections map[types.UID]*orm.ConnectionDefinition
