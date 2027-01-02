@@ -409,11 +409,13 @@ func signUserRow(row *ManagedUser, serverID string) error {
 // DatabasePayload is the canonical payload signed for a database row:
 // v2|<table>| followed by <len>:<value> fields joined with |, in a fixed
 // order. The length prefix is what makes cluster_id="a/b" unambiguous.
-// serverID is the AdminConnection's namespace/name: the identity of the
-// server whose ledger holds the row. One process-wide key signs every
-// AdminConnection, so without serverID a row copied from one server's
-// ledger to another's would still verify; with it, a row written for
-// another server fails verification.
+// serverID is the AdminConnection's namespace/name: which AdminConnection's
+// ledger the row belongs to. One process-wide key signs every
+// AdminConnection, so without serverID a row copied between two
+// AdminConnections on the same cluster would still verify; with it, a row
+// written for another AdminConnection fails verification. Server identity
+// is not a cluster discriminator: clusters are distinguished by
+// cluster_id, which is also in the payload.
 func DatabasePayload(row ManagedDatabase, serverID string) string {
 	return payload(TableDatabases,
 		row.Uuid, row.ClusterId, serverID, row.Namespace, row.Name, row.DatabaseName,
