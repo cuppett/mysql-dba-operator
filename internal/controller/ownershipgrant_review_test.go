@@ -300,10 +300,20 @@ var _ = Describe("OwnershipGrant review fixes (#217)", func() {
 		database := isolatedDatabase("verify-ledger", name)
 		cluster := newIsolatedCluster(database)
 		Expect(cluster.reconcile(database)).To(Succeed())
-		Expect(firstUntrustedRow(server)).To(BeEmpty())
+		// The ledger is shared with every other spec, so assert about this
+		// resource's row rather than requiring the whole ledger to be clean:
+		// a verified row must never be the one reported.
+		Expect(firstUntrustedRow(server)).ToNot(Equal(string(database.UID)))
 
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET signature = '' WHERE uuid = "+
 			quoteSQL(string(database.UID)))
-		Expect(firstUntrustedRow(server)).To(Equal(string(database.UID)))
+		// Reported by the whole-ledger check, and specifically untrusted when
+		// read back by identity.
+		Expect(firstUntrustedRow(server)).ToNot(BeEmpty())
+		found, ok, err := orm.OwnDatabaseRow(server, testClusterID, string(database.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(found.Trusted).To(BeFalse())
+		Expect(found.UntrustedReason).ToNot(BeEmpty())
 	})
 })
