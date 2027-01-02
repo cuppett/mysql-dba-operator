@@ -493,6 +493,33 @@ func TestNamespacedInstallLedgerKeyBootstrapAllowed(t *testing.T) {
 	}
 }
 
+// The CRD caps status.rows at 256 items: a status write over the cap is
+// rejected, which is why the grant reconciler truncates the list and
+// carries the total in the message instead.
+func TestOwnershipGrantStatusRowsCappedByTheCRD(t *testing.T) {
+	grant := &mysqlv2alpha1.OwnershipGrant{Spec: mysqlv2alpha1.OwnershipGrantSpec{
+		ServerRef:  mysqlv2alpha1.AdminConnectionRef{Namespace: "mysql-dba-operator-admin", Name: "db1"},
+		Namespace:  "tenant-a", Resource: mysqlv2alpha1.GrantResourceDatabase,
+		Name: "capped_db", Action: mysqlv2alpha1.GrantActionAdopt,
+	}}
+	grant.Name = "capped-rows"
+	if err := admin.Create(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Delete(ctx, grant) }()
+	grant.Status.Rows = make([]string, 257)
+	for i := range grant.Status.Rows {
+		grant.Status.Rows[i] = "row"
+	}
+	err := admin.Status().Update(ctx, grant)
+	if err == nil {
+		t.Fatal("status with 257 rows accepted, want the CRD MaxItems to reject it")
+	}
+	if !strings.Contains(err.Error(), "rows") {
+		t.Errorf("rejection %v does not name status.rows", err)
+	}
+}
+
 // The example's bindings name roles which exist.
 func TestExampleBindingsNameRoles(t *testing.T) {
 	for _, object := range shared {

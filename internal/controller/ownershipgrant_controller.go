@@ -134,6 +134,7 @@ func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	before := grant.Status.DeepCopy()
 	pending := func(message string) grantOutcome {
+		message = truncateStatusMessage(message)
 		grant.Status.Message = message
 		generation := grant.Generation
 		grant.Status.ObservedGeneration = &generation
@@ -208,17 +209,38 @@ func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return r.apply(ctx, grant, outcome.written, outcome.note)
 }
 
+// maxGrantStatusRows is the CRD's MaxItems on status.rows. A
+// namespace-wide takeover can write more reservations than that; the
+// status keeps the first maxGrantStatusRows and carries the total in the
+// message, so the grant still becomes Applied and its one-shot guard
+// engages.
+const maxGrantStatusRows = 256
+
+// truncateStatusMessage caps a status or condition message at the CRD's
+// MaxLength for status.message, so a long pending reason cannot fail the
+// write that would record it.
+func truncateStatusMessage(message string) string {
+	const limit = 256
+	runes := []rune(message)
+	if len(runes) <= limit {
+		return message
+	}
+	return string(runes[:limit-3]) + "..."
+}
+
 // apply records the grant as applied, once.
 func (r *OwnershipGrantReconciler) apply(ctx context.Context, grant *mysqlv2alpha1.OwnershipGrant,
 	rows []string, note string) (ctrl.Result, error) {
 
 	message := "Grant applied"
-	if note != "" {
-		message = "Grant applied; " + note
-		if len(message) > 250 {
-			message = message[:247] + "..."
-		}
+	if len(rows) > maxGrantStatusRows {
+		message = fmt.Sprintf("Grant applied; listing %d of %d reservations", maxGrantStatusRows, len(rows))
+		rows = rows[:maxGrantStatusRows]
 	}
+	if note != "" {
+		message += "; " + note
+	}
+	message = truncateStatusMessage(message)
 	now := metav1.Now()
 	grant.Status.AppliedAt = &now
 	grant.Status.Rows = rows

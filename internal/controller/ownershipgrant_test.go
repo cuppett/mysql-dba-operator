@@ -6,6 +6,10 @@ package controller
 // (Takeover), plus the refusal paths which leave the grant armed.
 
 import (
+	"fmt"
+	"strings"
+	"testing"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
@@ -571,6 +575,26 @@ var _ = Describe("Ownership grants (#217)", func() {
 		expectPending(cluster.fetchGrant(grant), "not allowed")
 	})
 
+	It("apply caps status.rows at 256 and carries the total in the message", func() {
+		cluster := newIsolatedCluster()
+		grant := addGrant(cluster, "many-rows", "grant-many-rows", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "many_db",
+			Action: mysqlv2alpha1.GrantActionAdopt,
+		})
+		rows := make([]string, 0, 257)
+		for i := 0; i < 257; i++ {
+			rows = append(rows, fmt.Sprintf("row-%d", i))
+		}
+		_, err := cluster.grants.apply(ctx, grant, rows, "")
+		Expect(err).ToNot(HaveOccurred())
+		stored := cluster.fetchGrant(grant)
+		expectApplied(stored)
+		Expect(stored.Status.Rows).To(HaveLen(maxGrantStatusRows))
+		Expect(stored.Status.Rows).To(Equal(rows[:maxGrantStatusRows]))
+		Expect(stored.Status.Message).To(ContainSubstring("listing 256 of 257 reservations"))
+	})
+
 	It("a named Takeover takes only the same-case name on a case-sensitive server", func() {
 		server := serverDB()
 		DeferCleanup(forgetOnServer, server, []string{"Shop", "shop"}, []string{})
@@ -658,3 +682,22 @@ var _ = Describe("OwnershipGrant admission (#217)", func() {
 		Expect(k8sClient.Update(ctx, fresh)).To(HaveOccurred())
 	})
 })
+
+func TestTruncateStatusMessage(t *testing.T) {
+	if got := truncateStatusMessage("short"); got != "short" {
+		t.Errorf("short message changed: %q", got)
+	}
+	exact := strings.Repeat("x", 256)
+	if got := truncateStatusMessage(exact); got != exact {
+		t.Errorf("256-rune message changed: %d runes", len([]rune(got)))
+	}
+	got := truncateStatusMessage(strings.Repeat("x", 300))
+	if len([]rune(got)) != 256 || !strings.HasSuffix(got, "...") {
+		t.Errorf("long message: got %d runes ending %q, want 256 ending ...", len([]rune(got)), got[len(got)-3:])
+	}
+	// A multi-byte rune at the cut is kept whole.
+	got = truncateStatusMessage(strings.Repeat("é", 300))
+	if len([]rune(got)) != 256 || !strings.HasSuffix(got, "...") {
+		t.Errorf("multi-byte message: got %d runes ending %q, want 256 ending ...", len([]rune(got)), got[len(got)-3:])
+	}
+}
