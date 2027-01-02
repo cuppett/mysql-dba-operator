@@ -187,8 +187,16 @@ so any cross-cluster fact must live in the ledger.
 ## Consequences
 
 - A DB-write-only principal cannot commandeer a name, drop another tenant's
-  object, or mint/kill a reservation through the operator. The operator's
+  object, or mint a reservation through the operator. The operator's
   actions are attributable to an admin-authored Kubernetes object.
+- Replay is not prevented by signatures alone. A once-valid signed row
+  re-inserted later still verifies: the payload pins `cluster_id` and
+  `namespace`, so the residual is a consumed reservation resurrected in
+  its own namespace after the name has legitimately moved. A plain
+  `DELETE` of a `ts:` row also releases a reservation outright. The real
+  fix is retired-row state kept in Kubernetes (which names have been
+  consumed or released, consulted on `Adopt`/`Takeover`); it is future
+  work, not this change.
 - The operator can no longer be tricked by an SQL `INSERT`; the runbook's
   brownfield adoption becomes "create an `OwnershipGrant`", and `docs/
   OPERATIONS.md` §1 changes accordingly.

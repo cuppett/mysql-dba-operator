@@ -225,6 +225,14 @@ first.
    described above; if it was dropped (`Delete`), the new object
    creates it fresh.
 
+After the move, delete the source `OwnershipGrant` and the moved
+resource's CR if the move was temporary, so no stale grant can fire
+again. A replayed reservation — a once-valid signed `ts:` row
+re-inserted after the name has legitimately moved — is removed the
+same way as any unwanted `ts:` row: the scoped `DELETE` in step 2
+above. Signatures cannot tell a replay from an original; retired-row
+state in Kubernetes is future work (see ADR-0023).
+
 ### 3. Releasing a name
 
 To unbind a tombstoned name from its namespace so that no namespace owns it in
