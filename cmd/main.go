@@ -153,6 +153,11 @@ func main() {
 	}
 
 	if configErr == nil {
+		// The ledger signer is loaded before any controller can write a row.
+		if err := ensureLedgerKeys(context.Background(), mgr.GetClient(), scope.OperatorNamespace); err != nil {
+			setupLog.Error(err, "unable to load the ledger signing key")
+			os.Exit(1)
+		}
 		// The cluster identity scopes every ownership row. With no flag it is
 		// the UID of kube-system, read straight from the API server (the cache
 		// has not started). A failure here is a setup failure, not the degraded
@@ -223,12 +228,23 @@ func setupControllers(mgr ctrl.Manager, scope namespaceScope, clusterID string,
 	}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	return (&controller.ConnectionReconciler{
+	if err := (&controller.ConnectionReconciler{
 		Client:            mgr.GetClient(),
 		Log:               ctrl.Log.WithName("controller").WithName("Connection"),
 		Scheme:            mgr.GetScheme(),
 		AdminNamespace:    scope.AdminNamespace,
 		OperatorNamespace: scope.OperatorNamespace,
+	}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	return (&controller.OwnershipGrantReconciler{
+		Client:            mgr.GetClient(),
+		Log:               ctrl.Log.WithName("controller").WithName("OwnershipGrant"),
+		Scheme:            mgr.GetScheme(),
+		Connections:       connectionCache,
+		AdminNamespace:    scope.AdminNamespace,
+		OperatorNamespace: scope.OperatorNamespace,
+		ClusterID:         clusterID,
 	}).SetupWithManager(mgr)
 }
 

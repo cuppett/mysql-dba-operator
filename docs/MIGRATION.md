@@ -48,7 +48,9 @@ v0.3.0 tightened the namespace trust boundary (ADR-0007, ADR-0008, ADR-0013):
 - **Ownership ledger scoping**: rows now carry `cluster_id` and are read and
   written scoped to it. `cluster_id` is `--cluster-id` when set, otherwise the
   UID of the `kube-system` namespace. Rebuilding a cluster changes that UID; pass
-  the previous value with `--cluster-id` to keep claiming rows it wrote. See
+  the previous value with `--cluster-id` to keep claiming rows it wrote, and
+  restore the signing key Secret. An `AdminConnection` may be re-created: the
+  server identity in the signature is its namespace/name. See
   [OPERATIONS.md](OPERATIONS.md#ownership-ledger-administration) for the
   cluster-scoped SQL.
 - **Reclaim policy (v0.3.0+)**: `spec.reclaimPolicy` and the AdminConnection's

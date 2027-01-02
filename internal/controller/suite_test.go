@@ -129,6 +129,16 @@ var _ = BeforeSuite(func() {
 
 	var connectionCache = make(map[types.UID]*orm.ConnectionDefinition)
 
+	// The ledger signer and verifier set every reconciler in the suite uses.
+	priv, err := orm.GenerateLedgerKey()
+	Expect(err).NotTo(HaveOccurred())
+	signer, err := orm.NewES256Signer(priv)
+	Expect(err).NotTo(HaveOccurred())
+	verifiers := orm.NewVerifierSet()
+	Expect(verifiers.Add(&priv.PublicKey)).To(Succeed())
+	orm.SetLedgerSigner(signer)
+	orm.SetLedgerVerifier(verifiers)
+
 	err = (&AdminConnectionReconciler{
 		Client:            mgr.GetClient(),
 		Scheme:            mgr.GetScheme(),
@@ -163,6 +173,16 @@ var _ = BeforeSuite(func() {
 		Scheme:            mgr.GetScheme(),
 		AdminNamespace:    adminNamespace,
 		OperatorNamespace: operatorNamespace,
+	}).SetupWithManager(mgr)
+	Expect(err).ToNot(HaveOccurred())
+
+	err = (&OwnershipGrantReconciler{
+		Client:            mgr.GetClient(),
+		Scheme:            mgr.GetScheme(),
+		Connections:       connectionCache,
+		AdminNamespace:    adminNamespace,
+		OperatorNamespace: operatorNamespace,
+		ClusterID:         testClusterID,
 	}).SetupWithManager(mgr)
 	Expect(err).ToNot(HaveOccurred())
 

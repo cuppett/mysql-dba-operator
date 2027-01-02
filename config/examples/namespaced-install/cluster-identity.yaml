@@ -1,0 +1,25 @@
+# With no --cluster-id, the cluster identity defaults to the UID of the
+# kube-system namespace, read once at startup straight from the API server
+# (cmd/main.go). This binding grants exactly that read and nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mysql-dba-operator-cluster-identity
+rules:
+- apiGroups: [""]
+  resources: ["namespaces"]
+  resourceNames: ["kube-system"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mysql-dba-operator-cluster-identity
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mysql-dba-operator-cluster-identity
+subjects:
+- kind: ServiceAccount
+  name: mysql-dba-operator-controller-manager
+  namespace: mysql-dba-operator-system

@@ -146,8 +146,13 @@ kustomize build config/examples/shared-cluster | kubectl apply -f -
 With `config/default` the operator's role is bound cluster-wide, so it can read
 every Secret in the cluster. [`config/examples/namespaced-install`](../config/examples/namespaced-install/)
 instead binds `manager-role` with a `RoleBinding` in the admin namespace and in
-each served namespace, and passes `--watch-namespaces`. In its own namespace the
-operator has only the leader election `Role`.
+each served namespace, and passes `--watch-namespaces`. In its own namespace
+the operator has the leader election `Role` and a ledger-key reader `Role`:
+`get` on the two ledger-key Secrets by name, plus `create` and `update` on
+Secrets so first start can create them. `OwnershipGrant` is cluster-scoped,
+so the grant controller gets its own narrow `ClusterRole` (`get`, `list`,
+`watch` and status `update` only), and the `kube-system` read for the cluster
+identity gets another narrow `ClusterRole` (`get` on `kube-system` only).
 
 ```bash
 kustomize build config/examples/namespaced-install | kubectl apply -f -

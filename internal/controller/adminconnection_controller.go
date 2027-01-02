@@ -35,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -49,9 +50,14 @@ import (
 // AdminConnectionReconciler reconciles a AdminConnection object
 type AdminConnectionReconciler struct {
 	client.Client
-	Log         logr.Logger
-	Scheme      *runtime.Scheme
+	Log    logr.Logger
+	Scheme *runtime.Scheme
+	// Connections is the shared connection cache, as for the other
+	// reconcilers.
 	Connections map[types.UID]*orm.ConnectionDefinition
+	// Recorder emits an Event when the whole-ledger check finds an untrusted
+	// row; nil disables Events.
+	Recorder events.EventRecorder
 	// RateLimiter spaces out retries; nil means no further apart than
 	// recheckInterval.
 	RateLimiter workqueue.TypedRateLimiter[reconcile.Request]
@@ -109,7 +115,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	// Deferred first, so it sees the outcome of saving the status.
-	defer func() { result = recheck(result, err, instance, r.RecheckInterval) }()
+	defer func() { result = recheck(result, err, instance, r.RecheckInterval, false) }()
 
 	// Whatever happens, save what was found, if it is news. A write is an event
 	// which reconciles this object again, and every Database and DatabaseUser
@@ -123,6 +129,21 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		instance.Status.SyncTime = &now
 		err = goerrors.Join(err, r.Status().Update(ctx, instance))
 	}()
+
+	// leaseTimeout is parsed and validated here; owner rows are stamped with
+	// it as they are written, and renewed at half-life. A value under the
+	// minimum is a stable refusal.
+	if _, leaseErr := instance.LeaseTimeout(); leaseErr != nil {
+		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
+			Type:               mysqlv2alpha1.AdminConnectionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             mysqlv2alpha1.AdminConnectionReasonLeaseTimeoutInvalid,
+			Message:            leaseErr.Error(),
+			ObservedGeneration: instance.Generation,
+		})
+		instance.Status.Message = "Invalid leaseTimeout"
+		return ctrl.Result{}, nil
+	}
 
 	// Resolve the endpoint before dialing, so a ConfigMap that cannot be read
 	// is reported as such and never dialed with a fallback address.
@@ -196,6 +217,22 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		Message:            instance.Status.Message,
 		ObservedGeneration: instance.Generation,
 	})
+
+	// The whole-ledger check is the one place LedgerVerifiable is decided:
+	// every row on this server is checked, and one untrusted-own row holds
+	// the condition False naming it. A resource's own reconcile verifies
+	// only its own rows and never writes this condition.
+	untrusted, ledgerErr := verifyLedger(ctx, db, r.ClusterID, r.Client)
+	if ledgerErr != nil {
+		// Neither verified nor a finding: the condition keeps its last
+		// truth, and the error requeues the check with backoff.
+		return ctrl.Result{}, ledgerErr
+	}
+	if untrusted != nil && r.Recorder != nil {
+		r.Recorder.Eventf(instance, nil, "Warning", "UntrustedLedgerRow", "UntrustedLedgerRow",
+			"Untrusted ledger row %s (%s, %s): %s", untrusted.Uuid, untrusted.Table, untrusted.Name, untrusted.Reason)
+	}
+	applyLedgerTrust(instance, untrusted)
 	return ctrl.Result{}, nil
 }
 
@@ -319,6 +356,9 @@ func (r *AdminConnectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.ClusterID == "" {
 		return errNoClusterID
+	}
+	if recorder := mgr.GetEventRecorder("AdminConnection"); recorder != nil {
+		r.Recorder = recorder
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.AdminConnection{}).

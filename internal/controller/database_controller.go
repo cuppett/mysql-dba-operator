@@ -36,6 +36,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +56,8 @@ type DatabaseReconciler struct {
 	Log         logr.Logger
 	Scheme      *runtime.Scheme
 	Connections map[types.UID]*orm.ConnectionDefinition
+	// Recorder emits an Event per untrusted ledger row; nil disables Events.
+	Recorder events.EventRecorder
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
@@ -143,8 +146,49 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 	}
 	loop.stored = loop.instance.Status.DeepCopy()
 	loop.name = loop.instance.EffectiveName()
-	// However the pass ends from here on.
-	defer func() { result = recheck(result, err, loop.instance, r.RecheckInterval) }()
+	// However the pass ends from here on. An untrusted ledger row blocks
+	// the name: report it and end without error so the pass requeues on
+	// the recheck interval instead of retrying hot.
+	defer func() {
+		// Renew this resource's due leases whatever the pass did: the
+		// renewal helpers only touch rows that already exist and
+		// verify, so a failing ALTER must not let the lease lapse
+		// while the object is still owned. A deleting resource is left
+		// to its finalizer, which tombstones or removes its rows.
+		renewed := false
+		if loop.db != nil && loop.adminConnection != nil &&
+			loop.instance.GetDeletionTimestamp() == nil {
+			timeout, timeoutErr := leaseTimeoutFor(loop.adminConnection)
+			if timeoutErr != nil {
+				// An unresolvable leaseTimeout is a reportable failure: do
+				// not renew with a guessed default, and do not let the
+				// object keep changing silently while the lease lapses.
+				err = goerrors.Join(err, fmt.Errorf("reading leaseTimeout for owner row renewal: %w", timeoutErr))
+			} else if renewErr := renewDatabaseLeases(loop.db, loop.clusterID,
+				string(loop.instance.UID), timeout); renewErr != nil {
+				err = goerrors.Join(err, renewErr)
+			} else {
+				renewed = true
+			}
+		}
+		if untrusted, remaining := splitUntrustedRow(err); untrusted != nil {
+			if remaining != nil {
+				// An untrusted row must not hide a real failure: keep
+				// the other parts of the error so backoff applies.
+				r.Log.Error(err, "Ledger row is untrusted alongside other errors")
+			}
+			reportUntrusted(r.Recorder, loop.instance, untrusted)
+			if loop.instance.GetDeletionTimestamp() == nil {
+				// A live resource requeues on the recheck interval instead
+				// of retrying hot, unless the pass also failed: then the
+				// remaining error stays and backoff applies. On
+				// deletion the error stays, so the finalizer retries
+				// with backoff rather than dropping it.
+				err = remaining
+			}
+		}
+		result = recheck(result, err, loop.instance, leaseAwareInterval(r.RecheckInterval, loop.adminConnection), renewed)
+	}()
 
 	// Getting admin connection
 	var adminErr error
@@ -382,7 +426,7 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 		return true
 	}
 
-	record := func(status metav1.ConditionStatus, reason string, message string) bool {
+	setCondition := func(status metav1.ConditionStatus, reason string, message string) bool {
 		meta.SetStatusCondition(&database.Status.Conditions, metav1.Condition{
 			Type:               mysqlv2alpha1.DatabaseValid,
 			Status:             status,
@@ -393,25 +437,25 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 		return status == metav1.ConditionTrue
 	}
 	valid := func() bool {
-		return record(metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonValidationSucceeded,
+		return setCondition(metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonValidationSucceeded,
 			"Charset and collation combination valid for this server.")
 	}
 
 	server := &adminConnection.Status
 	if len(server.AvailableCharsets) == 0 {
 		// The admin connection has not (yet) reported server capabilities.
-		return record(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonAdminConnectionNotReady,
+		return setCondition(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonAdminConnectionNotReady,
 			"Waiting for the AdminConnection to report server character set capabilities.")
 	}
 
 	charset, collation := effectiveCharset(&database.Spec, server)
 	if charset == "" {
-		return record(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCollationNotSupported,
+		return setCondition(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCollationNotSupported,
 			"Collation not valid for this server.")
 	}
 	found := charsetNamed(server, charset)
 	if found == nil {
-		return record(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCharsetNotSupported,
+		return setCondition(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCharsetNotSupported,
 			"Charset not valid for this server.")
 	}
 
@@ -421,13 +465,13 @@ func (r *DatabaseReconciler) validateCharsetCollation(loop *DatabaseLoopContext)
 	case collation == found.DefaultCollation:
 		return valid()
 	case listsCollation(found, collation):
-		return record(metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonCollationNotDefault,
+		return setCondition(metav1.ConditionTrue, mysqlv2alpha1.DatabaseReasonCollationNotDefault,
 			"Collation not the default for this charset.")
 	// Nor need the server's own default be listed or marked as a default.
 	case charset == server.CharacterSet && collation == server.Collation:
 		return valid()
 	default:
-		return record(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCollationNotSupported,
+		return setCondition(metav1.ConditionFalse, mysqlv2alpha1.DatabaseReasonCollationNotSupported,
 			"Charset and collation combination not valid for this server.")
 	}
 }
@@ -660,6 +704,9 @@ func creationNoted(loop *DatabaseLoopContext) (bool, error) {
 		return false, err
 	}
 	note, ok := rows[key]
+	if ok && !note.Trusted {
+		return false, untrustedError(orm.TableDatabases, note.Uuid, note.ClusterId, note.DatabaseName, note.UntrustedReason)
+	}
 	return ok && note.DatabaseName == loop.name && note.Name == loop.instance.Name &&
 		note.Namespace == loop.instance.Namespace, nil
 }
@@ -685,6 +732,9 @@ func (r *DatabaseReconciler) dropPending(loop *DatabaseLoopContext) error {
 		return err
 	}
 	for _, claim := range claims {
+		if naming.SameName(claim.DatabaseName, loop.name) && !claim.Trusted {
+			return untrustedError(orm.TableDatabases, claim.Uuid, claim.ClusterId, claim.DatabaseName, claim.UntrustedReason)
+		}
 		if claim.Uuid != orm.CreateKey(string(loop.instance.UID)) &&
 			naming.SameName(claim.DatabaseName, loop.name) {
 			return nil
@@ -712,12 +762,16 @@ func (r *DatabaseReconciler) writeDatabaseRow(loop *DatabaseLoopContext, key str
 	if err != nil {
 		return err
 	}
+	timeout, err := leaseTimeoutFor(loop.adminConnection)
+	if err != nil {
+		return err
+	}
 	return orm.RecordDatabase(loop.db, loop.clusterID, orm.ManagedDatabase{
 		Uuid:         key,
 		Namespace:    loop.instance.Namespace,
 		Name:         loop.instance.Name,
 		DatabaseName: loop.name,
-	}, func(name string) bool {
+	}, timeout, func(name string) bool {
 		return naming.SameName(name, loop.name)
 	}, own)
 }
@@ -804,6 +858,9 @@ func (r *DatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.ClusterID == "" {
 		return errNoClusterID
+	}
+	if recorder := mgr.GetEventRecorder("Database"); recorder != nil {
+		r.Recorder = recorder
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.Database{}).

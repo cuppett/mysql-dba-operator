@@ -198,6 +198,18 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
+              leaseTimeout:
+                default: 24h
+                description: |-
+                  leaseTimeout is how long an ownership row keeps its claim without a
+                  renewal from its owner. Default 24h, minimum 10s. Owner rows are
+                  stamped server UTC_TIMESTAMP(3) + leaseTimeout and renewed at half-life.
+                maxLength: 32
+                minLength: 2
+                type: string
+                x-kubernetes-validations:
+                - message: leaseTimeout must be a duration such as 24h, 60m or 60s
+                  rule: self.matches('^([0-9]+(h|m|s))+$')
               port:
                 description: |-
                   port is the TCP port of the database server. When unset, 3306 is used.

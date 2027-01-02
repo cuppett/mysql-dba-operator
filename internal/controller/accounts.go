@@ -72,7 +72,16 @@ func readUserLedger(loop *UserLoopContext) (userLedger, error) {
 			!strings.EqualFold(row.Host, loop.host) {
 			return ""
 		}
+		if !row.Trusted {
+			// Handled by the caller through the recorded error below.
+			return ""
+		}
 		return row.Username
+	}
+	for _, row := range rows {
+		if !row.Trusted {
+			return ledger, untrustedError(orm.TableUsers, row.Uuid, row.ClusterId, row.Username, row.UntrustedReason)
+		}
 	}
 	ledger.recorded = name(uid)
 	ledger.creating = name(orm.CreateKey(uid))
@@ -94,14 +103,24 @@ func userRow(loop *UserLoopContext, key string, username string) orm.ManagedUser
 // Call it only once the user has just been created or renamed to that name, or
 // is proven to be its own.
 func recordUser(loop *UserLoopContext, username string) error {
+	timeout, err := leaseTimeoutFor(loop.adminConnection)
+	if err != nil {
+		return err
+	}
 	uid := string(loop.instance.UID)
-	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, uid, username), orm.CreateKey(uid), orm.RenameKey(uid))
+	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, uid, username), timeout,
+		orm.CreateKey(uid), orm.RenameKey(uid))
 }
 
 // noteStep writes, under key, the name a step is about to give an account.
 // Call it only while no account has that name.
 func noteStep(loop *UserLoopContext, key string, username string) error {
-	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, key, username), string(loop.instance.UID))
+	timeout, err := leaseTimeoutFor(loop.adminConnection)
+	if err != nil {
+		return err
+	}
+	return orm.RecordUser(loop.db, loop.clusterID, userRow(loop, key, username), timeout,
+		string(loop.instance.UID))
 }
 
 // otherUserClaim reports whether another resource's row names the account.
@@ -112,9 +131,13 @@ func otherUserClaim(loop *UserLoopContext, username string) (bool, error) {
 	}
 	uid := string(loop.instance.UID)
 	for _, record := range records {
-		if record.Username == username && strings.EqualFold(record.Host, loop.host) && record.Uuid != uid &&
-			record.Uuid != orm.CreateKey(uid) && record.Uuid != orm.RenameKey(uid) {
-			return true, nil
+		if record.Username == username && strings.EqualFold(record.Host, loop.host) {
+			if !record.Trusted {
+				return false, untrustedError(orm.TableUsers, record.Uuid, record.ClusterId, record.Username, record.UntrustedReason)
+			}
+			if record.Uuid != uid && record.Uuid != orm.CreateKey(uid) && record.Uuid != orm.RenameKey(uid) {
+				return true, nil
+			}
 		}
 	}
 	return false, nil
@@ -132,7 +155,7 @@ func couldBeOwn(loop *UserLoopContext, username string) (bool, error) {
 	}
 	// A tombstone of another cluster keeps the account, as in
 	// nameFree: an interrupted step here does not claim it.
-	foreign, err := orm.UserTombstoneClaims(loop.db, username, loop.host)
+	foreign, err := orm.UserTombstoneClaims(loop.db, loop.clusterID, username, loop.host)
 	if err != nil {
 		return false, err
 	}
@@ -358,6 +381,9 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 		note.Name != loop.instance.Name || note.Namespace != loop.instance.Namespace {
 		return false, nil
 	}
+	if !note.Trusted {
+		return false, untrustedError(orm.TableDatabases, note.Uuid, note.ClusterId, note.DatabaseName, note.UntrustedReason)
+	}
 	schema, err := orm.DatabaseExists(loop.db, loop.name)
 	if err != nil || schema == nil {
 		return false, err
@@ -370,7 +396,7 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 	// A tombstone of another cluster keeps the name: an interrupted
 	// creation here does not claim a database another cluster
 	// released.
-	foreign, err := orm.DatabaseTombstoneClaims(loop.db, loop.name)
+	foreign, err := orm.DatabaseTombstoneClaims(loop.db, loop.clusterID, loop.name)
 	if err != nil {
 		return false, err
 	}
@@ -388,6 +414,9 @@ func (r *DatabaseReconciler) ownDatabase(loop *DatabaseLoopContext) (bool, error
 		return false, err
 	}
 	for _, claim := range claims {
+		if naming.SameName(claim.DatabaseName, loop.name) && !claim.Trusted {
+			return false, untrustedError(orm.TableDatabases, claim.Uuid, claim.ClusterId, claim.DatabaseName, claim.UntrustedReason)
+		}
 		if claim.Uuid != orm.CreateKey(uid) && naming.SameName(claim.DatabaseName, loop.name) {
 			own = false
 		}

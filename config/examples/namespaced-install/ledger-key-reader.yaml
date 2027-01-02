@@ -1,0 +1,46 @@
+# The operator reads its ledger-key Secrets in its own namespace at startup
+# (cmd/ledgerkey.go), by name only: get on the two Secrets, so binding this
+# Role does not let the manager read any other Secret there. On first start
+# ensureLedgerKeys must also create both Secrets and update the verifiers
+# Secret to add the current key. Create cannot be limited by resourceNames
+# (the object does not exist yet), so create stays namespace-wide; update
+# is scoped to the verifiers Secret, the only one the operator ever updates.
+# It is separate from
+# manager-role, which this example binds only in the admin and watched
+# namespaces. The namespaces are set here explicitly, as the example's
+# kustomization adds resources to config/default's set after its namespace
+# transform.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mysql-dba-operator-ledger-key-reader
+  namespace: mysql-dba-operator-system
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames:
+  - mysql-dba-operator-ledger-key
+  - mysql-dba-operator-ledger-verifiers
+  verbs: ["get"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames:
+  - mysql-dba-operator-ledger-verifiers
+  verbs: ["update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mysql-dba-operator-ledger-key-reader
+  namespace: mysql-dba-operator-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mysql-dba-operator-ledger-key-reader
+subjects:
+- kind: ServiceAccount
+  name: mysql-dba-operator-controller-manager
+  namespace: mysql-dba-operator-system

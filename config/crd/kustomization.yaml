@@ -6,6 +6,7 @@ resources:
 - bases/mysql.apps.cuppett.dev_databases.yaml
 - bases/mysql.apps.cuppett.dev_databaseusers.yaml
 - bases/mysql.apps.cuppett.dev_adminconnections.yaml
+- bases/mysql.apps.cuppett.dev_ownershipgrants.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 # the following config is for teaching kustomize how to do kustomization for CRDs.

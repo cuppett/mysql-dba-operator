@@ -32,6 +32,7 @@ import (
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/recorder"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -268,6 +269,8 @@ func (m *eventWatchingManager) Add(r manager.Runnable) error {
 func (m *eventWatchingManager) GetScheme() *runtime.Scheme { return scheme.Scheme }
 
 func (m *eventWatchingManager) GetLogger() logr.Logger { return logr.Discard() }
+
+func (m *eventWatchingManager) GetEventRecorder(string) recorder.EventRecorder { return nil }
 
 func (m *eventWatchingManager) GetControllerOptions() config.Controller {
 	skip := true

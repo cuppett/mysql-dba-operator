@@ -49,7 +49,12 @@ var _ = Describe("DatabaseUser", func() {
 			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 			Expect(err).ToNot(HaveOccurred())
 
-			Expect(ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)).To(BeTrue())
+			// Poll: the row is signed in a single upsert and leases are
+			// stamped at write, so ownership converges without an unsigned
+			// window.
+			Eventually(func() (bool, error) {
+				return ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)
+			}).WithContext(ctx).Should(BeTrue())
 
 		}, NodeTimeout(time.Second*30))
 
@@ -124,7 +129,12 @@ var _ = Describe("DatabaseUser", func() {
 			// invariant is that the user exists and is owned, checked above.
 			Expect(databaseUser.Status.Message).To(Or(Equal("Created user"), Equal("User altered")))
 
-			Expect(ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)).To(BeTrue())
+			// Poll: the row is signed in a single upsert and leases are
+			// stamped at write, so ownership converges without an unsigned
+			// window.
+			Eventually(func() (bool, error) {
+				return ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)
+			}).WithContext(ctx).Should(BeTrue())
 
 		}, NodeTimeout(time.Second*30))
 
@@ -244,7 +254,12 @@ var _ = Describe("DatabaseUser", func() {
 				return len(databaseUser.Status.Grants)
 			}).WithContext(ctx).Should(Equal(1))
 
-			Expect(ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)).To(BeTrue())
+			// Poll: the row is signed in a single upsert and leases are
+			// stamped at write, so ownership converges without an unsigned
+			// window.
+			Eventually(func() (bool, error) {
+				return ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)
+			}).WithContext(ctx).Should(BeTrue())
 
 		}, NodeTimeout(time.Second*30))
 	})

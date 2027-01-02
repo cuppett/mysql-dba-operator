@@ -74,12 +74,14 @@ func (c *isolatedCluster) stopAfter(prefix string) {
 	})).To(Succeed())
 }
 
-// stopAfterRecord stops the operator once the ledger row has been updated.
+// stopAfterRecord stops the operator once the ledger row has been
+// recorded. A record write is one signed upsert, so the stop waits for
+// that statement for the key to land.
 func (c *isolatedCluster) stopAfterRecord(key string) {
 	GinkgoHelper()
 	stop := c.stops(nil)
-	Expect(c.db.Callback().Update().After("gorm:update").Register("test:after", func(tx *gorm.DB) {
-		if rowKey(tx.Statement) == key && tx.Error == nil && tx.RowsAffected > 0 {
+	Expect(c.db.Callback().Create().After("gorm:create").Register("test:after", func(tx *gorm.DB) {
+		if tx.Error == nil && rowKey(tx.Statement) == key {
 			stop()
 		}
 	})).To(Succeed())
@@ -114,6 +116,7 @@ func (c *isolatedCluster) restart() {
 	recoverStatements(c.db)
 	Expect(c.db.Callback().Raw().Remove("test:after")).To(Succeed())
 	Expect(c.db.Callback().Update().Remove("test:after")).To(Succeed())
+	Expect(c.db.Callback().Create().Remove("test:after")).To(Succeed())
 	Expect(c.db.Callback().Create().Remove("test:record")).To(Succeed())
 	Expect(c.db.Callback().Update().Remove("test:record")).To(Succeed())
 	c.statusDown = false

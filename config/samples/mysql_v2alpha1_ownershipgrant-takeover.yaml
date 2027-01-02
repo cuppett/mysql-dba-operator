@@ -1,0 +1,13 @@
+apiVersion: mysql.apps.cuppett.dev/v2alpha1
+kind: OwnershipGrant
+metadata:
+  name: takeover-sample
+spec:
+  serverRef:
+    namespace: mysql-dba-operator-admin
+    name: admin-connection-sample
+  namespace: sample-tenant
+  resource: DatabaseUser
+  name: sample-user
+  action: Takeover
+  sourceCluster: 11111111-2222-3333-4444-555555555555

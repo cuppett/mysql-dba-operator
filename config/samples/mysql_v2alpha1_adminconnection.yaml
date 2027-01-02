@@ -13,3 +13,5 @@ spec:
     secretKeyRef:
       name: admin-credentials
       key: password
+  # leaseTimeout defaults to 24h; values under 10s are refused.
+  leaseTimeout: "24h"

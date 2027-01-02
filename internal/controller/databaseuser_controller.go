@@ -42,6 +42,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -58,6 +59,8 @@ type DatabaseUserReconciler struct {
 	Log         logr.Logger
 	Scheme      *runtime.Scheme
 	Connections map[types.UID]*orm.ConnectionDefinition
+	// Recorder emits an Event per untrusted ledger row; nil disables Events.
+	Recorder events.EventRecorder
 	// AdminNamespace holds the AdminConnections other namespaces may be
 	// allowed to use.
 	AdminNamespace string
@@ -162,8 +165,49 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	loop.stored = loop.instance.Status.DeepCopy()
 	loop.username = loop.instance.EffectiveUsername()
 	loop.host = loop.instance.EffectiveHost()
-	// However the pass ends from here on.
-	defer func() { result = recheck(result, err, loop.instance, r.RecheckInterval) }()
+	// However the pass ends from here on. An untrusted ledger row blocks
+	// the name: report it and end without error so the pass requeues on
+	// the recheck interval instead of retrying hot.
+	defer func() {
+		// Renew this resource's due leases whatever the pass did, as
+		// for Database: the renewal helpers only touch rows that
+		// already exist and verify, so a failing ALTER must not let
+		// the lease lapse while the object is still owned. A deleting
+		// resource is left to its finalizer, which tombstones or
+		// removes its rows.
+		renewed := false
+		if loop.db != nil && loop.adminConnection != nil &&
+			loop.instance.GetDeletionTimestamp() == nil {
+			timeout, timeoutErr := leaseTimeoutFor(loop.adminConnection)
+			if timeoutErr != nil {
+				// As for Database: report it rather than renew with a
+				// guessed default while the object keeps changing.
+				err = goerrors.Join(err, fmt.Errorf("reading leaseTimeout for owner row renewal: %w", timeoutErr))
+			} else if renewErr := renewUserLeases(loop.db, loop.clusterID,
+				string(loop.instance.UID), timeout); renewErr != nil {
+				err = goerrors.Join(err, renewErr)
+			} else {
+				renewed = true
+			}
+		}
+		if untrusted, remaining := splitUntrustedRow(err); untrusted != nil {
+			if remaining != nil {
+				// As for Database: an untrusted row must not hide a
+				// real failure, so the other parts of the error stay
+				// and backoff applies.
+				r.Log.Error(err, "Ledger row is untrusted alongside other errors")
+			}
+			reportUntrusted(r.Recorder, loop.instance, untrusted)
+			if loop.instance.GetDeletionTimestamp() == nil {
+				// As for Database: a live resource requeues on the recheck
+				// interval only when the untrusted row was the sole
+				// error; on deletion the error stays so the finalizer
+				// retries with backoff.
+				err = remaining
+			}
+		}
+		result = recheck(result, err, loop.instance, leaseAwareInterval(r.RecheckInterval, loop.adminConnection), renewed)
+	}()
 
 	// Getting admin connection
 	var adminErr error
@@ -962,6 +1006,9 @@ func (r *DatabaseUserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if r.ClusterID == "" {
 		return errNoClusterID
+	}
+	if recorder := mgr.GetEventRecorder("DatabaseUser"); recorder != nil {
+		r.Recorder = recorder
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&mysqlv2alpha1.DatabaseUser{}).

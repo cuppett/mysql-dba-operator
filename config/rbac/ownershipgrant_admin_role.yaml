@@ -1,0 +1,29 @@
+# For cluster administrators: full management of OwnershipGrant. A grant
+# authorizes the operator to admit a ledger row it did not write or to
+# replace another cluster's row, so it must be creatable by nobody a
+# tenant controls. Bind it cluster-wide only to people who may authorize
+# ownership changes; the manager role gets get/list/watch and
+# status update only, never create, update or delete.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ownershipgrant-admin-role
+rules:
+- apiGroups:
+  - mysql.apps.cuppett.dev
+  resources:
+  - ownershipgrants
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - mysql.apps.cuppett.dev
+  resources:
+  - ownershipgrants/status
+  verbs:
+  - get

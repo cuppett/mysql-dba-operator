@@ -268,6 +268,11 @@ func (c *separateCluster) start(setup managerSetup) *runningManager {
 		AdminNamespace: setup.adminNamespace, OperatorNamespace: operatorNamespace,
 		RateLimiter: limiter(), RecheckInterval: setup.recheck,
 	}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&OwnershipGrantReconciler{
+		Client: given("OwnershipGrant"), Scheme: mgr.GetScheme(), Connections: connections,
+		AdminNamespace: setup.adminNamespace, OperatorNamespace: operatorNamespace,
+		ClusterID: clusterID, RateLimiter: limiter(), RecheckInterval: setup.recheck, Limits: setup.limits,
+	}).SetupWithManager(mgr)).To(Succeed())
 
 	running, cancelManager := context.WithCancel(ctx)
 	finished := make(chan struct{})

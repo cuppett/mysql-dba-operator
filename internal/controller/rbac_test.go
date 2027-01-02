@@ -72,6 +72,32 @@ func bindManagerRole(user string, namespaces ...string) {
 	}
 }
 
+// bindGrantRole gives a user exactly the cluster-scoped permissions the
+// OwnershipGrant controller needs, cluster-wide. OwnershipGrants are
+// cluster-scoped, so a RoleBinding in one namespace cannot reach them:
+// a scoped deployment needs this one binding beside the namespace ones.
+func bindGrantRole(user string) {
+	GinkgoHelper()
+	role := &rbacv1.ClusterRole{
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{mysqlv2alpha1.GroupVersion.Group}, Resources: []string{"ownershipgrants"},
+				Verbs: []string{"get", "list", "watch"}},
+			{APIGroups: []string{mysqlv2alpha1.GroupVersion.Group}, Resources: []string{"ownershipgrants/status"},
+				Verbs: []string{"update"}},
+		},
+	}
+	role.Name = "ownershipgrants-manager"
+	Expect(k8sClient.Create(ctx, role)).To(Succeed())
+	DeferCleanup(deleteAndWait, role)
+	binding := &rbacv1.ClusterRoleBinding{
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name},
+	}
+	binding.Name = user + "-grants"
+	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+	DeferCleanup(deleteAndWait, binding)
+}
+
 var _ = Describe("The operator's role", func() {
 
 	DescribeTable("is enough for what the operator does",
@@ -92,6 +118,7 @@ var _ = Describe("The operator's role", func() {
 			setup := managerSetup{config: account.Config(), adminNamespace: admin}
 			if scoped {
 				bindManagerRole(operator+"-"+prefix, admin, tenant)
+				bindGrantRole(operator + "-" + prefix)
 				setup.watchNamespaces = []string{tenant}
 			} else {
 				bindManagerRole(operator + "-" + prefix)

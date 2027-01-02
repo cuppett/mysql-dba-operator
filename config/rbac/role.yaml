@@ -25,10 +25,19 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - ""
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
   - mysql.apps.cuppett.dev
   resources:
   - adminconnections
   - connections
+  - ownershipgrants
   verbs:
   - get
   - list
@@ -43,6 +52,7 @@ rules:
   - databases/status
   - databaseusers/finalizers
   - databaseusers/status
+  - ownershipgrants/status
   verbs:
   - update
 - apiGroups:
