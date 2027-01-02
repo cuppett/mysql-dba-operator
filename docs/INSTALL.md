@@ -21,7 +21,7 @@ Apply the release's OLM install manifest, which creates both namespaces, an
 `OwnNamespace` OperatorGroup, a `CatalogSource` and a `Subscription`:
 
 ```bash
-oc apply -f https://github.com/cuppett/mysql-dba-operator/releases/download/v0.4.0/mysql-dba-operator-olm-install.yaml
+oc apply -f https://github.com/cuppett/mysql-dba-operator/releases/download/v0.5.0/mysql-dba-operator-olm-install.yaml
 ```
 
 Approve the install plan (`installPlanApproval: Manual`), then confirm the CSV
@@ -42,9 +42,9 @@ Render and apply the default install from this repository (or apply the
 release's rendered manifest):
 
 ```bash
-make deploy IMG=ghcr.io/cuppett/mysql-dba-operator:v0.4.0
+make deploy IMG=ghcr.io/cuppett/mysql-dba-operator:v0.5.0
 # or
-kubectl apply -f https://github.com/cuppett/mysql-dba-operator/releases/download/v0.4.0/mysql-dba-operator-install.yaml
+kubectl apply -f https://github.com/cuppett/mysql-dba-operator/releases/download/v0.5.0/mysql-dba-operator-install.yaml
 ```
 
 The default kustomization creates both namespaces, the CRDs, the manager RBAC
