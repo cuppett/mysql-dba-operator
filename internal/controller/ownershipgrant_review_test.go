@@ -12,6 +12,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -237,21 +239,23 @@ var _ = Describe("OwnershipGrant review fixes (#217)", func() {
 		Expect(rows).To(HaveKey("review-host-uid"))
 	})
 
-	It("concurrent grant reconciles write the reservation once and apply once", func() {
+	It("two grants racing the same name apply once and write the reservation once", func() {
 		server := serverDB()
 		const name = "concurrent-grant_db"
 		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
 		createTable(server, name)
 
-		database := isolatedDatabase("concurrent-grant", name)
-		cluster := newIsolatedCluster(database)
-		grant1 := addGrant(cluster, "concurrent-1", "grant-concurrent-1", mysqlv2alpha1.OwnershipGrantSpec{
+		cluster := newIsolatedCluster()
+		spec := mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
 			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: name,
 			Action: mysqlv2alpha1.GrantActionAdopt,
-		})
-		// Two grant reconcilers over the same ledger: one wins, the other
-		// sees the row already there and pends (or applies), never doubles.
+		}
+		grant1 := addGrant(cluster, "concurrent-1", "grant-concurrent-1", spec)
+		grant2 := addGrant(cluster, "concurrent-2", "grant-concurrent-2", spec)
+		// Two grants, two reconcilers, one name. Without the name lock both
+		// passes could see the name free and both write a reservation; the
+		// lock makes exactly one of them apply.
 		second := &OwnershipGrantReconciler{
 			Client: cluster.client, Scheme: cluster.databases.Scheme, Connections: cluster.databases.Connections,
 			AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
@@ -266,14 +270,39 @@ var _ = Describe("OwnershipGrant review fixes (#217)", func() {
 		go func() {
 			defer wg.Done()
 			defer GinkgoRecover()
-			_, _ = second.Reconcile(ctx, requestFor(grant1))
+			_, _ = second.Reconcile(ctx, requestFor(grant2))
 		}()
 		wg.Wait()
+		// Let the loser settle: it must pend on the reservation the winner
+		// wrote, not apply over it.
+		cluster.reconcileGrant(grant1)
+		cluster.reconcileGrant(grant2)
 
-		rows, err := orm.DatabaseRows(server, testClusterID, orm.TombstoneKey(testClusterID, name))
+		key := orm.TombstoneKey(testClusterID, name)
+		applied, pending := 0, 0
+		var winner *mysqlv2alpha1.OwnershipGrant
+		for _, grant := range []*mysqlv2alpha1.OwnershipGrant{grant1, grant2} {
+			fetched := cluster.fetchGrant(grant)
+			condition := meta.FindStatusCondition(fetched.Status.Conditions, mysqlv2alpha1.OwnershipGrantApplied)
+			Expect(condition).ToNot(BeNil())
+			switch condition.Status {
+			case metav1.ConditionTrue:
+				applied++
+				winner = fetched
+			case metav1.ConditionFalse:
+				pending++
+				Expect(condition.Reason).To(Equal(mysqlv2alpha1.OwnershipGrantReasonPending))
+			}
+		}
+		Expect(applied).To(Equal(1))
+		Expect(pending).To(Equal(1))
+		Expect(winner.Status.Rows).To(Equal([]string{key}))
+
+		rows, err := orm.DatabaseRows(server, testClusterID, key)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows).To(HaveLen(1))
-		Expect(rows[orm.TombstoneKey(testClusterID, name)].Trusted).To(BeTrue(), rows[orm.TombstoneKey(testClusterID, name)].UntrustedReason)
+		Expect(rows[key].Trusted).To(BeTrue(), rows[key].UntrustedReason)
+		Expect(rows[key].GrantUid).To(Equal(string(winner.UID)))
 	})
 
 	It("a foreign trusted row is not hidden by its cluster_id being changed", func() {
