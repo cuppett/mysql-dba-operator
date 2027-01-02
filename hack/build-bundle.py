@@ -5,7 +5,7 @@ Usage:
   python3 hack/build-bundle.py VERSION MANAGER_IMAGE@sha256:... [OUT_DIR] [REPLACES_CSV]
 
 Reads:
-  - config/crd/bases/mysql.apps.cuppett.dev_*.yaml (all four CRDs)
+  - config/crd/bases/mysql.apps.cuppett.dev_*.yaml (all five CRDs)
   - config/rbac/role.yaml (manager-role and metrics-auth-role ClusterRoles)
   - config/rbac/leader_election_role.yaml (namespace Role)
   - config/assets/mysql-dba-operator-icon.png
@@ -33,6 +33,7 @@ CRDS = [
     ("connections.mysql.apps.cuppett.dev", "v2alpha1", "Connection"),
     ("databases.mysql.apps.cuppett.dev", "v2alpha1", "Database"),
     ("databaseusers.mysql.apps.cuppett.dev", "v2alpha1", "DatabaseUser"),
+    ("ownershipgrants.mysql.apps.cuppett.dev", "v2alpha1", "OwnershipGrant"),
 ]
 
 
@@ -542,6 +543,53 @@ def main():
                                 "displayName": "Secret Name",
                                 "description": "The Secret carrying the connection details.",
                                 "x-descriptors": ["urn:alm:descriptor:com.tectonic.ui:text"],
+                            },
+                        ],
+                    },
+                    {
+                        "name": "ownershipgrants.mysql.apps.cuppett.dev",
+                        "version": "v2alpha1",
+                        "kind": "OwnershipGrant",
+                        "displayName": "Ownership Grant",
+                        "description": "Authorization for brownfield adoption or lease-aware takeover of an ownership-ledger name.",
+                        "specDescriptors": [
+                            {
+                                "path": "serverRef.name",
+                                "displayName": "Admin Connection",
+                                "description": "The AdminConnection whose server holds the ledger row.",
+                                "x-descriptors": ["urn:alm:descriptor:com.tectonic.ui:text"],
+                            },
+                            {
+                                "path": "namespace",
+                                "displayName": "Namespace",
+                                "description": "Namespace authorized to claim the name.",
+                                "x-descriptors": ["urn:alm:descriptor:com.tectonic.ui:text"],
+                            },
+                            {
+                                "path": "resource",
+                                "displayName": "Resource Kind",
+                                "description": "Database or DatabaseUser.",
+                                "x-descriptors": ["urn:alm:descriptor:com.tectonic.ui:text"],
+                            },
+                            {
+                                "path": "name",
+                                "displayName": "Name",
+                                "description": "Server-side database or account name.",
+                                "x-descriptors": ["urn:alm:descriptor:com.tectonic.ui:text"],
+                            },
+                            {
+                                "path": "action",
+                                "displayName": "Action",
+                                "description": "Adopt or Takeover.",
+                                "x-descriptors": ["urn:alm:descriptor:com.tectonic.ui:text"],
+                            },
+                        ],
+                        "statusDescriptors": [
+                            {
+                                "path": "conditions",
+                                "displayName": "Conditions",
+                                "description": "Current lifecycle and validation conditions.",
+                                "x-descriptors": ["urn:alm:descriptor:io.kubernetes.conditions"],
                             },
                         ],
                     },
