@@ -154,7 +154,7 @@ func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				return grantOutcome{err: err}
 			}
 		}
-		return grantOutcome{result: recheck(ctrl.Result{}, nil, grant, r.RecheckInterval), done: true}
+		return grantOutcome{result: recheck(ctrl.Result{}, nil, grant, r.RecheckInterval, false), done: true}
 	}
 
 	adminConnection := &mysqlv2alpha1.AdminConnection{}

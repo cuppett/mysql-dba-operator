@@ -199,6 +199,28 @@ var _ = Describe("Leases (#217)", func() {
 		Expect(result.RequeueAfter).To(BeNumerically("<=", 16500*time.Millisecond))
 	})
 
+	It("a failing pass whose renewal succeeded requeues within leaseTimeout/4", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t9-cap_db"}, []string{})
+		database := isolatedDatabase("t9-cap-db", "t9-cap_db")
+		database.Spec.CharacterSet = "utf8mb4"
+		cluster := newIsolatedCluster(database)
+		setLeaseTimeout(cluster, "60s")
+		Expect(cluster.reconcile(database)).To(Succeed())
+
+		fetched := &mysqlv2alpha1.Database{}
+		Expect(cluster.client.Get(ctx, requestFor(database).NamespacedName, fetched)).To(Succeed())
+		fetched.Spec.CharacterSet = "latin1"
+		Expect(cluster.client.Update(ctx, fetched)).To(Succeed())
+		failStatements(cluster.db, withSQL("ALTER DATABASE"))
+		result, err := cluster.databases.Reconcile(ctx, requestFor(fetched))
+		Expect(err).To(MatchError(errInjected))
+		// Renewal ran, so the requeue is capped at leaseTimeout/4 (15s)
+		// rather than the exponential backoff.
+		Expect(result.RequeueAfter).To(BeNumerically(">=", time.Second))
+		Expect(result.RequeueAfter).To(BeNumerically("<=", 15*time.Second))
+	})
+
 	It("T9: a due lease is renewed even when the pass fails on ALTER DATABASE", func() {
 		server := serverDB()
 		DeferCleanup(forgetOnServer, server, []string{"t9-fail_db"}, []string{})

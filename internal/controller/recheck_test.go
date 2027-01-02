@@ -123,7 +123,7 @@ var _ = Describe("Checking again", func() {
 		database := &mysqlv2alpha1.Database{}
 		shortest, longest := time.Hour, time.Duration(0)
 		for range 1000 {
-			wait := recheck(ctrl.Result{}, nil, database, 0).RequeueAfter
+			wait := recheck(ctrl.Result{}, nil, database, 0, false).RequeueAfter
 			shortest, longest = min(shortest, wait), max(longest, wait)
 		}
 		Expect(shortest).To(aboutTenMinutes)
@@ -131,10 +131,15 @@ var _ = Describe("Checking again", func() {
 		Expect(shortest).To(BeNumerically("<", 9*time.Minute+30*time.Second))
 		Expect(longest).To(BeNumerically(">", 10*time.Minute+30*time.Second))
 
-		Expect(recheck(ctrl.Result{}, errInjected, database, 0).RequeueAfter).To(BeZero())
+		Expect(recheck(ctrl.Result{}, errInjected, database, 0, false).RequeueAfter).To(BeZero())
+		// A failed pass whose renewal succeeded requeues within the
+		// lease-aware interval instead of the exponential backoff, and
+		// the cap holds exactly, without the spread.
+		Expect(recheck(ctrl.Result{}, errInjected, database, 15*time.Second, true).RequeueAfter).
+			To(Equal(15 * time.Second))
 		now := metav1.Now()
 		database.DeletionTimestamp = &now
-		Expect(recheck(ctrl.Result{}, nil, database, 0).RequeueAfter).To(BeZero())
+		Expect(recheck(ctrl.Result{}, nil, database, 0, false).RequeueAfter).To(BeZero())
 	})
 
 	It("retries a failure from 5ms, doubling, and never more than ten minutes apart", func() {

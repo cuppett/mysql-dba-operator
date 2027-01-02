@@ -115,7 +115,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	// Deferred first, so it sees the outcome of saving the status.
-	defer func() { result = recheck(result, err, instance, r.RecheckInterval) }()
+	defer func() { result = recheck(result, err, instance, r.RecheckInterval, false) }()
 
 	// Whatever happens, save what was found, if it is news. A write is an event
 	// which reconciles this object again, and every Database and DatabaseUser

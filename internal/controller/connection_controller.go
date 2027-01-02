@@ -103,7 +103,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	stored := instance.Status.DeepCopy()
 	// However the pass ends from here on.
-	defer func() { result = recheck(result, err, instance, r.RecheckInterval) }()
+	defer func() { result = recheck(result, err, instance, r.RecheckInterval, false) }()
 
 	instance.Status.SecretName = instance.OutputSecretName()
 	secretName := instance.Status.SecretName

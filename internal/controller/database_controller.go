@@ -155,6 +155,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		// verify, so a failing ALTER must not let the lease lapse
 		// while the object is still owned. A deleting resource is left
 		// to its finalizer, which tombstones or removes its rows.
+		renewed := false
 		if loop.db != nil && loop.adminConnection != nil &&
 			loop.instance.GetDeletionTimestamp() == nil {
 			timeout, timeoutErr := leaseTimeoutFor(loop.adminConnection)
@@ -166,6 +167,8 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 			} else if renewErr := renewDatabaseLeases(loop.db, loop.clusterID,
 				string(loop.instance.UID), timeout); renewErr != nil {
 				err = goerrors.Join(err, renewErr)
+			} else {
+				renewed = true
 			}
 		}
 		if remaining, untrusted := splitUntrustedRow(err); untrusted != nil {
@@ -184,7 +187,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 				err = remaining
 			}
 		}
-		result = recheck(result, err, loop.instance, leaseAwareInterval(r.RecheckInterval, loop.adminConnection))
+		result = recheck(result, err, loop.instance, leaseAwareInterval(r.RecheckInterval, loop.adminConnection), renewed)
 	}()
 
 	// Getting admin connection

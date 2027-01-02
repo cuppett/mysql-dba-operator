@@ -46,13 +46,25 @@ const (
 
 // recheck adds to the result of a pass over the object the request for another,
 // after about interval, or recheckInterval when that is zero. A failed pass is
-// retried instead, and an object being deleted is not checked again.
-func recheck(result ctrl.Result, err error, object client.Object, interval time.Duration) ctrl.Result {
-	if err != nil || object.GetDeletionTimestamp() != nil {
+// retried instead, and an object being deleted is not checked again — unless
+// renewed is set, meaning the pass renewed the object's leases: then the
+// requeue is capped at interval (no spread, so the lease cap holds
+// exactly) instead of the exponential backoff, which could let a short
+// lease lapse while the object keeps failing. The error still returns, so
+// backoff bookkeeping and error metrics still see it.
+func recheck(result ctrl.Result, err error, object client.Object, interval time.Duration, renewed bool) ctrl.Result {
+	if object.GetDeletionTimestamp() != nil {
 		return result
 	}
 	if interval == 0 {
 		interval = recheckInterval
+	}
+	if err != nil && !renewed {
+		return result
+	}
+	if err != nil {
+		result.RequeueAfter = interval
+		return result
 	}
 	result.RequeueAfter = time.Duration(float64(interval) * (1 + recheckSpread*(2*rand.Float64()-1)))
 	return result
