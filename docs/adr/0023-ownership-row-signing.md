@@ -191,16 +191,27 @@ so any cross-cluster fact must live in the ledger.
 ## Consequences
 
 - A DB-write-only principal cannot commandeer a name, drop another tenant's
-  object, or mint a reservation through the operator. The operator's
-  actions are attributable to an admin-authored Kubernetes object.
-- Replay is not prevented by signatures alone. A once-valid signed row
-  re-inserted later still verifies: the payload pins `cluster_id` and
-  `namespace`, so the residual is a consumed reservation resurrected in
-  its own namespace after the name has legitimately moved. A plain
-  `DELETE` of a `ts:` row also releases a reservation outright. The real
-  fix is retired-row state kept in Kubernetes (which names have been
-  consumed or released, consulted on `Adopt`/`Takeover`); it is future
-  work, not this change.
+  object, or mint a reservation through the operator, except by replay of a
+  once-valid row (see below). The operator's actions are attributable to an
+  admin-authored Kubernetes object.
+- Replay is not prevented by signatures alone. **Any** once-valid signed row
+  re-inserted later still verifies — owner rows as well as `ts:`
+  reservations, and the affected object may belong to another namespace.
+  The payload pins `cluster_id` and `namespace`, but nothing records that
+  a row was consumed or superseded: a resource renamed in its own
+  namespace leaves no tombstone, so an old owner row restored under its
+  original namespace can point the resource back at a name another
+  namespace's resource now holds, and the operator then applies its
+  grants to the wrong account and drops it on delete. A consumed
+  reservation resurrected in its own namespace after the name has
+  legitimately moved is the narrower case of the same residual. A plain
+  `DELETE` of a `ts:` row also releases a reservation outright.
+  Remediation is manual: delete the replayed row (owner row or `ts:`
+  row, scoped by `uuid` and the row's current `cluster_id`) and restore
+  the victim's ownership with an `Adopt` grant for the victim's namespace
+  and name. The real fix is retired-row state kept in Kubernetes (which
+  names have been consumed or released, consulted on `Adopt`/`Takeover`);
+  it is future work, not this change.
 - The operator can no longer be tricked by an SQL `INSERT`; the runbook's
   brownfield adoption becomes "create an `OwnershipGrant`", and `docs/
   OPERATIONS.md` §1 changes accordingly.

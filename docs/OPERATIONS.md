@@ -236,11 +236,20 @@ first.
 
 After the move, delete the source `OwnershipGrant` and the moved
 resource's CR if the move was temporary, so no stale grant can fire
-again. A replayed reservation — a once-valid signed `ts:` row
-re-inserted after the name has legitimately moved — is removed the
-same way as any unwanted `ts:` row: the scoped `DELETE` in step 2
-above. Signatures cannot tell a replay from an original; retired-row
-state in Kubernetes is future work (see ADR-0023).
+again. A replayed row — a once-valid signed row re-inserted after the
+name has legitimately moved — is not limited to `ts:` reservations:
+owner rows replay too, and the affected object may belong to another
+namespace. A rename in the source namespace leaves no tombstone, so an
+old owner row restored under its original namespace can point the
+resource back at a name another namespace's resource now holds; the
+operator then applies its grants to the wrong account and drops it on
+delete. Remove the replayed row the same way as any unwanted row: the
+scoped `DELETE` in step 2 above for a `ts:` row, or scoped by `uuid`
+and the row's current `cluster_id` for an owner row (its `uuid` is the
+resource's UID). Then restore the victim's ownership with an `Adopt`
+grant for the victim's namespace and server-side name. Signatures
+cannot tell a replay from an original; retired-row state in Kubernetes
+is future work (see ADR-0023).
 
 ### 3. Releasing a name
 
