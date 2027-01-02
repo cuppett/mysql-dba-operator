@@ -326,17 +326,11 @@ var _ = Describe("Connection", func() {
 		admin := createAdminConnection(namespace, "server")
 		db := createDatabase(namespace, "orders", dbName, refTo(admin))
 		DeferCleanup(forgetOnServer, server, []string{dbName}, []string{username})
-		user := createUser(namespace, username, refTo(admin), allOn("orders"))
-		waitForPermissions(user, mysqlv2alpha1.DatabaseUserReasonPermissionsApplied)
-		connection := createConnection(namespace, "orders-app-connection", mysqlv2alpha1.ConnectionSpec{
-			AdminConnection: refTo(admin),
-			DatabaseUser:    user.Name,
-			Database:        db.Name,
-		})
-		waitForConnectionReady(connection)
-		out := connectionSecret(namespace, "orders-app-connection")
-		Expect(string(out.Data["host"])).To(Equal(admin.Spec.Host))
 
+		// The proxy listener is opened before createUser registers its
+		// deleteAndWait cleanup, so the listener's own cleanup runs
+		// after the user's deletion, not before it: cleanups run LIFO,
+		// and deletion needs the proxy still listening.
 		// AdminConnection.spec.host is validated as a hostname, so localhost is
 		// the alternate endpoint. The listener binds the same name so whichever
 		// loopback address localhost resolves to answers.
@@ -359,6 +353,18 @@ var _ = Describe("Connection", func() {
 				go func() { _, _ = io.Copy(incoming, outgoing); _ = incoming.Close() }()
 			}
 		}()
+
+		user := createUser(namespace, username, refTo(admin), allOn("orders"))
+		waitForPermissions(user, mysqlv2alpha1.DatabaseUserReasonPermissionsApplied)
+		connection := createConnection(namespace, "orders-app-connection", mysqlv2alpha1.ConnectionSpec{
+			AdminConnection: refTo(admin),
+			DatabaseUser:    user.Name,
+			Database:        db.Name,
+		})
+		waitForConnectionReady(connection)
+		out := connectionSecret(namespace, "orders-app-connection")
+		Expect(string(out.Data["host"])).To(Equal(admin.Spec.Host))
+
 		_, portText, err := net.SplitHostPort(listener.Addr().String())
 		Expect(err).ToNot(HaveOccurred())
 		frontNumber, err := strconv.Atoi(portText)
