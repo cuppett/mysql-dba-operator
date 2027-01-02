@@ -834,7 +834,9 @@ func userRowUpdates(record ManagedUser) clause.Set {
 // RecordDatabase writes record and removes every other claim on its database
 // name that nameFree has let go: a same-namespace row whose resource is gone or
 // replaced (including a tombstone, which is claimed), and this resource's own
-// earlier keys. A row of another namespace is never claimed, replaced or
+// earlier keys. The nameFree check and this write run outside a
+// transaction; only the OwnershipGrant reconciler's grant decisions run
+// inside one. A row of another namespace is never claimed, replaced or
 // removed — regardless of whether its Kubernetes object still exists — because
 // a leftover row binds the name to the namespace recorded in it. Call it only
 // when the name is proven free: just after creating the database, or while it
@@ -915,8 +917,10 @@ func RecordDatabase(gormDB *gorm.DB, clusterID string, record ManagedDatabase, l
 
 // RecordUser writes record and removes every other claim on its user name that
 // nameFree has let go, as RecordDatabase: only this resource's own keys and
-// same-namespace rows (tombstone or stale owner row) are removed; a row of
-// another namespace is never touched. Call it only when the name is proven
+// same-namespace rows (tombstone or stale owner row) are removed; the
+// nameFree check and this write run outside a transaction, as for
+// RecordDatabase. A row of another namespace is never touched. Call it only
+// when the name is proven
 // free: just after creating or renaming the user, or while it does not exist.
 // own lists further keys of the same resource, whose rows are kept.
 // leaseTimeout is as for RecordDatabase.

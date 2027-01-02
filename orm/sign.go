@@ -148,7 +148,7 @@ func (s *VerifierSet) Has(alg, keyID string) bool {
 }
 
 // VerifyEnvelope parses an envelope strictly and checks its signature over
-// payload. Version must be v1, the algorithm must be allowed, the key id
+// payload. Version must be v2, the algorithm must be allowed, the key id
 // must be in the set, the base64 must decode, and the envelope must fit the
 // cap. Anything else is an error: untrusted, never a caller-swallowed false.
 func (s *VerifierSet) VerifyEnvelope(payload []byte, envelope string) error {

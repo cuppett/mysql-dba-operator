@@ -262,10 +262,6 @@ const (
 	// AdminConnectionReasonLeaseTimeoutInvalid spec.leaseTimeout is below
 	// the 10s minimum or not a duration.
 	AdminConnectionReasonLeaseTimeoutInvalid = "LeaseTimeoutInvalid"
-	// AdminConnectionReasonLedgerNotChecked the whole-ledger check could not
-	// run because the server could not be asked: neither verified nor a
-	// finding. The previous condition is kept.
-	AdminConnectionReasonLedgerNotChecked = "LedgerNotChecked"
 	// AdminConnectionReasonEndpointInvalid the endpoint could not be resolved
 	// from spec.endpointConfigMap: the ConfigMap is missing, the host key is
 	// missing or empty, or the port is not an integer between 1 and 65535.
