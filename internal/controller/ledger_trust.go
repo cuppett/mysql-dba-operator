@@ -7,6 +7,7 @@ package controller
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 import (
+	"context"
 	goerrors "errors"
 	"fmt"
 	"slices"
@@ -57,16 +58,24 @@ func ledgerUntrustedMessage(untrusted *orm.UntrustedRowError) string {
 // untrusted-own. A row carrying another cluster_id that verifies under this
 // cluster's key with this cluster's cluster_id in the payload was signed by
 // this cluster for this cluster and had its cluster_id edited: also
-// untrusted-own, reason "cluster_id changed". A row that verifies neither
-// way is foreign and is not reported here: name-blocking covers it.
-func verifyLedger(db *gorm.DB, clusterID string) (*orm.UntrustedRowError, error) {
+// untrusted-own, reason "cluster_id changed". A row whose uuid is the UID
+// of a live Database or DatabaseUser is untrusted-own on the same reason
+// even when its signature was cleared too, so editing both columns cannot
+// hide a live owner's row as foreign — mirroring OwnDatabaseRow's
+// uuid-regardless-of-cluster_id lookup. Any other row that verifies
+// neither way is foreign and is not reported here: name-blocking covers it.
+func verifyLedger(ctx context.Context, db *gorm.DB, clusterID string, k8sClient client.Client) (*orm.UntrustedRowError, error) {
+	liveUIDs, err := liveResourceUIDs(ctx, k8sClient)
+	if err != nil {
+		return nil, err
+	}
 	var databases []orm.ManagedDatabase
 	if err := db.Find(&databases).Error; err != nil {
 		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
 	}
 	slices.SortFunc(databases, func(a, b orm.ManagedDatabase) int { return strings.Compare(a.Uuid, b.Uuid) })
 	for _, row := range databases {
-		if untrusted := databaseRowViolation(row, clusterID, orm.ServerIdentity(db)); untrusted != nil {
+		if untrusted := databaseRowViolation(row, clusterID, orm.ServerIdentity(db), liveUIDs[row.Uuid]); untrusted != nil {
 			return untrusted, nil
 		}
 	}
@@ -76,16 +85,42 @@ func verifyLedger(db *gorm.DB, clusterID string) (*orm.UntrustedRowError, error)
 	}
 	slices.SortFunc(users, func(a, b orm.ManagedUser) int { return strings.Compare(a.Uuid, b.Uuid) })
 	for _, row := range users {
-		if untrusted := userRowViolation(row, clusterID, orm.ServerIdentity(db)); untrusted != nil {
+		if untrusted := userRowViolation(row, clusterID, orm.ServerIdentity(db), liveUIDs[row.Uuid]); untrusted != nil {
 			return untrusted, nil
 		}
 	}
 	return nil, nil
 }
 
+// liveResourceUIDs is the set of UIDs of Database and DatabaseUser objects
+// the API server knows about: a ledger row carrying one of them is a live
+// owner's row whatever cluster_id it now carries.
+func liveResourceUIDs(ctx context.Context, k8sClient client.Client) (map[string]bool, error) {
+	live := map[string]bool{}
+	if k8sClient == nil {
+		return live, nil
+	}
+	var databases mysqlv2alpha1.DatabaseList
+	if err := k8sClient.List(ctx, &databases); err != nil {
+		return nil, fmt.Errorf("listing Databases for the whole-ledger check: %w", err)
+	}
+	for _, database := range databases.Items {
+		live[string(database.UID)] = true
+	}
+	var users mysqlv2alpha1.DatabaseUserList
+	if err := k8sClient.List(ctx, &users); err != nil {
+		return nil, fmt.Errorf("listing DatabaseUsers for the whole-ledger check: %w", err)
+	}
+	for _, user := range users.Items {
+		live[string(user.UID)] = true
+	}
+	return live, nil
+}
+
 // databaseRowViolation reports one database ledger row as untrusted-own, or
-// nil when it verified for this cluster or is foreign.
-func databaseRowViolation(row orm.ManagedDatabase, clusterID, serverID string) *orm.UntrustedRowError {
+// nil when it verified for this cluster or is foreign. liveUID says the
+// row's uuid is a Database UID the API server knows about.
+func databaseRowViolation(row orm.ManagedDatabase, clusterID, serverID string, liveUID bool) *orm.UntrustedRowError {
 	if row.ClusterId == clusterID {
 		orm.VerifyDatabaseRow(&row, serverID)
 		if !row.Trusted {
@@ -93,6 +128,12 @@ func databaseRowViolation(row orm.ManagedDatabase, clusterID, serverID string) *
 				Name: row.DatabaseName, Reason: row.UntrustedReason}
 		}
 		return nil
+	}
+	if liveUID {
+		// A live owner's row, whatever its signature now says.
+		return &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: row.Uuid, ClusterID: row.ClusterId,
+			Name:   row.DatabaseName,
+			Reason: "cluster_id changed: row carries cluster_id " + row.ClusterId + ", not this cluster's " + clusterID}
 	}
 	// Signed by this cluster for this cluster, then had cluster_id edited:
 	// the payload as written still verifies with this cluster's id.
@@ -108,7 +149,7 @@ func databaseRowViolation(row orm.ManagedDatabase, clusterID, serverID string) *
 }
 
 // userRowViolation is databaseRowViolation for an account row.
-func userRowViolation(row orm.ManagedUser, clusterID, serverID string) *orm.UntrustedRowError {
+func userRowViolation(row orm.ManagedUser, clusterID, serverID string, liveUID bool) *orm.UntrustedRowError {
 	if row.ClusterId == clusterID {
 		orm.VerifyUserRow(&row, serverID)
 		if !row.Trusted {
@@ -116,6 +157,11 @@ func userRowViolation(row orm.ManagedUser, clusterID, serverID string) *orm.Untr
 				Name: row.Username, Reason: row.UntrustedReason}
 		}
 		return nil
+	}
+	if liveUID {
+		return &orm.UntrustedRowError{Table: orm.TableUsers, Uuid: row.Uuid, ClusterID: row.ClusterId,
+			Name:   row.Username,
+			Reason: "cluster_id changed: row carries cluster_id " + row.ClusterId + ", not this cluster's " + clusterID}
 	}
 	signed := row
 	signed.ClusterId = clusterID

@@ -222,7 +222,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// every row on this server is checked, and one untrusted-own row holds
 	// the condition False naming it. A resource's own reconcile verifies
 	// only its own rows and never writes this condition.
-	untrusted, ledgerErr := verifyLedger(db, r.ClusterID)
+	untrusted, ledgerErr := verifyLedger(ctx, db, r.ClusterID, r.Client)
 	if ledgerErr != nil {
 		// Neither verified nor a finding: the condition keeps its last
 		// truth, and the error requeues the check with backoff.

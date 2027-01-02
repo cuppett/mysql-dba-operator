@@ -8,6 +8,7 @@ package controller
 
 import (
 	"strings"
+	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -72,6 +73,31 @@ func ledgerVerifiable(admin *mysqlv2alpha1.AdminConnection) *metav1.Condition {
 }
 
 var _ = Describe("LedgerVerifiable single writer", func() {
+	It("reports a cluster_id and signature edit on a live owner row as untrusted-own", func() {
+		server := serverDB()
+		const name = "trust-both-db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		database := isolatedDatabase("trust-both", name)
+		cluster := newIsolatedCluster(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+
+		// Editing cluster_id alone is caught by the restored-payload
+		// check; clearing the signature too must not hide the row as
+		// foreign: its uuid is a live Database UID.
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
+			"SET cluster_id = 'other-cluster', signature = '' WHERE uuid = "+quoteSQL(string(database.UID)))
+		Expect(untrustedUuids(server)).To(ContainElement(string(database.UID)))
+
+		cluster.reconcileAdminConnection()
+		condition := ledgerVerifiable(cluster.fetchIsolatedAdminConnection())
+		Expect(condition).ToNot(BeNil())
+		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition.Reason).To(Equal(mysqlv2alpha1.AdminConnectionReasonUntrustedRow))
+		Expect(condition.Message).To(ContainSubstring(string(database.UID)))
+		Expect(condition.Message).To(ContainSubstring("cluster_id changed"))
+	})
+
 	It("reports a cluster_id edit as untrusted-own and settles", func() {
 		server := serverDB()
 		const name = "trust-clusterid_db"
@@ -199,3 +225,28 @@ var _ = Describe("LedgerVerifiable single writer", func() {
 		expectEventAction(recorder, "Warning", "UntrustedLedgerRow", "UntrustedLedgerRow")
 	})
 })
+
+// A cluster_id edit on a live owner's row is untrusted even with the
+// signature cleared, on both tables; a foreign row with no live UID is
+// not reported here.
+func TestRowViolationLiveUIDClusterIDEdit(t *testing.T) {
+	databaseRow := orm.ManagedDatabase{Uuid: "live-db-uid", ClusterId: "other-cluster",
+		Namespace: isolatedNamespace, Name: "live-db", DatabaseName: "live_db"}
+	if got := databaseRowViolation(databaseRow, testClusterID, "server-id", true); got == nil ||
+		!strings.Contains(got.Reason, "cluster_id changed") {
+		t.Errorf("database row with live UID, edited cluster_id and no signature: got %v, want cluster_id changed", got)
+	}
+	if got := databaseRowViolation(databaseRow, testClusterID, "server-id", false); got != nil {
+		t.Errorf("foreign database row with no live UID and no signature: got %v, want nil", got)
+	}
+
+	userRow := orm.ManagedUser{Uuid: "live-user-uid", ClusterId: "other-cluster",
+		Namespace: isolatedNamespace, Name: "live-user", Username: "live-user", Host: "%"}
+	if got := userRowViolation(userRow, testClusterID, "server-id", true); got == nil ||
+		!strings.Contains(got.Reason, "cluster_id changed") {
+		t.Errorf("user row with live UID, edited cluster_id and no signature: got %v, want cluster_id changed", got)
+	}
+	if got := userRowViolation(userRow, testClusterID, "server-id", false); got != nil {
+		t.Errorf("foreign user row with no live UID and no signature: got %v, want nil", got)
+	}
+}
