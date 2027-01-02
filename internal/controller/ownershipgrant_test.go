@@ -570,6 +570,43 @@ var _ = Describe("Ownership grants (#217)", func() {
 		cluster.reconcileGrant(grant)
 		expectPending(cluster.fetchGrant(grant), "not allowed")
 	})
+
+	It("a named Takeover takes only the same-case name on a case-sensitive server", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"Shop", "shop"}, []string{})
+		naming, err := orm.ReadGrantNaming(server)
+		Expect(err).ToNot(HaveOccurred())
+		if naming.LowerCaseNames {
+			Skip("the server folds database name case")
+		}
+
+		// Two distinct databases on this server: Shop and shop.
+		foreignDatabaseRow(server, grantSourceCluster, "shop-upper-uid", isolatedNamespace, "Shop")
+		foreignDatabaseRow(server, grantSourceCluster, "shop-lower-uid", isolatedNamespace, "shop")
+
+		cluster := newIsolatedCluster()
+		grant := addGrant(cluster, "takeover-shop", "grant-shop", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: "shop",
+			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		applied := cluster.fetchGrant(grant)
+		expectApplied(applied)
+		Expect(applied.Status.Rows).To(Equal([]string{orm.TombstoneKey(testClusterID, "shop")}))
+
+		// The granted name's source row is gone; the other case survives
+		// untouched and got no reservation.
+		gone, err := orm.DatabaseRows(server, grantSourceCluster, "shop-lower-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(gone).To(BeEmpty())
+		upper, err := orm.DatabaseRows(server, grantSourceCluster, "shop-upper-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(upper).To(HaveKey("shop-upper-uid"))
+		ours, err := orm.DatabaseRows(server, testClusterID, orm.TombstoneKey(testClusterID, "Shop"))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ours).To(BeEmpty())
+	})
 })
 
 var _ = Describe("OwnershipGrant admission (#217)", func() {

@@ -412,15 +412,20 @@ func (r *OwnershipGrantReconciler) grantDatabase(db *gorm.DB,
 	var decision grantDecision
 	err := db.Transaction(func(tx *gorm.DB) error {
 		// The eligibility check and the reservation write are one
-		// transaction with the name's rows locked: a reconcile cannot claim
-		// the name between them.
+		// transaction with the name's rows locked: a grant decision cannot
+		// be split by a concurrent grant. Ordinary reconciles check and
+		// write outside a transaction; a live owner row still wins.
+		naming, err := orm.ReadGrantNaming(tx)
+		if err != nil {
+			return err
+		}
 		rows, err := orm.LockDatabaseRowsForName(tx, r.ClusterID, grant.Spec.Name)
 		if err != nil {
 			return err
 		}
 		var named []orm.ManagedDatabase
 		for _, row := range rows {
-			if strings.EqualFold(row.DatabaseName, grant.Spec.Name) {
+			if naming.SameName(row.DatabaseName, grant.Spec.Name) {
 				named = append(named, row)
 			}
 		}
