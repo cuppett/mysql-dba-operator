@@ -62,11 +62,11 @@ func newCapturingRecorder() *capturingRecorder { return &capturingRecorder{} }
 
 func (r *capturingRecorder) Event(_, _ runtime.Object, _, _, _ string) {}
 
-func (r *capturingRecorder) Eventf(_, _ runtime.Object, eventType, reason, action, note string, _ ...interface{}) {
+func (r *capturingRecorder) Eventf(_, _ runtime.Object, eventType, reason, action, note string, _ ...any) {
 	r.events = append(r.events, recordedEvent{eventType: eventType, reason: reason, action: action})
 }
 
-func (r *capturingRecorder) AnnotatedEventf(_, _ runtime.Object, _ map[string]string, eventType, reason, action, note string, _ ...interface{}) {
+func (r *capturingRecorder) AnnotatedEventf(_, _ runtime.Object, _ map[string]string, eventType, reason, action, note string, _ ...any) {
 	r.events = append(r.events, recordedEvent{eventType: eventType, reason: reason, action: action})
 }
 
