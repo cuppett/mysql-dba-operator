@@ -170,8 +170,10 @@ type install struct {
 
 // installNamespaced creates the Role and RoleBindings of the namespaced
 // install, and none of its ClusterRoleBindings, so the operator's service
-// account holds the leader election role and its own role, and no other. The
-// metrics endpoint, which needs the third, is not served here.
+// account holds the leader election role, the ledger-key reader role and its
+// own role, and no more. The metrics endpoint, which needs the third, is not
+// served here. The newManager helper wires no OwnershipGrant controller (it is
+// cluster-scoped and needs a ClusterRoleBinding this example does not create).
 var installNamespaced = sync.OnceValues(func() (install, error) {
 	var result install
 	objects, err := render.Kustomize(filepath.Join("config", "examples", "namespaced-install"))

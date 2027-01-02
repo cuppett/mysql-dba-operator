@@ -35,10 +35,19 @@ so any cross-cluster fact must live in the ledger.
 
 1. **The operator is the sole signer.** Every row the operator writes carries
    an algorithm-tagged, multi-signature envelope
-   `v1:<alg>:<keyid>:<base64>[,<alg>:<keyid>:<base64>...]` over a canonical,
-   length-prefixed, domain-separated payload covering `uuid`, `cluster_id`,
+   `v2:<alg>:<keyid>:<base64>[,<alg>:<keyid>:<base64>...]` over a canonical,
+   length-prefixed, domain-separated payload covering the **server identity**
+   (the AdminConnection's `metadata.uid`), `uuid`, `cluster_id`,
    `namespace`, `name`, `database_name` (or `username` + `host`),
    `created_at`, `updated_at`, `grant_uid`, `lease_until` and the table name.
+   One process-wide key signs every AdminConnection, so the server identity is
+   what stops a SQL principal copying a signed `ts:` reservation (or any row)
+   from server A's ledger to server B's: the payload was produced for server
+   A, so it fails verification on B. Payload version `v2` (the prefix changed
+   from `v1` when the server identity was added; no released installs, no
+   migration — rows signed under `v1` fail closed). Recreating an
+   AdminConnection by hand therefore orphans the rows it wrote (fail-closed);
+   a cluster restored from backup keeps its UIDs and verifies.
    `alg` is explicit (`ES256`, `MLDSA44/65/87`, ...), allowing classical + PQ
    co-signatures during migration. A row is *trusted* iff every required
    algorithm in the allowed-set has a verifying signature whose `(alg,
@@ -48,7 +57,15 @@ so any cross-cluster fact must live in the ledger.
    blocks the name — no CREATE, ADOPT, ALTER, RENAME, DROP or grant change —
    and sets an `AdminConnection` condition plus an Event. Untrusted is never
    "absent" and never "legacy". Foreign rows are not verified; existing
-   cluster scoping is unchanged.
+   cluster scoping is unchanged. **Identity-scoped trust checks (C3):** the
+   primary key is `uuid` alone and `cluster_id` is mutable, so the
+   own-resource checks look the row up by `uuid` regardless of `cluster_id`;
+   a row carrying this resource's identity whose `cluster_id` differs from
+   this cluster's is tampering (`UntrustedRowError`, reason `cluster_id
+   changed`) and blocks exactly like a bad signature. A signed upsert never
+   overwrites a row that verifies under another `cluster_id`: that is a
+   takeover, not a reconcile, and only an `OwnershipGrant` may replace a
+   foreign row.
 3. **Structural invariants are checked without crypto**: a `ts:` key must
    equal `TombstoneKey(cluster_id, name)`, `cr:`/`rn:` must be
    `CreateKey`/`RenameKey` of a UID-shaped tail.
@@ -63,8 +80,7 @@ so any cross-cluster fact must live in the ledger.
    `lease_until`, `grant_uid` in the payload); the existing `*Adoptable` /
    `Record*` claim paths then run unchanged, so adoption stays observe-first.
    `Adopt` applies to a name with no live row; `Takeover` applies to a foreign
-   row whose lease has expired, and never to a trusted live row.
-   `Takeover` is the **sole** path allowed to delete or replace another
+   row whose lease has expired, and never to a trusted live row.   `Takeover` is the **sole** path allowed to delete or replace another
    cluster's row, and only one whose `cluster_id` equals `sourceCluster` and
    whose name is in the grant's namespace. A namespace-wide `Takeover` with
    `sourceCluster` also supersedes that cluster's tombstones for the namespace.
@@ -76,13 +92,28 @@ so any cross-cluster fact must live in the ledger.
    reservations never carry one. Without this guard every row written
    before leases existed would read as expired and a Takeover could
    supersede a live foreign owner.
+   **Foreign-lease boundary (C3).** A foreign row's `lease_until` is unverified
+   data: the taking cluster holds no foreign public keys, so it cannot check
+   that the value was written by the source cluster's operator. What the
+   grant's transaction does buy is the renewal race — the source rows are
+   locked (`SELECT ... FOR UPDATE`) and their `lease_until` re-read under the
+   lock in the same transaction as the delete and the reservation write, so a
+   live source operator renewing through the same rows blocks until the
+   transaction commits and its compare-and-swap then matches no row. A source
+   cluster that lies about its own lease, or a SQL principal writing a foreign
+   `cluster_id` with a fake past `lease_until`, can make a row look takeable;
+   that is the documented boundary of cross-cluster trust (a grant's
+   `sourceCluster` and an admin-authored Kubernetes object remain the
+   authority).
 5. **Grants are the only cross-cluster transition.** A cluster verifies only
    its own rows. It never verifies a foreign row, so there is no shared key,
    no keyring, no cross-account key policy: each cluster signs with its own key
    and every handover is an audited Kubernetes object.
 6. **The lease.** Owner rows (`uuid`, `cr:`, `rn:`) carry
    `lease_until = server NOW(3) + leaseTimeout`, inside the signature.
-   Tombstones carry the zero value (no lease). The owner renews on its recheck loop when
+   Tombstones carry the **epoch sentinel** `1970-01-01 00:00:00.000` —
+   the column default and what `stampLease` writes — for no lease; a zero
+   `time.Time` reads the same way (no lease). The owner renews on its recheck loop when
    `lease_until − NOW(3) < leaseTimeout/2`, as a compare-and-swap on the old
    signature; the requeue becomes `min(recheckInterval, leaseTimeout/4)`.
    `leaseTimeout` is `AdminConnection.spec.leaseTimeout` (default `24h`,
@@ -107,7 +138,14 @@ so any cross-cluster fact must live in the ledger.
    signs, old verifies only" followed by an explicit re-sign sweep; a key or
    algorithm is retired only after the sweep. Key loss is fail-closed;
    recovery is restoring the key or grant-adopting, never implicit
-   regeneration. Phase 3 swaps in AWS KMS `Sign`/`Verify` via IRSA 1:1 and can
+   regeneration. **No-regeneration guard (C3):** a missing key Secret beside an
+   existing verifiers Secret refuses to start with an explicit error; the
+   administrator deletes the verifiers Secret to consent to a fresh trust
+   state. A fresh key is generated only when neither Secret exists. The key
+   Secret's `pub.pem` must be the public half of its `key.pem` (mismatch
+   refuses to start), and the verifier set is loaded from **every** `*.pem`
+   entry of the verifiers Secret, current key included — the signer's key must
+   be present. Phase 3 swaps in AWS KMS `Sign`/`Verify` via IRSA 1:1 and can
    add `MLDSA65` with **no payload version or schema change**.
    ML-DSA (FIPS 204) is the signature algorithm that affects this design:
    Go 1.27's `crypto/mldsa` is already available in this repo, and AWS KMS

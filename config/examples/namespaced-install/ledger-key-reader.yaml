@@ -1,0 +1,29 @@
+# The operator reads its ledger-key Secrets in its own namespace at startup
+# (cmd/ledgerkey.go), by name only: get on the two Secrets, no list, watch or
+# create, so binding this Role does not let the manager read any other Secret
+# there. It is separate from manager-role, which this example binds only in the
+# admin and watched namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mysql-dba-operator-ledger-key-reader
+rules:
+- apiGroups: [""]
+  resources: ["secrets"]
+  resourceNames:
+  - mysql-dba-operator-ledger-key
+  - mysql-dba-operator-ledger-verifiers
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mysql-dba-operator-ledger-key-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mysql-dba-operator-ledger-key-reader
+subjects:
+- kind: ServiceAccount
+  name: mysql-dba-operator-controller-manager
+  namespace: mysql-dba-operator-system

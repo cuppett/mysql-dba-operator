@@ -49,8 +49,9 @@ var _ = Describe("DatabaseUser", func() {
 			gormDB, err := ServerAdminConnection.GetDatabaseConnection(ctx, k8sClient, testClusterID, cache)
 			Expect(err).ToNot(HaveOccurred())
 
-			// Poll: a re-record in flight leaves the row unsigned for
-			// the interval between its save and its signature write.
+			// Poll: the row is signed in a single upsert and leases are
+			// stamped at write, so ownership converges without an unsigned
+			// window.
 			Eventually(func() (bool, error) {
 				return ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)
 			}).WithContext(ctx).Should(BeTrue())
@@ -128,8 +129,9 @@ var _ = Describe("DatabaseUser", func() {
 			// invariant is that the user exists and is owned, checked above.
 			Expect(databaseUser.Status.Message).To(Or(Equal("Created user"), Equal("User altered")))
 
-			// Poll: a re-record in flight leaves the row unsigned for
-			// the interval between its save and its signature write.
+			// Poll: the row is signed in a single upsert and leases are
+			// stamped at write, so ownership converges without an unsigned
+			// window.
 			Eventually(func() (bool, error) {
 				return ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)
 			}).WithContext(ctx).Should(BeTrue())
@@ -252,8 +254,9 @@ var _ = Describe("DatabaseUser", func() {
 				return len(databaseUser.Status.Grants)
 			}).WithContext(ctx).Should(Equal(1))
 
-			// Poll: a re-record in flight leaves the row unsigned for
-			// the interval between its save and its signature write.
+			// Poll: the row is signed in a single upsert and leases are
+			// stamped at write, so ownership converges without an unsigned
+			// window.
 			Eventually(func() (bool, error) {
 				return ServerAdminConnection.UserMine(gormDB, testClusterID, databaseUser)
 			}).WithContext(ctx).Should(BeTrue())

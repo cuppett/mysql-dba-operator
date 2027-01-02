@@ -121,14 +121,24 @@ source operator keeps renewing its owner rows, so the grant would
 stay pending while it runs. The wait is bounded by the source cluster's
 `leaseTimeout`, and that setting is the **owner's** — it is read from
 the `AdminConnection` on the source cluster, not from the taking
-cluster's. Pre-flight for a fast promotion is therefore to lower
-`leaseTimeout` on the source cluster's `AdminConnection` *before* you
-need a fast promotion, so the source's rows expire quickly once it
-stops. The lease never gates a fresh `Adopt`: if the row is deleted
+cluster's. Lowering `leaseTimeout` on the source cluster's `AdminConnection`
+**does not shorten leases already stamped**: rows keep the `lease_until`
+they were written with (`server NOW(3) + leaseTimeout` at write time), and
+the renewal loop compares the *remaining* lease against half the **new**
+timeout, so a lowered value only shortens leases stamped after the change.
+Pre-flight for a fast promotion is therefore either to lower `leaseTimeout`
+on the source cluster's `AdminConnection` well ahead of time — long enough
+for the source's rows to be renewed under the new value — or, once the
+source operator has stopped, to wait out the existing lease or delete the
+source rows (a deleted row makes the name free for a fresh `Adopt`). The
+lease never gates a fresh `Adopt`: if the row is deleted
 (or the server has no row for the name), `Adopt` applies at once.
 Restoring the signing key and the ledger together makes a rebuilt
 cluster the same signer again — its rows verify and it owns them with
-no grant at all.
+no grant at all. The server identity in the signature is the
+`AdminConnection`'s `metadata.uid`, so recreating an `AdminConnection` by
+hand orphans the rows it wrote (they fail closed); a cluster restored from
+backup keeps its UIDs and verifies.
 
 What happens on adoption:
 
@@ -182,13 +192,19 @@ WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('<cluster_id>', '/', 'appdb'), 256),
   AND cluster_id = '<cluster_id>';
 
 DELETE FROM zz_dba_operator.managed_users
-WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('<cluster_id>', '/', 'appuser'), 256), 33))
+WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('<cluster_id>', '/', 'appuser', '@%'), 256), 33))
   AND cluster_id = '<cluster_id>';
 ```
 
 (Run only the statement matching the kind being moved; `Rows matched:
-1` is the expected count.) Then create an `Adopt` grant as in §1 with
-`namespace: ns-b` and `name` set to the resource name. The `WHERE uuid
+1` is the expected count.) The user tombstone key hashes
+`<cluster_id>/<username>@<host>` (`orm.TombstoneUserKey`); accounts are
+granted at host `%` only, so the `@%` is part of the hash — without it the
+statement matches nothing. Then create an `Adopt` grant as in §1 with
+`namespace: ns-b` and `name` set to the **server-side schema or account
+name** (the name in the ledger: `spec.name` of the `Database`, or
+`spec.username` of the `DatabaseUser`), not the Kubernetes
+`metadata.name`. The `WHERE uuid
 = ...` clause above matches only a `ts:` tombstone key, never a
 claimed row's UID `uuid`. Re-pointing a **claimed** row is invalid
 and unsupported: its `uuid` stays the source resource's UID, so even
@@ -216,7 +232,7 @@ WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('<cluster_id>', '/', 'appdb'), 256),
   AND cluster_id = '<cluster_id>';
 
 DELETE FROM zz_dba_operator.managed_users
-WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('<cluster_id>', '/', 'appuser'), 256), 33))
+WHERE uuid = CONCAT('ts:', LEFT(SHA2(CONCAT('<cluster_id>', '/', 'appuser', '@%'), 256), 33))
   AND cluster_id = '<cluster_id>';
 ```
 

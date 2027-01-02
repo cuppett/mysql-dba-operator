@@ -732,9 +732,11 @@ Kubernetes garbage collection with its <code>DatabaseUser</code>.
 | <code>manager-role</code> | Secrets: get, list, watch, create. <code>adminconnections</code>: get, list, watch. <code>databases</code>, <code>databaseusers</code>: get, list, watch, update. Their status subresources and <code>databaseusers/finalizers</code>: update. <code>ownershipgrants</code>: get, list, watch; its status subresource: update. |
 | <code>metrics-auth-role</code> | <code>tokenreviews</code>, <code>subjectaccessreviews</code>: create, for the metrics endpoint. |
 
-<code>manager-role</code> holds namespaced permissions only, so it can be bound
-by <code>RoleBinding</code> in the admin namespace and each watched namespace
-in place of the <code>ClusterRoleBinding</code>. Create a namespace's binding
+<code>manager-role</code> holds namespaced permissions plus the cluster-scoped
+<code>OwnershipGrant</code> reads and status update, so the admin and each
+watched namespace bind it by <code>RoleBinding</code> (with a cluster-wide
+<code>ClusterRoleBinding</code> for <code>OwnershipGrant</code>, which is
+cluster-scoped) in place of the default <code>ClusterRoleBinding</code>. Create a namespace's binding
 before adding it to <code>--watch-namespaces</code>: without access to every
 namespace it watches, the cache fails to sync and the manager fails to start.
 <code>metrics-auth-role</code> stays bound cluster-wide. For leader election the

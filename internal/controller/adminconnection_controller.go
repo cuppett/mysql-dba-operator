@@ -130,8 +130,9 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		err = goerrors.Join(err, r.Status().Update(ctx, instance))
 	}()
 
-	// leaseTimeout is parsed and validated here; the lease itself arrives
-	// with renewal. A value under the minimum is a stable refusal.
+	// leaseTimeout is parsed and validated here; owner rows are stamped with
+	// it as they are written, and renewed at half-life. A value under the
+	// minimum is a stable refusal.
 	if _, leaseErr := instance.LeaseTimeout(); leaseErr != nil {
 		meta.SetStatusCondition(&instance.Status.Conditions, metav1.Condition{
 			Type:               mysqlv2alpha1.AdminConnectionReady,
