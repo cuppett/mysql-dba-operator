@@ -7,6 +7,7 @@ package controller
 // namespace-wide scope is the grant's namespace only for the names taken.
 
 import (
+	"slices"
 	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -21,16 +22,33 @@ import (
 	"github.com/cuppett/mysql-dba-operator/orm"
 )
 
-// firstUntrustedRow returns the uuid of the first untrusted own row the
-// whole-ledger check reports, or "" when every row verified.
-func firstUntrustedRow(server *gorm.DB) string {
+// untrustedUuids returns the sorted set of uuids of every row on the
+// server that does not verify under this cluster's verifier set and
+// server identity, across both ledger tables. The ledger is shared with
+// every other spec, so callers assert membership of their own row, never
+// that the set is empty.
+func untrustedUuids(server *gorm.DB) []string {
 	GinkgoHelper()
-	untrusted, err := verifyLedger(server, testClusterID)
-	Expect(err).ToNot(HaveOccurred())
-	if untrusted == nil {
-		return ""
+	var databases []orm.ManagedDatabase
+	Expect(server.Find(&databases).Error).ToNot(HaveOccurred())
+	var users []orm.ManagedUser
+	Expect(server.Find(&users).Error).ToNot(HaveOccurred())
+	serverID := orm.ServerIdentity(server)
+	untrusted := []string{}
+	for i := range databases {
+		orm.VerifyDatabaseRow(&databases[i], serverID)
+		if !databases[i].Trusted {
+			untrusted = append(untrusted, databases[i].Uuid)
+		}
 	}
-	return untrusted.Uuid
+	for i := range users {
+		orm.VerifyUserRow(&users[i], serverID)
+		if !users[i].Trusted {
+			untrusted = append(untrusted, users[i].Uuid)
+		}
+	}
+	slices.Sort(untrusted)
+	return untrusted
 }
 
 var _ = Describe("OwnershipGrant review fixes (#217)", func() {
@@ -340,14 +358,14 @@ var _ = Describe("OwnershipGrant review fixes (#217)", func() {
 		Expect(cluster.reconcile(database)).To(Succeed())
 		// The ledger is shared with every other spec, so assert about this
 		// resource's row rather than requiring the whole ledger to be clean:
-		// a verified row must never be the one reported.
-		Expect(firstUntrustedRow(server)).ToNot(Equal(string(database.UID)))
+		// before tampering it must not be in the untrusted set.
+		Expect(untrustedUuids(server)).ToNot(ContainElement(string(database.UID)))
 
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET signature = '' WHERE uuid = "+
 			quoteSQL(string(database.UID)))
-		// Reported by the whole-ledger check, and specifically untrusted when
-		// read back by identity.
-		Expect(firstUntrustedRow(server)).ToNot(BeEmpty())
+		// After tampering it must be in the set, and specifically untrusted
+		// when read back by identity.
+		Expect(untrustedUuids(server)).To(ContainElement(string(database.UID)))
 		found, ok, err := orm.OwnDatabaseRow(server, testClusterID, string(database.UID))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(ok).To(BeTrue())
