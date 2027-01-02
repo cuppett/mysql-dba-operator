@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -65,6 +67,9 @@ func newManager(t *testing.T, as *rest.Config, admin, operatorNamespace string, 
 			Connections: connections, AdminNamespace: admin, OperatorNamespace: operatorNamespace, ClusterID: examplesClusterID},
 		&controller.ConnectionReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
 			AdminNamespace: admin, OperatorNamespace: operatorNamespace},
+		&controller.OwnershipGrantReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+			Connections: connections, AdminNamespace: admin, OperatorNamespace: operatorNamespace,
+			ClusterID: examplesClusterID},
 	} {
 		if err := reconciler.SetupWithManager(mgr); err != nil {
 			t.Fatal(err)
@@ -168,12 +173,12 @@ type install struct {
 	as *rest.Config
 }
 
-// installNamespaced creates the Role and RoleBindings of the namespaced
-// install, and none of its ClusterRoleBindings, so the operator's service
-// account holds the leader election role, the ledger-key reader role and its
-// own role, and no more. The metrics endpoint, which needs the third, is not
-// served here. The newManager helper wires no OwnershipGrant controller (it is
-// cluster-scoped and needs a ClusterRoleBinding this example does not create).
+// installNamespaced creates the Namespaces, Roles, RoleBindings,
+// ClusterRoles and ClusterRoleBindings of the namespaced install, so the
+// operator's service account holds the leader election role, the ledger-key
+// reader role, its own role, the grant controller's narrow ClusterRole and
+// the cluster-identity read, and no more. The metrics endpoint, which needs
+// a third ClusterRole, is not served here.
 var installNamespaced = sync.OnceValues(func() (install, error) {
 	var result install
 	objects, err := render.Kustomize(filepath.Join("config", "examples", "namespaced-install"))
@@ -182,10 +187,9 @@ var installNamespaced = sync.OnceValues(func() (install, error) {
 	}
 	for _, object := range objects {
 		switch object.GetKind() {
-		case "Namespace":
+		case "Namespace", "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding":
+			// apply already created config/default's ClusterRoles.
 			err = client.IgnoreAlreadyExists(admin.Create(ctx, object.DeepCopy()))
-		case "Role", "RoleBinding":
-			err = admin.Create(ctx, object.DeepCopy())
 		}
 		if err != nil {
 			return result, err
@@ -347,6 +351,145 @@ func TestNamespacedInstallNeedsEveryBinding(t *testing.T) {
 	defer cancel()
 	if err := mgr.Start(running); err == nil {
 		t.Error("the manager ran without a binding in a watched namespace")
+	}
+}
+
+// sameSet reports whether two string slices hold the same values, in any
+// order.
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, value := range a {
+		if !slices.Contains(b, value) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasRule reports whether rules contain a rule for exactly the given
+// apiGroups, resources, verbs and resourceNames (an empty resourceNames
+// means unscoped).
+func hasRule(rules []rbacv1.PolicyRule, apiGroups, resources, verbs, resourceNames []string) bool {
+	for _, rule := range rules {
+		if sameSet(rule.APIGroups, apiGroups) &&
+			sameSet(rule.Resources, resources) &&
+			sameSet(rule.Verbs, verbs) &&
+			sameSet(rule.ResourceNames, resourceNames) {
+			return true
+		}
+	}
+	return false
+}
+
+// The rendered namespaced install grants exactly what the manager needs at
+// startup and for its grant controller: the ledger-key reader Role reads the
+// two key Secrets by name and creates and updates them on first start, the
+// grant controller's ClusterRole covers OwnershipGrants and its status
+// and nothing else, and the cluster-identity ClusterRole reads only the
+// kube-system namespace.
+func TestNamespacedInstallRBACCoversTheManager(t *testing.T) {
+	objects, err := render.Kustomize(filepath.Join("config", "examples", "namespaced-install"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	find := func(kind, name string) unstructured.Unstructured {
+		for _, object := range objects {
+			if object.GetKind() == kind && object.GetName() == name {
+				return object
+			}
+		}
+		t.Fatalf("the rendered install has no %s %s", kind, name)
+		return unstructured.Unstructured{}
+	}
+
+	var reader rbacv1.Role
+	if err := render.Into(find("Role", "mysql-dba-operator-ledger-key-reader"), &reader); err != nil {
+		t.Fatal(err)
+	}
+	if !hasRule(reader.Rules, []string{""}, []string{"secrets"}, []string{"get"},
+		[]string{"mysql-dba-operator-ledger-key", "mysql-dba-operator-ledger-verifiers"}) {
+		t.Error("ledger-key reader Role does not grant get on the two key Secrets by name")
+	}
+	if !hasRule(reader.Rules, []string{""}, []string{"secrets"}, []string{"create", "update"}, nil) {
+		t.Error("ledger-key reader Role does not grant create and update on Secrets for first start")
+	}
+	find("RoleBinding", "mysql-dba-operator-ledger-key-reader")
+
+	var grants rbacv1.ClusterRole
+	if err := render.Into(find("ClusterRole", "mysql-dba-operator-grant-controller"), &grants); err != nil {
+		t.Fatal(err)
+	}
+	if len(grants.Rules) != 2 {
+		t.Errorf("grant controller ClusterRole has %d rules, want 2", len(grants.Rules))
+	}
+	if !hasRule(grants.Rules, []string{"mysql.apps.cuppett.dev"}, []string{"ownershipgrants"},
+		[]string{"get", "list", "watch"}, nil) {
+		t.Error("grant controller ClusterRole does not grant get/list/watch on ownershipgrants")
+	}
+	if !hasRule(grants.Rules, []string{"mysql.apps.cuppett.dev"}, []string{"ownershipgrants/status"},
+		[]string{"update"}, nil) {
+		t.Error("grant controller ClusterRole does not grant update on ownershipgrants/status")
+	}
+	find("ClusterRoleBinding", "mysql-dba-operator-grant-controller")
+
+	var identity rbacv1.ClusterRole
+	if err := render.Into(find("ClusterRole", "mysql-dba-operator-cluster-identity"), &identity); err != nil {
+		t.Fatal(err)
+	}
+	if len(identity.Rules) != 1 {
+		t.Errorf("cluster-identity ClusterRole has %d rules, want 1", len(identity.Rules))
+	}
+	if !hasRule(identity.Rules, []string{""}, []string{"namespaces"}, []string{"get"}, []string{"kube-system"}) {
+		t.Error("cluster-identity ClusterRole does not grant get on kube-system only")
+	}
+	find("ClusterRoleBinding", "mysql-dba-operator-cluster-identity")
+}
+
+// ensureLedgerKeys (cmd) gets the two ledger-key Secrets by name, creates
+// them on first start and updates the verifiers Secret. As the operator's
+// service account under the example's bindings, those operations must not
+// be refused.
+func TestNamespacedInstallLedgerKeyBootstrapAllowed(t *testing.T) {
+	installed, err := installNamespaced()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := client.New(installed.as, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleteAsAdmin := func(name string) {
+		secret := &v1.Secret{}
+		secret.Namespace, secret.Name = installed.namespace, name
+		_ = client.IgnoreNotFound(admin.Delete(ctx, secret))
+	}
+	t.Cleanup(func() {
+		deleteAsAdmin("mysql-dba-operator-ledger-key")
+		deleteAsAdmin("mysql-dba-operator-ledger-verifiers")
+	})
+
+	key := types.NamespacedName{Namespace: installed.namespace, Name: "mysql-dba-operator-ledger-key"}
+	var missing v1.Secret
+	if err := account.Get(ctx, key, &missing); !apierrors.IsNotFound(err) {
+		t.Errorf("getting the ledger key Secret as the operator: got %v, want NotFound", err)
+	}
+	secret := &v1.Secret{Type: v1.SecretTypeOpaque,
+		Data: map[string][]byte{"key.pem": []byte("key"), "pub.pem": []byte("pub")}}
+	secret.Namespace, secret.Name = key.Namespace, key.Name
+	if err := account.Create(ctx, secret); err != nil {
+		t.Fatalf("creating the ledger key Secret as the operator: %v", err)
+	}
+	verifiers := &v1.Secret{Type: v1.SecretTypeOpaque,
+		Data: map[string][]byte{"0123456789abcdef.pem": []byte("current")}}
+	verifiers.Namespace, verifiers.Name = installed.namespace, "mysql-dba-operator-ledger-verifiers"
+	if err := account.Create(ctx, verifiers); err != nil {
+		t.Fatalf("creating the verifiers Secret as the operator: %v", err)
+	}
+	verifiers.Data["fedcba9876543210.pem"] = []byte("predecessor")
+	if err := account.Update(ctx, verifiers); err != nil {
+		t.Fatalf("updating the verifiers Secret as the operator: %v", err)
 	}
 }
 

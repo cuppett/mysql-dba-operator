@@ -7,12 +7,13 @@
 # The admin namespace, mysql-dba-operator-admin, comes from config/default. Put
 # central AdminConnections and their Secrets there. In the operator's own
 # namespace it needs the leader election Role and the ledger-key reader Role
-# (ledger-key-reader.yaml: get on the two ledger Secrets by name, read at
-# startup). OwnershipGrant is cluster-scoped: bind the manager's
-# manager-role cluster-wide with a ClusterRoleBinding for its service account
-# (as config/default does), or its grant controller cannot list or watch
-# OwnershipGrants and the manager does not start. The RoleBindings here cover
-# the namespaced resources only.
+# (ledger-key-reader.yaml: get, create and update on the two ledger Secrets,
+# read at startup and created on first start). OwnershipGrant is
+# cluster-scoped, so the grant controller gets its own narrow ClusterRole
+# (grant-controller.yaml: get/list/watch and status update only). With no
+# --cluster-id, the kube-system read for the cluster identity gets its own
+# narrow ClusterRole (cluster-identity.yaml). The RoleBindings here cover the
+# namespaced resources only.
 #
 # To serve another namespace, create it and its RoleBinding first, then add it
 # to --watch-namespaces. Never list the operator's own namespace there: that is
@@ -23,8 +24,6 @@
 # subjectaccessreviews) stays, as does the leader election Role. Over an install
 # from config/default, also delete the ClusterRoleBinding
 # mysql-dba-operator-manager-rolebinding, which applying this does not remove.
-# Re-add a ClusterRoleBinding for manager-role to keep the cluster-scoped
-# OwnershipGrant access that RoleBindings cannot carry.
 resources:
 - ../../default
 # The admin namespace.
@@ -32,6 +31,9 @@ resources:
 # The ledger-key Secrets live in the operator's own namespace; the manager
 # reads them by name at startup.
 - ledger-key-reader.yaml
+# The grant controller and the kube-system identity read, both cluster-scoped.
+- grant-controller.yaml
+- cluster-identity.yaml
 # A served namespace. Its name is also in the RoleBinding and in the flag.
 - tenant-namespace.yaml
 - rolebinding-tenant-a.yaml
