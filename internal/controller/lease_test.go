@@ -40,6 +40,15 @@ func databaseLease(server *gorm.DB, clusterID, uid string) time.Time {
 	return rows[uid].LeaseUntil
 }
 
+// userLease returns the stored lease_until of one user row.
+func userLease(server *gorm.DB, clusterID, uid string) time.Time {
+	GinkgoHelper()
+	rows, err := orm.UserRows(server, clusterID, uid)
+	Expect(err).ToNot(HaveOccurred())
+	Expect(rows).To(HaveKey(uid))
+	return rows[uid].LeaseUntil
+}
+
 var _ = Describe("Leases (#217)", func() {
 
 	It("T7: Takeover refuses a foreign row whose lease is still running", func() {
@@ -187,6 +196,90 @@ var _ = Describe("Leases (#217)", func() {
 		// The requeue is min(recheck, leaseTimeout/4): 15s, ±10% spread.
 		Expect(result.RequeueAfter).To(BeNumerically(">=", 13500*time.Millisecond))
 		Expect(result.RequeueAfter).To(BeNumerically("<=", 16500*time.Millisecond))
+	})
+
+	It("T9: a due lease is renewed even when the pass fails on ALTER DATABASE", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t9-fail_db"}, []string{})
+		database := isolatedDatabase("t9-fail-db", "t9-fail_db")
+		database.Spec.CharacterSet = "utf8mb4"
+		cluster := newIsolatedCluster(database)
+		setLeaseTimeout(cluster, "60s")
+		Expect(cluster.reconcile(database)).To(Succeed())
+
+		uid := string(database.UID)
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
+			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 5 MINUTE) WHERE uuid = '"+uid+"'")
+		Expect(resignDatabaseRow(server, testClusterID, uid)).To(Succeed())
+		due := databaseLease(server, testClusterID, uid)
+
+		// A charset change makes the next pass run ALTER DATABASE; make it
+		// fail persistently, and the lease must still move forward.
+		fetched := &mysqlv2alpha1.Database{}
+		Expect(cluster.client.Get(ctx, requestFor(database).NamespacedName, fetched)).To(Succeed())
+		fetched.Spec.CharacterSet = "latin1"
+		Expect(cluster.client.Update(ctx, fetched)).To(Succeed())
+		failStatements(cluster.db, withSQL("ALTER DATABASE"))
+		Expect(cluster.reconcile(fetched)).To(MatchError(errInjected))
+
+		renewed := databaseLease(server, testClusterID, uid)
+		Expect(renewed.After(due)).To(BeTrue())
+		now, err := orm.ServerNow(server)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(renewed.Sub(now)).To(BeNumerically(">", 30*time.Second))
+		Expect(renewed.Sub(now)).To(BeNumerically("<=", 61*time.Second))
+	})
+
+	It("T9: a due user lease is renewed on a passing pass", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t9-user_db"}, []string{"t9-user"})
+		database := isolatedDatabase("t9-user-db", "t9-user_db")
+		user := isolatedUser("t9-user")
+		cluster := newIsolatedCluster(database, user)
+		setLeaseTimeout(cluster, "60s")
+		Expect(cluster.reconcile(database)).To(Succeed())
+		Expect(cluster.reconcile(user)).To(Succeed())
+
+		uid := string(user.UID)
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_users "+
+			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 5 MINUTE) WHERE uuid = '"+uid+"'")
+		Expect(resignUserRow(server, testClusterID, uid)).To(Succeed())
+		due := userLease(server, testClusterID, uid)
+
+		Expect(cluster.reconcile(user)).To(Succeed())
+		Expect(userLease(server, testClusterID, uid).After(due)).To(BeTrue())
+	})
+
+	It("T9: a due user lease is renewed even when the pass fails on ALTER USER", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"t9-fail-user_db"}, []string{"t9-fail-user"})
+		database := isolatedDatabase("t9-fail-user-db", "t9-fail-user_db")
+		user := isolatedUser("t9-fail-user")
+		cluster := newIsolatedCluster(database, user)
+		setLeaseTimeout(cluster, "60s")
+		Expect(cluster.reconcile(database)).To(Succeed())
+		Expect(cluster.reconcile(user)).To(Succeed())
+
+		uid := string(user.UID)
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_users "+
+			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 5 MINUTE) WHERE uuid = '"+uid+"'")
+		Expect(resignUserRow(server, testClusterID, uid)).To(Succeed())
+		due := userLease(server, testClusterID, uid)
+
+		// Requiring TLS makes the next pass run ALTER USER; make it fail
+		// persistently, and the lease must still move forward.
+		fetched := cluster.fetch(user)
+		fetched.Spec.TlsOptions = &mysqlv2alpha1.TlsOptions{Required: mysqlv2alpha1.TlsRequired}
+		Expect(cluster.client.Update(ctx, fetched)).To(Succeed())
+		failStatements(cluster.db, withSQL("ALTER USER"))
+		Expect(cluster.reconcile(fetched)).To(MatchError(errInjected))
+
+		renewed := userLease(server, testClusterID, uid)
+		Expect(renewed.After(due)).To(BeTrue())
+		now, err := orm.ServerNow(server)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(renewed.Sub(now)).To(BeNumerically(">", 30*time.Second))
+		Expect(renewed.Sub(now)).To(BeNumerically("<=", 61*time.Second))
 	})
 
 	It("T9: a lost compare-and-swap re-reads and never clobbers", func() {

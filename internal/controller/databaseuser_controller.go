@@ -169,19 +169,22 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// the name: report it and end without error so the pass requeues on
 	// the recheck interval instead of retrying hot.
 	defer func() {
-		// Renew this resource's due leases on a pass that otherwise
-		// succeeded, as for Database. A deleting resource is left to
-		// its finalizer, which tombstones or removes its rows.
-		if err == nil && loop.db != nil && loop.adminConnection != nil &&
+		// Renew this resource's due leases whatever the pass did, as
+		// for Database: the renewal helpers only touch rows that
+		// already exist and verify, so a failing ALTER must not let
+		// the lease lapse while the object is still owned. A deleting
+		// resource is left to its finalizer, which tombstones or
+		// removes its rows.
+		if loop.db != nil && loop.adminConnection != nil &&
 			loop.instance.GetDeletionTimestamp() == nil {
 			timeout, timeoutErr := leaseTimeoutFor(loop.adminConnection)
 			if timeoutErr != nil {
 				// As for Database: report it rather than renew with a
 				// guessed default while the object keeps changing.
-				err = fmt.Errorf("reading leaseTimeout for owner row renewal: %w", timeoutErr)
+				err = goerrors.Join(err, fmt.Errorf("reading leaseTimeout for owner row renewal: %w", timeoutErr))
 			} else if renewErr := renewUserLeases(loop.db, loop.clusterID,
 				string(loop.instance.UID), timeout); renewErr != nil {
-				err = renewErr
+				err = goerrors.Join(err, renewErr)
 			}
 		}
 		if untrusted := untrustedRow(err); untrusted != nil {
