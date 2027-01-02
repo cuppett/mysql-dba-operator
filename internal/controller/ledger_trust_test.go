@@ -15,6 +15,7 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,10 +32,10 @@ func (c *isolatedCluster) reconcileAdminConnection() {
 }
 
 // reconcileAdminConnectionWithRecorder is reconcileAdminConnection, returning
-// the fake recorder so a spec can assert on the Events it emitted.
-func (c *isolatedCluster) reconcileAdminConnectionWithRecorder() *events.FakeRecorder {
+// the capturing recorder so a spec can assert on the Events it emitted.
+func (c *isolatedCluster) reconcileAdminConnectionWithRecorder() *capturingRecorder {
 	GinkgoHelper()
-	recorder := events.NewFakeRecorder(100)
+	recorder := newCapturingRecorder()
 	reconciler := &AdminConnectionReconciler{Client: c.client, Scheme: scheme.Scheme,
 		Connections: c.databases.Connections, ClusterID: testClusterID,
 		OperatorNamespace: operatorNamespace, Recorder: recorder}
@@ -43,19 +44,45 @@ func (c *isolatedCluster) reconcileAdminConnectionWithRecorder() *events.FakeRec
 	return recorder
 }
 
-// expectEventAction asserts the next event the recorder emitted carries the
-// given type, reason and a non-empty action: events/v1 rejects an empty
-// Action, and the fake recorder is the only place that would show it.
-func expectEventAction(recorder *events.FakeRecorder, eventType, reason, action string) {
+// recordedEvent is one Eventf call, keeping the type, reason and action
+// the caller passed.
+type recordedEvent struct {
+	eventType, reason, action string
+}
+
+// capturingRecorder is an EventRecorder that keeps every Eventf call.
+// events.FakeRecorder's channel drops the action, so it cannot show that
+// one is present; events/v1 rejects an empty Action, so the action is
+// asserted here instead.
+type capturingRecorder struct {
+	events []recordedEvent
+}
+
+func newCapturingRecorder() *capturingRecorder { return &capturingRecorder{} }
+
+func (r *capturingRecorder) Event(_, _ runtime.Object, _, _, _ string) {}
+
+func (r *capturingRecorder) Eventf(_, _ runtime.Object, eventType, reason, action, note string, _ ...interface{}) {
+	r.events = append(r.events, recordedEvent{eventType: eventType, reason: reason, action: action})
+}
+
+func (r *capturingRecorder) AnnotatedEventf(_, _ runtime.Object, _ map[string]string, eventType, reason, action, note string, _ ...interface{}) {
+	r.events = append(r.events, recordedEvent{eventType: eventType, reason: reason, action: action})
+}
+
+var _ events.EventRecorder = (*capturingRecorder)(nil)
+
+// expectEventAction asserts the recorder's next Eventf call carries the
+// given type, reason and a non-empty action.
+func expectEventAction(recorder *capturingRecorder, eventType, reason, action string) {
 	GinkgoHelper()
-	var event string
-	Eventually(recorder.Events).Should(Receive(&event))
-	head, _, _ := strings.Cut(event, ":")
-	fields := strings.Fields(head)
-	Expect(fields).To(HaveLen(3), "event %q should carry type, reason and action", event)
-	Expect(fields[0]).To(Equal(eventType))
-	Expect(fields[1]).To(Equal(reason))
-	Expect(fields[2]).To(Equal(action))
+	Expect(recorder.events).ToNot(BeEmpty(), "expected an Eventf call, saw none")
+	next := recorder.events[0]
+	recorder.events = recorder.events[1:]
+	Expect(next.eventType).To(Equal(eventType))
+	Expect(next.reason).To(Equal(reason))
+	Expect(next.action).To(Equal(action))
+	Expect(next.action).ToNot(BeEmpty())
 }
 
 // fetchIsolatedAdminConnection returns the AdminConnection as the cluster's
@@ -235,13 +262,14 @@ var _ = Describe("LedgerVerifiable single writer", func() {
 			"WHERE uuid = "+quoteSQL(string(database.UID)))
 
 		// The resource reconcile reports the row by Event, with an action.
+		recorder := newCapturingRecorder()
+		cluster.databases.Recorder = recorder
 		Expect(cluster.reconcile(database)).To(Succeed())
-		expectEventAction(cluster.databases.Recorder.(*events.FakeRecorder),
-			"Warning", "UntrustedLedgerRow", "UntrustedLedgerRow")
+		expectEventAction(recorder, "Warning", "UntrustedLedgerRow", "UntrustedLedgerRow")
 
 		// The AdminConnection whole-ledger check does the same.
-		recorder := cluster.reconcileAdminConnectionWithRecorder()
-		expectEventAction(recorder, "Warning", "UntrustedLedgerRow", "UntrustedLedgerRow")
+		adminRecorder := cluster.reconcileAdminConnectionWithRecorder()
+		expectEventAction(adminRecorder, "Warning", "UntrustedLedgerRow", "UntrustedLedgerRow")
 	})
 })
 

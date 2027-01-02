@@ -262,13 +262,16 @@ var _ = Describe("Leases (#217)", func() {
 		setLeaseTimeout(cluster, "60s")
 		Expect(cluster.reconcile(database)).To(Succeed())
 
-		// An unsigned rn: note planted by SQL: renewal reads it and
-		// reports it untrusted, joined to the pass error.
+		// An unsigned rn: note planted by SQL, under a name the pass
+		// never looks up: renewal reads it by key and reports it
+		// untrusted, joined to the pass error, while the pass itself
+		// reaches the ALTER. A matching name would block the pass
+		// before the ALTER instead.
 		uid := string(database.UID)
 		execSQL(server, "INSERT INTO "+orm.DatabaseName+".managed_databases "+
 			"(uuid, cluster_id, namespace, name, database_name, created_at, updated_at) VALUES ("+
 			quoteSQL(orm.RenameKey(uid))+", "+quoteSQL(testClusterID)+", "+quoteSQL(isolatedNamespace)+", "+
-			quoteSQL(database.Name)+", "+quoteSQL("n3-rn_db")+", NOW(3), NOW(3))")
+			quoteSQL(database.Name)+", "+quoteSQL("n3-rn-other_db")+", NOW(3), NOW(3))")
 
 		fetched := &mysqlv2alpha1.Database{}
 		Expect(cluster.client.Get(ctx, requestFor(database).NamespacedName, fetched)).To(Succeed())
