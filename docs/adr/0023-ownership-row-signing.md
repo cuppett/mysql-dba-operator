@@ -34,9 +34,9 @@ so any cross-cluster fact must live in the ledger.
 ## Decision
 
 1. **The operator is the sole signer.** Every row the operator writes carries
-   an algorithm-tagged, multi-signature envelope
-   `v2:<alg>:<keyid>:<base64>[,<alg>:<keyid>:<base64>...]` over a canonical,
-   length-prefixed, domain-separated payload covering the **server identity**
+   an algorithm-tagged, single-signature envelope
+   `v2:<alg>:<keyid>:<base64>` over a canonical, length-prefixed,
+   domain-separated payload covering the **server identity**
    (the AdminConnection's namespace/name), `uuid`, `cluster_id`,
    `namespace`, `name`, `database_name` (or `username` + `host`),
    `created_at`, `updated_at`, `grant_uid`, `lease_until` and the table name.
@@ -53,11 +53,11 @@ so any cross-cluster fact must live in the ledger.
    the first one's rows as another server's. The envelope stays `v2`:
    the structure is unchanged and there are no released installs to
    migrate.
-   `alg` is explicit (`ES256`, `MLDSA44/65/87`, ...), allowing classical + PQ
-   co-signatures during migration. A row is *trusted* iff every required
-   algorithm in the allowed-set has a verifying signature whose `(alg,
-   keyid)` is in the verifier set. The operator reads the row back and
-   self-verifies after writing.
+   `alg` is explicit (`ES256`, `MLDSA44/65/87`, ...). The envelope shape
+   leaves room for additional signatures later, but as implemented the
+   verifier accepts exactly one signature per row: a row is *trusted* iff
+   its single signature verifies under an `(alg, keyid)` in the verifier
+   set. The operator reads the row back and self-verifies after writing.
 2. **Fail closed.** An untrusted row of this cluster never authorizes and
    blocks the name — no CREATE, ADOPT, ALTER, RENAME, DROP or grant change —
    and sets an `AdminConnection` condition plus an Event. Untrusted is never
@@ -137,7 +137,11 @@ so any cross-cluster fact must live in the ledger.
    admin-provided Secret, stored as PKCS#8 so an `*mldsa.PrivateKey` needs no
    format change. The verifier is a set loaded from a Secret of **public keys
    only**, and verification is **offline** (no KMS call on read; KMS signs
-   writes only; an unknown `keyid` refreshes the set and then fails closed).
+   writes only). The verifier set is loaded once at startup: an unknown
+   `keyid` fails closed, and rotation restarts the operator (rotation
+   itself is #248). Write access to the verifiers Secret is equivalent
+   to signing authority: anyone who can add a public key to it makes
+   rows signed with the matching private key verify.
    The operator creates the Secret on first start if absent and **reads** it on
    every later start — it never regenerates it. Rotation is "new key/algorithm
    signs, old verifies only" followed by an explicit re-sign sweep; a key or

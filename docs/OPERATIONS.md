@@ -29,8 +29,10 @@ SELECT DISTINCT cluster_id FROM zz_dba_operator.managed_databases;
 Every tombstone and reservation row has the deterministic primary key
 `orm.TombstoneKey(cluster_id, name)` — `"ts:"` followed by the
 first 33 hex characters of the SHA-256 of `cluster_id + "/" + name`
-(`database_name` for `managed_databases`, `username`
-for `managed_users`). You can compute it directly in MySQL/MariaDB with
+(`database_name` for `managed_databases`, `username@<host>` for
+`managed_users`, per `orm.TombstoneUserKey`; grants use host `%` only, so
+the user formula is `cluster_id + "/" + username + "@%"`). You can
+compute it directly in MySQL/MariaDB with
 `CONCAT('ts:', LEFT(SHA2('<cluster_id>/<name>', 256), 33))`.
 
 All three procedures act on rows keyed by `uuid` **and**
@@ -104,6 +106,13 @@ the name by the ordinary claim rules). Omit `name` to take over every
 row of `sourceCluster` in the namespace, owner rows and `ts:` rows
 alike. A grant that is not yet eligible stays pending and rechecks;
 delete the grant to disarm it.
+
+Prefer a **named** grant. A namespace-wide `Takeover` signs
+reservations for whatever names unverified source rows carry, so a
+row an SQL principal planted in the namespace while the grant is
+pending becomes a reservation the operator wrote. `status.rows` lists
+only the reservation hashes, so audit what a namespace-wide grant did
+from the ledger, not from the grant's status.
 
 The lease guard distinguishes the row kind. A foreign **owner/intent**
 row (`uuid`, `cr:`, `rn:`) is takeable only if it carries a **real**
@@ -273,4 +282,22 @@ WHERE uuid = '<leftover resource UID>' AND cluster_id = '<cluster_id>';
 
 This only unbinds the name; it does not drop a schema or account still on the
 server.
+
+### 4. A tampered owner row
+
+A row whose signature no longer verifies — edited in SQL, or copied
+from another server — blocks its resource: the reconcile fails closed
+and the `LedgerVerifiable` condition on the `AdminConnection` reports
+the row. If the resource is being deleted it stays stuck with its
+finalizer, because the finalizer will not drop an object it cannot prove
+is its own.
+
+This is the one documented exception to the rule above that a claimed
+owner row must never be deleted by hand: a tampered row can never
+verify again, and the operator will not remove it on its own. Delete
+the row, scoped by `uuid` and `cluster_id`, as in the abandoned-owner
+case above. The resource then needs an `Adopt` grant (procedure 1) or
+re-creation: the database or account itself is untouched by the
+deletion of its ledger row, and the operator re-records it only once
+ownership is authorized again.
 
