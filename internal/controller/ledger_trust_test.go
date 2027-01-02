@@ -7,6 +7,8 @@ package controller
 // writes nothing to the AdminConnection.
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -23,11 +25,35 @@ import (
 // over the cluster's AdminConnection, as the live manager would.
 func (c *isolatedCluster) reconcileAdminConnection() {
 	GinkgoHelper()
+	c.reconcileAdminConnectionWithRecorder()
+}
+
+// reconcileAdminConnectionWithRecorder is reconcileAdminConnection, returning
+// the fake recorder so a spec can assert on the Events it emitted.
+func (c *isolatedCluster) reconcileAdminConnectionWithRecorder() *events.FakeRecorder {
+	GinkgoHelper()
+	recorder := events.NewFakeRecorder(100)
 	reconciler := &AdminConnectionReconciler{Client: c.client, Scheme: scheme.Scheme,
 		Connections: c.databases.Connections, ClusterID: testClusterID,
-		OperatorNamespace: operatorNamespace, Recorder: events.NewFakeRecorder(100)}
+		OperatorNamespace: operatorNamespace, Recorder: recorder}
 	_, err := reconciler.Reconcile(ctx, requestFor(c.adminConnection))
 	Expect(err).ToNot(HaveOccurred())
+	return recorder
+}
+
+// expectEventAction asserts the next event the recorder emitted carries the
+// given type, reason and a non-empty action: events/v1 rejects an empty
+// Action, and the fake recorder is the only place that would show it.
+func expectEventAction(recorder *events.FakeRecorder, eventType, reason, action string) {
+	GinkgoHelper()
+	var event string
+	Eventually(recorder.Events).Should(Receive(&event))
+	head, _, _ := strings.Cut(event, ":")
+	fields := strings.Fields(head)
+	Expect(fields).To(HaveLen(3), "event %q should carry type, reason and action", event)
+	Expect(fields[0]).To(Equal(eventType))
+	Expect(fields[1]).To(Equal(reason))
+	Expect(fields[2]).To(Equal(action))
 }
 
 // fetchIsolatedAdminConnection returns the AdminConnection as the cluster's
@@ -149,5 +175,27 @@ var _ = Describe("LedgerVerifiable single writer", func() {
 		after := cluster.fetchIsolatedAdminConnection()
 		Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
 		Expect(after.Status).To(Equal(before.Status))
+	})
+
+	It("untrusted-row Events carry a non-empty action", func() {
+		server := serverDB()
+		const name = "trust-action_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		database := isolatedDatabase("trust-action", name)
+		cluster := newIsolatedCluster(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET signature = '' "+
+			"WHERE uuid = "+quoteSQL(string(database.UID)))
+
+		// The resource reconcile reports the row by Event, with an action.
+		Expect(cluster.reconcile(database)).To(Succeed())
+		expectEventAction(cluster.databases.Recorder.(*events.FakeRecorder),
+			"Warning", "UntrustedLedgerRow", "UntrustedLedgerRow")
+
+		// The AdminConnection whole-ledger check does the same.
+		recorder := cluster.reconcileAdminConnectionWithRecorder()
+		expectEventAction(recorder, "Warning", "UntrustedLedgerRow", "UntrustedLedgerRow")
 	})
 })

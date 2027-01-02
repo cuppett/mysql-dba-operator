@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -656,6 +657,34 @@ var _ = Describe("Ownership grants (#217)", func() {
 		Expect(stored.Status.Rows).To(HaveLen(maxGrantStatusRows))
 		Expect(stored.Status.Rows).To(Equal(rows[:maxGrantStatusRows]))
 		Expect(stored.Status.Message).To(ContainSubstring("listing 256 of 257 reservations"))
+	})
+
+	It("grant Events carry a non-empty action", func() {
+		server := serverDB()
+		const name = "grant-action_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		cluster := newIsolatedCluster()
+		grant := addGrant(cluster, "grant-action", "grant-action-uid", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: name,
+			Action: mysqlv2alpha1.GrantActionAdopt,
+		})
+		cluster.reconcileGrant(grant)
+		expectApplied(cluster.fetchGrant(grant))
+		expectEventAction(cluster.grants.Recorder.(*events.FakeRecorder),
+			"Normal", "GrantApplied", "GrantApplied")
+
+		// A second grant over the same name pends on the reservation.
+		second := addGrant(cluster, "grant-action-2", "grant-action-2-uid", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: name,
+			Action: mysqlv2alpha1.GrantActionAdopt,
+		})
+		cluster.reconcileGrant(second)
+		expectPending(cluster.fetchGrant(second), "already records")
+		expectEventAction(cluster.grants.Recorder.(*events.FakeRecorder),
+			"Warning", "GrantPending", "GrantPending")
 	})
 
 	It("a named Takeover takes only the same-case name on a case-sensitive server", func() {

@@ -146,7 +146,7 @@ func (r *OwnershipGrantReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			ObservedGeneration: grant.Generation,
 		})
 		if r.Recorder != nil {
-			r.Recorder.Eventf(grant, nil, "Warning", "GrantPending", "", "%s", message)
+			r.Recorder.Eventf(grant, nil, "Warning", "GrantPending", "GrantPending", "%s", message)
 		}
 		r.Log.Info("Ownership grant pending", "OwnershipGrant", req.NamespacedName,
 			"message", message)
@@ -258,7 +258,7 @@ func (r *OwnershipGrantReconciler) apply(ctx context.Context, grant *mysqlv2alph
 		return ctrl.Result{}, err
 	}
 	if r.Recorder != nil {
-		r.Recorder.Eventf(grant, nil, "Normal", "GrantApplied", "",
+		r.Recorder.Eventf(grant, nil, "Normal", "GrantApplied", "GrantApplied",
 			"Grant applied, writing reservation(s) %v %s", rows, note)
 	}
 	r.Log.Info("Ownership grant applied", "OwnershipGrant", client.ObjectKeyFromObject(grant), "rows", rows)

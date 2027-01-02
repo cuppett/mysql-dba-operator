@@ -32,7 +32,7 @@ func reportUntrusted(recorder events.EventRecorder, object client.Object, untrus
 	ctrl.Log.Info("Ledger row is untrusted", "uuid", untrusted.Uuid, "clusterID", untrusted.ClusterID,
 		"name", untrusted.Name, "table", untrusted.Table, "reason", untrusted.Reason)
 	if recorder != nil {
-		recorder.Eventf(object, nil, "Warning", "UntrustedLedgerRow", "",
+		recorder.Eventf(object, nil, "Warning", "UntrustedLedgerRow", "UntrustedLedgerRow",
 			"Untrusted ledger row %s (%s, %s): %s", untrusted.Uuid, untrusted.Table, untrusted.Name, untrusted.Reason)
 	}
 }

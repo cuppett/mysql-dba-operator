@@ -229,7 +229,7 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, ledgerErr
 	}
 	if untrusted != nil && r.Recorder != nil {
-		r.Recorder.Eventf(instance, nil, "Warning", "UntrustedLedgerRow", "",
+		r.Recorder.Eventf(instance, nil, "Warning", "UntrustedLedgerRow", "UntrustedLedgerRow",
 			"Untrusted ledger row %s (%s, %s): %s", untrusted.Uuid, untrusted.Table, untrusted.Name, untrusted.Reason)
 	}
 	applyLedgerTrust(instance, untrusted)
