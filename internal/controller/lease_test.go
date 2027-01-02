@@ -402,35 +402,27 @@ var _ = Describe("Leases (#217)", func() {
 		uid := string(database.UID)
 		Expect(orm.HasLease(databaseLease(server, testClusterID, uid))).To(BeTrue())
 
-		// A different key: the restored rows no longer verify, so the
-		// rebuilt cluster blocks instead of owning them.
+		// A different key: the restored row no longer verifies under a
+		// verifier set built from the new key alone. Check that against
+		// an isolated set rather than swapping the process-wide signer
+		// and verifier, which the suite's live manager also reads.
 		priv, err := orm.GenerateLedgerKey()
 		Expect(err).ToNot(HaveOccurred())
-		signer, err := orm.NewES256Signer(priv)
-		Expect(err).ToNot(HaveOccurred())
-		verifiers := orm.NewVerifierSet()
-		Expect(verifiers.Add(&priv.PublicKey)).To(Succeed())
-		savedSigner, savedVerifier := orm.LedgerSigner(), orm.LedgerVerifier()
-		orm.SetLedgerSigner(signer)
-		orm.SetLedgerVerifier(verifiers)
-		DeferCleanup(func() {
-			orm.SetLedgerSigner(savedSigner)
-			orm.SetLedgerVerifier(savedVerifier)
-		})
-
-		rebuilt := newIsolatedCluster(database)
-		_, err = rebuilt.adminConnection.DatabaseRecorded(server, testClusterID, database)
-		Expect(err).To(MatchError(orm.ErrUntrustedRow))
-		Expect(rebuilt.reconcile(database)).To(Succeed())
-		Expect(databaseOnServer(server, "t13-lost_db")).To(BeTrue())
+		foreign := orm.NewVerifierSet()
+		Expect(foreign.Add(&priv.PublicKey)).To(Succeed())
 		rows, err := orm.DatabaseRows(server, testClusterID, uid)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows).To(HaveKey(uid))
+		row := rows[uid]
+		payload := orm.DatabasePayload(row, orm.ServerIdentity(server))
+		Expect(foreign.VerifyEnvelope([]byte(payload), row.Signature)).ToNot(Succeed(),
+			"the row was signed with the original key, not the new one")
+		// Under this cluster's own verifier set the row still verifies:
+		// it is intact, just not for a rebuilt cluster that lost the key.
+		Expect(orm.LedgerVerifier().VerifyEnvelope([]byte(payload), row.Signature)).To(Succeed())
 
-		// Restore the key and delete the row: the fresh Adopt applies
-		// at once, whatever lease the deleted row had carried.
-		orm.SetLedgerSigner(savedSigner)
-		orm.SetLedgerVerifier(savedVerifier)
+		// Delete the row: the fresh Adopt applies at once, whatever
+		// lease the deleted row had carried.
 		execSQL(server, "DELETE FROM "+orm.DatabaseName+".managed_databases WHERE uuid = '"+uid+"' AND cluster_id = '"+testClusterID+"'")
 
 		restored := newIsolatedCluster(database)
