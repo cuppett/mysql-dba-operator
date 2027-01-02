@@ -2,11 +2,14 @@
 # (cmd/ledgerkey.go), by name only: get on the two Secrets, no list, watch or
 # create, so binding this Role does not let the manager read any other Secret
 # there. It is separate from manager-role, which this example binds only in the
-# admin and watched namespaces.
+# admin and watched namespaces. The namespaces are set here explicitly, as the
+# example's kustomization adds resources to config/default's set after its
+# namespace transform.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: mysql-dba-operator-ledger-key-reader
+  namespace: mysql-dba-operator-system
 rules:
 - apiGroups: [""]
   resources: ["secrets"]
@@ -19,6 +22,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: mysql-dba-operator-ledger-key-reader
+  namespace: mysql-dba-operator-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role

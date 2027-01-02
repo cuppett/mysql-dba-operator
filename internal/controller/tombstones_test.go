@@ -403,15 +403,21 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		allow(clusterB, "team-b")
 
 		// B's Database over its surviving database is refused; nothing dropped.
+		// The row at B's resource UID carries cluster_id A (reassignment of a
+		// legacy row), so the own-resource trust check reports it untrusted
+		// with cluster_id changed rather than ignoring it.
 		bObj := addDatabase(clusterB, "team-b", "b-obj", "b-uid", shared)
 		Expect(clusterB.reconcile(bObj)).To(Succeed())
-		Expect(databaseSays(clusterB, bObj)).To(Equal(messageNoPermission))
+		Expect(databaseSays(clusterB, bObj)).ToNot(Equal(messageInSync))
+		_, err := clusterB.adminConnection.DatabaseRecorded(server, "B", bObj)
+		Expect(err).To(MatchError(orm.ErrUntrustedRow))
 		Expect(databaseOnServer(server, shared)).To(BeTrue())
 
-		// B's finalizer drops nothing.
+		// B's finalizer drops nothing, and the untrusted row keeps the
+		// finalizer in place so the deletion is retried rather than skipped.
 		clusterB.deleteResource(bObj)
-		Expect(clusterB.reconcile(bObj)).To(Succeed())
-		Expect(clusterB.gone(bObj)).To(BeTrue())
+		Expect(clusterB.reconcile(bObj)).To(MatchError(orm.ErrUntrustedRow))
+		Expect(clusterB.gone(bObj)).To(BeFalse())
 		Expect(databaseOnServer(server, shared)).To(BeTrue())
 		bTs, err := orm.DatabaseRows(server, "B", orm.TombstoneKey("B", shared))
 		Expect(err).ToNot(HaveOccurred())
@@ -433,7 +439,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		// Reassignment alone does not restore trust: the row is still
 		// unsigned, so B stays blocked too.
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET cluster_id = 'B' WHERE namespace IN ('team-b')")
-		bAgain := addDatabase(clusterB, "team-b", "b-obj", "b-uid", shared)
+		bAgain := addDatabase(clusterB, "team-b", "b-again", "b-uid", shared)
 		Expect(clusterB.reconcile(bAgain)).To(Succeed())
 		Expect(databaseSays(clusterB, bAgain)).ToNot(Equal(messageInSync))
 		Expect(databaseOnServer(server, shared)).To(BeTrue())

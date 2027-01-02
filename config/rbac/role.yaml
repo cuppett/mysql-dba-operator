@@ -18,19 +18,20 @@ rules:
   - watch
 - apiGroups:
   - ""
-  resources:
-  - events
-  verbs:
-  - create
-  - patch
-- apiGroups:
-  - ""
   resourceNames:
   - kube-system
   resources:
   - namespaces
   verbs:
   - get
+- apiGroups:
+  - ""
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
 - apiGroups:
   - mysql.apps.cuppett.dev
   resources:

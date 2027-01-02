@@ -1,7 +1,10 @@
 package controller
 
 // Events report an untrusted ledger row on the resource, and grant outcomes.
+// recorder.Eventf writes events.k8s.io/v1, not core v1, so both groups are
+// needed.
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 import (
 	"context"
