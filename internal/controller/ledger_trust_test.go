@@ -252,20 +252,20 @@ func TestSplitUntrustedRow(t *testing.T) {
 	untrusted := &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: "uid", ClusterID: "c", Name: "db"}
 	other := errors.New("alter failed")
 
-	if remaining, found := splitUntrustedRow(nil); remaining != nil || found != nil {
-		t.Errorf("nil error: got (%v, %v), want (nil, nil)", remaining, found)
+	if found, remaining := splitUntrustedRow(nil); found != nil || remaining != nil {
+		t.Errorf("nil error: got (%v, %v), want (nil, nil)", found, remaining)
 	}
-	if remaining, found := splitUntrustedRow(untrusted); remaining != nil || found != untrusted {
-		t.Errorf("sole untrusted row: got (%v, %v), want (nil, untrusted)", remaining, found)
+	if found, remaining := splitUntrustedRow(untrusted); remaining != nil || found != untrusted {
+		t.Errorf("sole untrusted row: got (%v, %v), want (untrusted, nil)", found, remaining)
 	}
-	if remaining, found := splitUntrustedRow(other); remaining != other || found != nil {
-		t.Errorf("sole other error: got (%v, %v), want (other, nil)", remaining, found)
+	if found, remaining := splitUntrustedRow(other); remaining != other || found != nil {
+		t.Errorf("sole other error: got (%v, %v), want (nil, other)", found, remaining)
 	}
-	if remaining, found := splitUntrustedRow(errors.Join(other, untrusted)); !errors.Is(remaining, other) || found != untrusted {
-		t.Errorf("joined errors: got (%v, %v), want (other, untrusted)", remaining, found)
+	if found, remaining := splitUntrustedRow(errors.Join(other, untrusted)); !errors.Is(remaining, other) || found != untrusted {
+		t.Errorf("joined errors: got (%v, %v), want (untrusted, other)", found, remaining)
 	}
-	if remaining, found := splitUntrustedRow(errors.Join(untrusted, other, untrusted)); !errors.Is(remaining, other) || found != untrusted {
-		t.Errorf("joined errors with two untrusted rows: got (%v, %v), want (other, untrusted)", remaining, found)
+	if found, remaining := splitUntrustedRow(errors.Join(untrusted, other, untrusted)); !errors.Is(remaining, other) || found != untrusted {
+		t.Errorf("joined errors with two untrusted rows: got (%v, %v), want (untrusted, other)", found, remaining)
 	}
 }
 

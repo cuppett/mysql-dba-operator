@@ -208,22 +208,13 @@ func applyLedgerTrust(instance *mysqlv2alpha1.AdminConnection, untrusted *orm.Un
 	})
 }
 
-// untrustedRow returns the first untrusted row error wrapped in err, if any.
-func untrustedRow(err error) *orm.UntrustedRowError {
-	untrusted, ok := goerrors.AsType[*orm.UntrustedRowError](err)
-	if ok {
-		return untrusted
-	}
-	return nil
-}
-
 // splitUntrustedRow separates the untrusted-row errors joined into err
-// from everything else. It returns the remaining error — nil when every
-// part of err was an untrusted row, so the caller can tell a sole
-// untrusted row (which a live resource swallows into a recheck) from a
-// pass that also failed some other way — and the first untrusted row
-// found, if any.
-func splitUntrustedRow(err error) (error, *orm.UntrustedRowError) {
+// from everything else. It returns the first untrusted row found, if
+// any, and the remaining error — nil when every part of err was an
+// untrusted row, so the caller can tell a sole untrusted row (which a
+// live resource swallows into a recheck) from a pass that also failed
+// some other way.
+func splitUntrustedRow(err error) (*orm.UntrustedRowError, error) {
 	if err == nil {
 		return nil, nil
 	}
@@ -231,7 +222,7 @@ func splitUntrustedRow(err error) (error, *orm.UntrustedRowError) {
 		var remaining []error
 		var found *orm.UntrustedRowError
 		for _, part := range multi.Unwrap() {
-			rest, untrusted := splitUntrustedRow(part)
+			untrusted, rest := splitUntrustedRow(part)
 			if untrusted != nil && found == nil {
 				found = untrusted
 			}
@@ -241,15 +232,15 @@ func splitUntrustedRow(err error) (error, *orm.UntrustedRowError) {
 		}
 		switch len(remaining) {
 		case 0:
-			return nil, found
+			return found, nil
 		case 1:
-			return remaining[0], found
+			return found, remaining[0]
 		default:
-			return goerrors.Join(remaining...), found
+			return found, goerrors.Join(remaining...)
 		}
 	}
 	if untrusted, ok := goerrors.AsType[*orm.UntrustedRowError](err); ok {
-		return nil, untrusted
+		return untrusted, nil
 	}
-	return err, nil
+	return nil, err
 }

@@ -190,7 +190,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				renewed = true
 			}
 		}
-		if remaining, untrusted := splitUntrustedRow(err); untrusted != nil {
+		if untrusted, remaining := splitUntrustedRow(err); untrusted != nil {
 			if remaining != nil {
 				// As for Database: an untrusted row must not hide a
 				// real failure, so the other parts of the error stay
