@@ -231,6 +231,33 @@ var _ = Describe("Leases (#217)", func() {
 		Expect(renewed.Sub(now)).To(BeNumerically("<=", 61*time.Second))
 	})
 
+	It("a failing ALTER is not hidden by a planted untrusted rn: row", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"n3-rn_db"}, []string{})
+		database := isolatedDatabase("n3-rn-db", "n3-rn_db")
+		database.Spec.CharacterSet = "utf8mb4"
+		cluster := newIsolatedCluster(database)
+		setLeaseTimeout(cluster, "60s")
+		Expect(cluster.reconcile(database)).To(Succeed())
+
+		// An unsigned rn: note planted by SQL: renewal reads it and
+		// reports it untrusted, joined to the pass error.
+		uid := string(database.UID)
+		execSQL(server, "INSERT INTO "+orm.DatabaseName+".managed_databases "+
+			"(uuid, cluster_id, namespace, name, database_name, created_at, updated_at) VALUES ("+
+			quoteSQL(orm.RenameKey(uid))+", "+quoteSQL(testClusterID)+", "+quoteSQL(isolatedNamespace)+", "+
+			quoteSQL(database.Name)+", "+quoteSQL("n3-rn_db")+", NOW(3), NOW(3))")
+
+		fetched := &mysqlv2alpha1.Database{}
+		Expect(cluster.client.Get(ctx, requestFor(database).NamespacedName, fetched)).To(Succeed())
+		fetched.Spec.CharacterSet = "latin1"
+		Expect(cluster.client.Update(ctx, fetched)).To(Succeed())
+		failStatements(cluster.db, withSQL("ALTER DATABASE"))
+		// The ALTER failure must survive: clearing the joined error
+		// because one part was an untrusted row would lose the backoff.
+		Expect(cluster.reconcile(fetched)).To(MatchError(errInjected))
+	})
+
 	It("T9: a due user lease is renewed on a passing pass", func() {
 		server := serverDB()
 		DeferCleanup(forgetOnServer, server, []string{"t9-user_db"}, []string{"t9-user"})

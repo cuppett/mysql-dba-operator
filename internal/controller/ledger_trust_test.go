@@ -7,6 +7,7 @@ package controller
 // writes nothing to the AdminConnection.
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -225,6 +226,30 @@ var _ = Describe("LedgerVerifiable single writer", func() {
 		expectEventAction(recorder, "Warning", "UntrustedLedgerRow", "UntrustedLedgerRow")
 	})
 })
+
+// splitUntrustedRow keeps a real failure when an untrusted row is
+// joined into the same error, and reports nil remaining only when the
+// untrusted row is the sole error.
+func TestSplitUntrustedRow(t *testing.T) {
+	untrusted := &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: "uid", ClusterID: "c", Name: "db"}
+	other := errors.New("alter failed")
+
+	if remaining, found := splitUntrustedRow(nil); remaining != nil || found != nil {
+		t.Errorf("nil error: got (%v, %v), want (nil, nil)", remaining, found)
+	}
+	if remaining, found := splitUntrustedRow(untrusted); remaining != nil || found != untrusted {
+		t.Errorf("sole untrusted row: got (%v, %v), want (nil, untrusted)", remaining, found)
+	}
+	if remaining, found := splitUntrustedRow(other); remaining != other || found != nil {
+		t.Errorf("sole other error: got (%v, %v), want (other, nil)", remaining, found)
+	}
+	if remaining, found := splitUntrustedRow(errors.Join(other, untrusted)); !errors.Is(remaining, other) || found != untrusted {
+		t.Errorf("joined errors: got (%v, %v), want (other, untrusted)", remaining, found)
+	}
+	if remaining, found := splitUntrustedRow(errors.Join(untrusted, other, untrusted)); !errors.Is(remaining, other) || found != untrusted {
+		t.Errorf("joined errors with two untrusted rows: got (%v, %v), want (other, untrusted)", remaining, found)
+	}
+}
 
 // A cluster_id edit on a live owner's row is untrusted even with the
 // signature cleared, on both tables; a foreign row with no live UID is

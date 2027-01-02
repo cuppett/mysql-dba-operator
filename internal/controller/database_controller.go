@@ -168,13 +168,20 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 				err = goerrors.Join(err, renewErr)
 			}
 		}
-		if untrusted := untrustedRow(err); untrusted != nil {
+		if remaining, untrusted := splitUntrustedRow(err); untrusted != nil {
+			if remaining != nil {
+				// An untrusted row must not hide a real failure: keep
+				// the other parts of the error so backoff applies.
+				r.Log.Error(err, "Ledger row is untrusted alongside other errors")
+			}
 			reportUntrusted(r.Recorder, loop.instance, untrusted)
 			if loop.instance.GetDeletionTimestamp() == nil {
 				// A live resource requeues on the recheck interval instead
-				// of retrying hot. On deletion the error stays, so the
-				// finalizer retries with backoff rather than dropping it.
-				err = nil
+				// of retrying hot, unless the pass also failed: then the
+				// remaining error stays and backoff applies. On
+				// deletion the error stays, so the finalizer retries
+				// with backoff rather than dropping it.
+				err = remaining
 			}
 		}
 		result = recheck(result, err, loop.instance, leaseAwareInterval(r.RecheckInterval, loop.adminConnection))
