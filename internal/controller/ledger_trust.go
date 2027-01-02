@@ -103,7 +103,7 @@ func databaseRowViolation(row orm.ManagedDatabase, clusterID, serverID string) *
 		return nil
 	}
 	return &orm.UntrustedRowError{Table: orm.TableDatabases, Uuid: row.Uuid, ClusterID: row.ClusterId,
-		Name: row.DatabaseName,
+		Name:   row.DatabaseName,
 		Reason: "cluster_id changed: row carries cluster_id " + row.ClusterId + ", not this cluster's " + clusterID}
 }
 
@@ -124,7 +124,7 @@ func userRowViolation(row orm.ManagedUser, clusterID, serverID string) *orm.Untr
 		return nil
 	}
 	return &orm.UntrustedRowError{Table: orm.TableUsers, Uuid: row.Uuid, ClusterID: row.ClusterId,
-		Name: row.Username,
+		Name:   row.Username,
 		Reason: "cluster_id changed: row carries cluster_id " + row.ClusterId + ", not this cluster's " + clusterID}
 }
 

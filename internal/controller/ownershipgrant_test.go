@@ -297,7 +297,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 		grant := addGrant(cluster, "takeover-bound-ns", "grant-bound-ns", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
 			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: name,
-			Action:   mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+			Action: mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
 		})
 		cluster.reconcileGrant(grant)
 		expectPending(cluster.fetchGrant(grant), "bound to namespace")
@@ -331,7 +331,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 		grant := addGrant(cluster, "takeover-ns-bound", "grant-ns-bound", mysqlv2alpha1.OwnershipGrantSpec{
 			ServerRef: grantServerRef(), Namespace: ns,
 			Resource: mysqlv2alpha1.GrantResourceDatabase,
-			Action:    mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+			Action:   mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
 		})
 		cluster.reconcileGrant(grant)
 		expectPending(cluster.fetchGrant(grant), "bound to namespace")
@@ -646,7 +646,7 @@ var _ = Describe("Ownership grants (#217)", func() {
 			Action: mysqlv2alpha1.GrantActionAdopt,
 		})
 		rows := make([]string, 0, 257)
-		for i := 0; i < 257; i++ {
+		for i := range 257 {
 			rows = append(rows, fmt.Sprintf("row-%d", i))
 		}
 		_, err := cluster.grants.apply(ctx, grant, rows, "")

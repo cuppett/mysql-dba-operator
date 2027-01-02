@@ -498,8 +498,8 @@ func TestNamespacedInstallLedgerKeyBootstrapAllowed(t *testing.T) {
 // carries the total in the message instead.
 func TestOwnershipGrantStatusRowsCappedByTheCRD(t *testing.T) {
 	grant := &mysqlv2alpha1.OwnershipGrant{Spec: mysqlv2alpha1.OwnershipGrantSpec{
-		ServerRef:  mysqlv2alpha1.AdminConnectionRef{Namespace: "mysql-dba-operator-admin", Name: "db1"},
-		Namespace:  "tenant-a", Resource: mysqlv2alpha1.GrantResourceDatabase,
+		ServerRef: mysqlv2alpha1.AdminConnectionRef{Namespace: "mysql-dba-operator-admin", Name: "db1"},
+		Namespace: "tenant-a", Resource: mysqlv2alpha1.GrantResourceDatabase,
 		Name: "capped_db", Action: mysqlv2alpha1.GrantActionAdopt,
 	}}
 	grant.Name = "capped-rows"
