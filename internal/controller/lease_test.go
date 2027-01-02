@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
@@ -383,14 +384,26 @@ var _ = Describe("Leases (#217)", func() {
 		Expect(cluster.reconcile(database)).To(Succeed())
 		Expect(databaseOnServer(server, "t13_db")).To(BeTrue())
 
-		// Rebuilt: a fresh reconciler over the same server and the
-		// same key sees the row as its own, with no grant.
-		rebuilt := newIsolatedCluster(database)
-		recorded, err := rebuilt.adminConnection.DatabaseRecorded(server, testClusterID, database)
+		// Rebuilt: a genuinely new AdminConnection (a new UID, the same
+		// namespace/name and key) sees the row as its own, with no
+		// grant. The server identity is namespace/name, so the UID
+		// change does not orphan the row.
+		rebuiltConnection := *cluster.adminConnection
+		rebuiltConnection.UID = types.UID("rebuilt-adminconnection")
+		rebuilt := newIsolatedClusterWithAdminConnection(&rebuiltConnection, database)
+		recorded, err := rebuilt.adminConnection.DatabaseRecorded(rebuilt.db, testClusterID, database)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(recorded).To(BeTrue())
 		Expect(rebuilt.reconcile(database)).To(Succeed())
 		Expect(databaseOnServer(server, "t13_db")).To(BeTrue())
+
+		// An AdminConnection with a different namespace/name is a
+		// different server: the same row does not verify for it.
+		otherConnection := *cluster.adminConnection
+		otherConnection.Name = "other-server"
+		other := newIsolatedClusterWithAdminConnection(&otherConnection, database)
+		_, err = other.adminConnection.DatabaseRecorded(other.db, testClusterID, database)
+		Expect(err).To(MatchError(orm.ErrUntrustedRow))
 	})
 
 	It("T13: a rebuilt cluster with a different key must delete and Adopt", func() {

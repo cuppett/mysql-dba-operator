@@ -32,7 +32,7 @@ const (
 
 // grantServerRef names the AdminConnection the isolated clusters carry.
 func grantServerRef() mysqlv2alpha1.AdminConnectionRef {
-	return mysqlv2alpha1.AdminConnectionRef{Namespace: isolatedNamespace, Name: "server"}
+	return mysqlv2alpha1.AdminConnectionRef{Namespace: adminNamespace, Name: "test"}
 }
 
 // addGrant creates an OwnershipGrant in the cluster's fake API.

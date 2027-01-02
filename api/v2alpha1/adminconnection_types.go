@@ -527,11 +527,12 @@ func (in *AdminConnection) GetDatabaseConnection(ctx context.Context, kubeClient
 func (in *AdminConnection) GetDatabaseConnectionWithin(ctx context.Context, kubeClient client.Client, clusterID string,
 	cache map[types.UID]*orm.ConnectionDefinition, limits orm.ConnectionLimits) (*gorm.DB, error) {
 
-	// Every connection is to the server this AdminConnection names. Its UID is
-	// the server identity carried on each session and covered by every ledger
-	// row's signature: a row copied from another server's ledger fails
-	// verification here.
-	ctx = orm.WithServerIdentity(ctx, string(in.UID))
+	// Every connection is to the server this AdminConnection names. Its
+	// namespace/name is the server identity carried on each session and
+	// covered by every ledger row's signature: a row copied from another
+	// server's ledger fails verification here. namespace/name survives
+	// deleting and re-creating the AdminConnection, which changes its UID.
+	ctx = orm.WithServerIdentity(ctx, in.Namespace+"/"+in.Name)
 
 	limits = withDefaults(limits)
 	// Deferred first, so it runs after the lock is released: closing a pool

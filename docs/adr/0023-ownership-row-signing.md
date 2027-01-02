@@ -37,7 +37,7 @@ so any cross-cluster fact must live in the ledger.
    an algorithm-tagged, multi-signature envelope
    `v2:<alg>:<keyid>:<base64>[,<alg>:<keyid>:<base64>...]` over a canonical,
    length-prefixed, domain-separated payload covering the **server identity**
-   (the AdminConnection's `metadata.uid`), `uuid`, `cluster_id`,
+   (the AdminConnection's namespace/name), `uuid`, `cluster_id`,
    `namespace`, `name`, `database_name` (or `username` + `host`),
    `created_at`, `updated_at`, `grant_uid`, `lease_until` and the table name.
    One process-wide key signs every AdminConnection, so the server identity is
@@ -45,9 +45,14 @@ so any cross-cluster fact must live in the ledger.
    from server A's ledger to server B's: the payload was produced for server
    A, so it fails verification on B. Payload version `v2` (the prefix changed
    from `v1` when the server identity was added; no released installs, no
-   migration — rows signed under `v1` fail closed). Recreating an
-   AdminConnection by hand therefore orphans the rows it wrote (fail-closed);
-   a cluster restored from backup keeps its UIDs and verifies.
+   migration — rows signed under `v1` fail closed). The identity is
+   namespace/name, not the UID, so deleting and re-creating an
+   `AdminConnection` does not orphan the rows it wrote; one
+   `AdminConnection` per managed server is the supported topology, and a
+   second one to the same server under a different namespace/name sees
+   the first one's rows as another server's. The envelope stays `v2`:
+   the structure is unchanged and there are no released installs to
+   migrate.
    `alg` is explicit (`ES256`, `MLDSA44/65/87`, ...), allowing classical + PQ
    co-signatures during migration. A row is *trusted* iff every required
    algorithm in the allowed-set has a verifying signature whose `(alg,
@@ -156,12 +161,15 @@ so any cross-cluster fact must live in the ledger.
    key-exchange groups (`CurvePreferences`) and to any future envelope
    encryption, never to the signer interface. Ledger rows carry no
    confidential payload.
-8. **Disaster recovery is not gated by the lease.** Restore the key and the
-   rebuilt cluster is the same signer: restored rows verify and it owns them
-   with no takeover. Lost key, or a row that must change hands: delete the row
-   (absent name → `Adopt`) or `Takeover` after expiry — deleting the row makes
-   the lease moot. The lease only gates an in-place takeover of a surviving
-   foreign row while the old owner might still be renewing.
+8. **Disaster recovery is not gated by the lease.** Restore the key Secret (or
+   KMS key, later) and keep the old `--cluster-id`, and the rebuilt cluster is
+   the same signer: restored rows verify and it owns them with no takeover,
+   and an `AdminConnection` may be re-created freely (the server identity is
+   namespace/name, not the UID). Lost key, or a row that must change hands:
+   delete the row (absent name → `Adopt`) or `Takeover` after expiry —
+   deleting the row makes the lease moot. The lease only gates an in-place
+   takeover of a surviving foreign row while the old owner might still be
+   renewing.
 9. **No migration.** There are no released installs to keep (no users, not on
    OperatorHub, community project). There is no upgrade path, no backfill, no
    NULL-means-legacy semantics and no sign-on-first-reconcile window: a row

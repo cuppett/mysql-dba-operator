@@ -135,10 +135,14 @@ lease never gates a fresh `Adopt`: if the row is deleted
 (or the server has no row for the name), `Adopt` applies at once.
 Restoring the signing key and the ledger together makes a rebuilt
 cluster the same signer again — its rows verify and it owns them with
-no grant at all. The server identity in the signature is the
-`AdminConnection`'s `metadata.uid`, so recreating an `AdminConnection` by
-hand orphans the rows it wrote (they fail closed); a cluster restored from
-backup keeps its UIDs and verifies.
+no grant at all. Keep passing the old `--cluster-id` (a rebuild changes
+the `kube-system` UID it would otherwise default to). The server identity
+in the signature is the `AdminConnection`'s namespace/name, so an
+`AdminConnection` may be deleted and re-created freely without orphaning
+the rows it wrote. One `AdminConnection` per managed server is the
+supported topology: a second `AdminConnection` to the same server, under
+a different namespace/name, sees the first one's rows as another server's
+and cannot own them.
 
 What happens on adoption:
 

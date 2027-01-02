@@ -439,7 +439,7 @@ var _ = Describe("Reclaim policies and adoption (#221, #226)", func() {
 		sameName := isolatedDatabase("same-name-b", name)
 		sameName.Name, sameName.Namespace = owner.Name, namespaceB
 		sameName.UID = types.UID("uid-other-b")
-		sameName.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{Namespace: isolatedNamespace, Name: "server"}
+		sameName.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{Namespace: adminNamespace, Name: "test"}
 		sameName.Status = mysqlv2alpha1.DatabaseStatus{}
 		Expect(cluster.client.Create(ctx, sameName)).To(Succeed())
 		reconcileAll(cluster, 3, sameName)

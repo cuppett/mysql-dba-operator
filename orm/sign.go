@@ -41,7 +41,9 @@ const (
 	MaxEnvelopeLength = 8192
 	// envelopeVersion prefixes both the stored envelope and the canonical
 	// payload. It is v2: the payload now carries the server identity (the
-	// AdminConnection's UID), so rows written under v1 fail closed.
+	// AdminConnection's namespace/name), so rows written under v1 fail closed.
+	// The identity is namespace/name, not the UID, so rows still verify
+	// after the AdminConnection is deleted and re-created.
 	envelopeVersion = "v2"
 	// TableDatabases and TableUsers name the ledger tables in errors and
 	// canonical payloads.
@@ -309,7 +311,7 @@ func ParsePublicKeyPEM(pemBytes []byte) (crypto.PublicKey, error) {
 	return pub, nil
 }
 
-// The server identity is the AdminConnection's UID. It travels in the
+// The server identity is the AdminConnection's namespace/name. It travels in the
 // context of every connection the operator opens, and is part of every row's
 // signed payload, so a row copied from one server's ledger to another's
 // fails verification.
@@ -407,10 +409,11 @@ func signUserRow(row *ManagedUser, serverID string) error {
 // DatabasePayload is the canonical payload signed for a database row:
 // v2|<table>| followed by <len>:<value> fields joined with |, in a fixed
 // order. The length prefix is what makes cluster_id="a/b" unambiguous.
-// serverID is the AdminConnection's UID: the identity of the server whose
-// ledger holds the row. One process-wide key signs every AdminConnection, so
-// without serverID a row copied from one server's ledger to another's would
-// still verify; with it, a row written for another server fails verification.
+// serverID is the AdminConnection's namespace/name: the identity of the
+// server whose ledger holds the row. One process-wide key signs every
+// AdminConnection, so without serverID a row copied from one server's
+// ledger to another's would still verify; with it, a row written for
+// another server fails verification.
 func DatabasePayload(row ManagedDatabase, serverID string) string {
 	return payload(TableDatabases,
 		row.Uuid, row.ClusterId, serverID, row.Namespace, row.Name, row.DatabaseName,
@@ -458,7 +461,7 @@ func epochTime() time.Time {
 }
 
 // VerifyDatabaseRow checks one row against the verifier set for the given
-// server identity (the AdminConnection's UID): structural invariants first,
+// server identity (the AdminConnection's namespace/name): structural invariants first,
 // then the envelope. It sets Trusted and UntrustedReason. The row's own
 // ClusterId and the serverID are both part of the payload, so a row written
 // for another cluster or another server fails verification.

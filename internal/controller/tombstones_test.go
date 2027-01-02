@@ -41,7 +41,7 @@ func addDatabase(c *isolatedCluster, namespace, resourceName, uid, dbName string
 	database := isolatedDatabase(resourceName, dbName)
 	database.Namespace = namespace
 	database.UID = types.UID(uid)
-	database.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{Namespace: isolatedNamespace, Name: "server"}
+	database.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{Namespace: adminNamespace, Name: "test"}
 	Expect(c.client.Create(ctx, database)).To(Succeed())
 	return database
 }
@@ -54,7 +54,7 @@ func addUser(c *isolatedCluster, namespace, resourceName, uid, username string) 
 	user.Namespace = namespace
 	user.UID = types.UID(uid)
 	user.Status.Username = ""
-	user.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{Namespace: isolatedNamespace, Name: "server"}
+	user.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{Namespace: adminNamespace, Name: "test"}
 	Expect(c.client.Create(ctx, user)).To(Succeed())
 	return user
 }

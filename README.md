@@ -278,15 +278,14 @@ the same server.
 <code>--cluster-id</code> when set (at most 36 characters; a UUID is typical),
 and otherwise from the UID of the <code>kube-system</code> namespace, read once
 at startup. A rebuilt cluster has a new <code>kube-system</code> UID, so pass
-<code>--cluster-id</code> with the old value to reclaim its rows. On a server
-that was already shared by several operators before this upgrade, the legacy
-rows carry no cluster id: the first operator to upgrade stamps them all with its
-own id. Reassign the others' rows before those clusters upgrade, by namespace:</p>
-
-<pre>
-UPDATE zz_dba_operator.managed_databases SET cluster_id = '&lt;other cluster id&gt;' WHERE namespace IN ('ns-a', 'ns-b');
-UPDATE zz_dba_operator.managed_users SET cluster_id = '&lt;other cluster id&gt;' WHERE namespace IN ('ns-a', 'ns-b');
-</pre>
+<code>--cluster-id</code> with the old value to reclaim its rows. The signing
+key is separate: restore the key Secret (or KMS key, later) and keep the old
+<code>--cluster-id</code>, and the rebuilt cluster owns its rows again with no
+grant; an <code>AdminConnection</code> may be re-created freely, since the
+server identity in the signature is its namespace/name, not its UID. Do not
+hand-edit a row's <code>cluster_id</code> in SQL: the signature covers it, so
+the row becomes untrusted. Legacy rows written before cluster ids carry no
+cluster id, and the first operator to upgrade stamps them all with its own id.</p>
 
 If the operator cannot tell whether the owner still exists, as when its
 namespace is not watched, the name is not taken and

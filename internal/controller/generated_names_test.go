@@ -193,7 +193,7 @@ var _ = Describe("A generated name already taken", func() {
 		server := serverDB()
 		database := isolatedDatabase("gen-taken", "")
 		database.Spec = mysqlv2alpha1.DatabaseSpec{
-			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
+			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Namespace: adminNamespace, Name: "test"},
 			BaseName:        "taken",
 		}
 		generated := mysqlv2alpha1.GeneratedDatabaseName("taken", string(database.UID))
@@ -222,7 +222,7 @@ var _ = Describe("A generated name already taken", func() {
 		user.UID = types.UID("user-gen-taken")
 		user.Name = "gen-taken-user"
 		user.Spec = mysqlv2alpha1.DatabaseUserSpec{
-			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
+			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Namespace: adminNamespace, Name: "test"},
 			BaseName:        "taken",
 			Authentication:  generatedPassword("gen-taken-user"),
 		}

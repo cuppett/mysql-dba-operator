@@ -81,24 +81,31 @@ type isolatedCluster struct {
 const isolatedNamespace = "isolated"
 
 func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
-	GinkgoHelper()
-
 	// The charset capabilities the Database reconciler validates against.
 	status := fetchAdminConnection().Status
 
 	adminConnection := &mysqlv2alpha1.AdminConnection{
-		// The same server identity as the suite's AdminConnection: every
-		// fixture points at the one test server, so rows written by one
-		// reconcile verify under reads made through another; a spec that
-		// needs a different server identity gives its own AdminConnection a
-		// UID of its own.
-		Name: "server", Namespace: isolatedNamespace, UID: ServerAdminConnection.UID,
+		// The same server identity as the suite's AdminConnection
+		// (namespace/name): every fixture points at the one test server,
+		// so rows written by one reconcile verify under reads made
+		// through another; a spec that needs a different server identity
+		// gives its own AdminConnection a different namespace/name.
+		Name: "test", Namespace: adminNamespace, UID: ServerAdminConnection.UID,
 		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			Host: ServerAdminConnection.Spec.Host,
 			Port: ServerAdminConnection.Spec.Port,
 		},
 		Status: status,
 	}
+	return newIsolatedClusterWithAdminConnection(adminConnection, objects...)
+}
+
+// newIsolatedClusterWithAdminConnection is newIsolatedCluster over a
+// caller-supplied AdminConnection, for specs that need the server
+// identity (namespace/name) or the UID to differ.
+func newIsolatedClusterWithAdminConnection(adminConnection *mysqlv2alpha1.AdminConnection,
+	objects ...client.Object) *isolatedCluster {
+	GinkgoHelper()
 
 	cluster := &isolatedCluster{adminConnection: adminConnection}
 	fakeClient := fake.NewClientBuilder().
@@ -130,15 +137,15 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 	cluster.client = fakeClient
 	cluster.db = db
 	cluster.databases = &DatabaseReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
-		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
+		AdminNamespace: adminNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
 		Recorder: events.NewFakeRecorder(100)}
 	cluster.users = &DatabaseUserReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
-		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
+		AdminNamespace: adminNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
 		Recorder: events.NewFakeRecorder(100)}
 	cluster.connections = &ConnectionReconciler{Client: fakeClient, Scheme: scheme.Scheme,
-		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace}
+		AdminNamespace: adminNamespace, OperatorNamespace: operatorNamespace}
 	cluster.grants = &OwnershipGrantReconciler{Client: fakeClient, Scheme: scheme.Scheme, Connections: connections,
-		AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
+		AdminNamespace: adminNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
 		Recorder: events.NewFakeRecorder(100)}
 	return cluster
 }
@@ -152,7 +159,7 @@ func isolatedDatabase(name string, databaseName string) *mysqlv2alpha1.Database 
 		Name: name, Namespace: isolatedNamespace, UID: types.UID("database-" + name),
 		Finalizers: []string{dbFinalizer},
 		Spec: mysqlv2alpha1.DatabaseSpec{
-			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
+			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Namespace: adminNamespace, Name: "test"},
 			Name:            databaseName,
 		},
 	}
@@ -163,7 +170,7 @@ func isolatedUser(username string, permissions ...mysqlv2alpha1.DatabasePermissi
 		Name: username, Namespace: isolatedNamespace, UID: types.UID("user-" + username),
 		Finalizers: []string{userFinalizer},
 		Spec: mysqlv2alpha1.DatabaseUserSpec{
-			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Name: "server"},
+			AdminConnection: mysqlv2alpha1.AdminConnectionRef{Namespace: adminNamespace, Name: "test"},
 			Username:        username,
 			// An account needs a way to authenticate.
 			Authentication:      generatedPassword(username),

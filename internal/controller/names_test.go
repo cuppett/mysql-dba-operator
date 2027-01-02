@@ -124,7 +124,7 @@ func (c *contested) takes() {
 func contestedName(kind string, namespace string, claimed bool) *contested {
 	GinkgoHelper()
 	c := &contested{server: serverDB(), name: "contested_" + kind}
-	ref := mysqlv2alpha1.AdminConnectionRef{Namespace: isolatedNamespace, Name: "server"}
+	ref := mysqlv2alpha1.AdminConnectionRef{Namespace: adminNamespace, Name: "test"}
 	place := func(object client.Object, name string, namespace string) {
 		object.SetName(name)
 		object.SetNamespace(namespace)
