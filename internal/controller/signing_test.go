@@ -53,6 +53,13 @@ var _ = Describe("Ledger signing", func() {
 		func(tamper func(server *gorm.DB, uid string)) {
 			server := serverDB()
 			DeferCleanup(forgetOnServer, server, []string{"tampered_db"}, []string{})
+			// The "edited database_name" entry leaves the row behind
+			// forgetOnServer's name-based delete, so remove it by uuid:
+			// a leftover untrusted row would poison every later
+			// whole-ledger check in the shared server.
+			DeferCleanup(func() {
+				server.Delete(&orm.ManagedDatabase{}, "uuid = ?", "database-tampered-db")
+			})
 			database := isolatedDatabase("tampered-db", "tampered_db")
 			cluster := newIsolatedCluster(database)
 			Expect(cluster.reconcile(database)).To(Succeed())

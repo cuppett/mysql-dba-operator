@@ -94,6 +94,9 @@ func newIsolatedCluster(objects ...client.Object) *isolatedCluster {
 		Spec: mysqlv2alpha1.AdminConnectionSpec{
 			Host: ServerAdminConnection.Spec.Host,
 			Port: ServerAdminConnection.Spec.Port,
+			// The fixtures live in isolatedNamespace; allow it by list
+			// entry, as the AdminConnection no longer sits in it.
+			AllowedNamespaces: []string{isolatedNamespace},
 		},
 		Status: status,
 	}

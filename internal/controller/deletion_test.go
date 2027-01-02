@@ -377,10 +377,10 @@ var _ = Describe("Deleting resources", func() {
 	It("tells every resource of an AdminConnection about it, however it is referenced", func() {
 		implicit := isolatedDatabase("implicit-db", "implicitdb")
 		explicit := isolatedDatabase("explicit-db", "explicitdb")
-		explicit.Spec.AdminConnection.Namespace = isolatedNamespace
+		explicit.Spec.AdminConnection.Namespace = adminNamespace
 		implicitUser := isolatedUser("implicit-user")
 		explicitUser := isolatedUser("explicit-user")
-		explicitUser.Spec.AdminConnection.Namespace = isolatedNamespace
+		explicitUser.Spec.AdminConnection.Namespace = adminNamespace
 		other := isolatedUser("other-user")
 		other.Spec.AdminConnection.Namespace = "elsewhere"
 		cluster := newIsolatedCluster(implicit, explicit, implicitUser, explicitUser, other)

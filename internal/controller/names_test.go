@@ -160,9 +160,7 @@ func contestedName(kind string, namespace string, claimed bool) *contested {
 	}
 
 	c.cluster = newIsolatedCluster(c.owner)
-	changeAdminConnection(c.cluster, func(spec *mysqlv2alpha1.AdminConnectionSpec) {
-		spec.AllowedNamespaces = []string{otherTenant}
-	})
+	allow(c.cluster, otherTenant)
 	Expect(c.cluster.reconcile(c.owner)).To(Succeed())
 	Expect(c.exists()).To(BeTrue())
 	// Arrives afterwards.

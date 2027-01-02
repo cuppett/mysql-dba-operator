@@ -59,11 +59,12 @@ func addUser(c *isolatedCluster, namespace, resourceName, uid, username string) 
 	return user
 }
 
-// allow lets the cluster's AdminConnection be used from the namespaces given.
+// allow lets the cluster's AdminConnection be used from the namespaces
+// given, in addition to the ones already allowed.
 func allow(c *isolatedCluster, namespaces ...string) {
 	GinkgoHelper()
 	changeAdminConnection(c, func(spec *mysqlv2alpha1.AdminConnectionSpec) {
-		spec.AllowedNamespaces = namespaces
+		spec.AllowedNamespaces = append(spec.AllowedNamespaces, namespaces...)
 	})
 }
 
@@ -269,7 +270,7 @@ var _ = Describe("Tombstones and cluster identity", func() {
 		foreignObj := addDatabase(cluster, isolatedNamespace, "foreign-obj", "foreign-uid", name)
 		other := &DatabaseReconciler{
 			Client: cluster.client, Scheme: cluster.databases.Scheme, Connections: cluster.databases.Connections,
-			AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: otherCluster,
+			AdminNamespace: adminNamespace, OperatorNamespace: operatorNamespace, ClusterID: otherCluster,
 		}
 		Expect(cluster.adminConnection.DatabaseRecorded(server, otherCluster, foreignObj)).To(BeTrue())
 		Expect(cluster.adminConnection.DatabaseRecorded(server, otherCluster, local)).To(BeFalse())

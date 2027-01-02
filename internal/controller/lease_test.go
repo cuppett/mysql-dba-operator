@@ -367,9 +367,7 @@ var _ = Describe("Leases (#217)", func() {
 		createTable(server, "ns_blocked_db")
 		database := isolatedDatabase("ns-blocked-asker", "ns_blocked_db")
 		database.Namespace = ns
-		database.Spec.AdminConnection = mysqlv2alpha1.AdminConnectionRef{
-			Namespace: isolatedNamespace, Name: "server",
-		}
+		database.Spec.AdminConnection = grantServerRef()
 		cluster = newIsolatedCluster(database)
 		allow(cluster, ns)
 		Expect(cluster.reconcile(database)).To(Succeed())

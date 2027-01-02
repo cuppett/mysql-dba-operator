@@ -276,7 +276,7 @@ var _ = Describe("OwnershipGrant review fixes (#217)", func() {
 		// lock makes exactly one of them apply.
 		second := &OwnershipGrantReconciler{
 			Client: cluster.client, Scheme: cluster.databases.Scheme, Connections: cluster.databases.Connections,
-			AdminNamespace: isolatedNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
+			AdminNamespace: adminNamespace, OperatorNamespace: operatorNamespace, ClusterID: testClusterID,
 		}
 		var wg sync.WaitGroup
 		wg.Add(2)

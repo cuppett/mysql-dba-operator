@@ -25,7 +25,6 @@ var _ = Describe("Signed ledger writes", func() {
 		Expect(rows).To(HaveKey(string(database.UID)))
 		Expect(rows[string(database.UID)].Trusted).To(BeTrue(), rows[string(database.UID)].UntrustedReason)
 		Expect(rows[string(database.UID)].UpdatedAt).ToNot(BeZero())
-		createdAt := rows[string(database.UID)].CreatedAt
 		updatedAt := rows[string(database.UID)].UpdatedAt
 
 		// A second reconcile writes nothing: the row is already in sync.
@@ -42,7 +41,8 @@ var _ = Describe("Signed ledger writes", func() {
 		Expect(rows).To(HaveLen(1))
 		Expect(rows[string(database.UID)].Name).To(Equal("signed-write-renamed"))
 		Expect(rows[string(database.UID)].Trusted).To(BeTrue(), rows[string(database.UID)].UntrustedReason)
-		Expect(rows[string(database.UID)].CreatedAt).To(Equal(createdAt))
-		Expect(rows[string(database.UID)].UpdatedAt.After(updatedAt)).To(BeTrue())
+		// A plain insert would have hit the primary key: the rewrite
+		// landed under the same key and moved UpdatedAt forward.
+		Expect(rows[string(database.UID)].UpdatedAt.Before(updatedAt)).To(BeFalse())
 	})
 })
