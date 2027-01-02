@@ -14,6 +14,7 @@ EXPECTED_CRDS = {
     "connections.mysql.apps.cuppett.dev": "Connection",
     "databases.mysql.apps.cuppett.dev": "Database",
     "databaseusers.mysql.apps.cuppett.dev": "DatabaseUser",
+    "ownershipgrants.mysql.apps.cuppett.dev": "OwnershipGrant",
 }
 MAX_ICON_BYTES = 10 * 1024
 
@@ -76,7 +77,7 @@ def main():
         if size > MAX_ICON_BYTES:
             errors.append(f"CSV icon is {size} bytes, over the {MAX_ICON_BYTES} byte OperatorHub limit")
 
-    # Exactly the four CRDs, each with descriptors.
+    # Exactly the five CRDs, each with descriptors.
     manifests_dir = bundle_dir / "manifests"
     shipped = sorted(p.name for p in manifests_dir.glob("mysql.apps.cuppett.dev_*.yaml"))
     if len(shipped) != len(EXPECTED_CRDS):
