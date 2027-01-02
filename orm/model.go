@@ -541,6 +541,9 @@ func OwnUserRow(gormDB *gorm.DB, clusterID, uuid string) (ManagedUser, bool, err
 	return row, true, nil
 }
 
+// lockStrength is SELECT ... FOR UPDATE for the grant reconciler's row locks.
+const lockStrength = "UPDATE"
+
 // LockDatabaseRowsForName locks and returns every ledger row for a database
 // name, from every cluster, with SELECT ... FOR UPDATE. Own-cluster rows are
 // verified. It is the one-transaction eligibility read the grant reconciler
@@ -549,7 +552,7 @@ func OwnUserRow(gormDB *gorm.DB, clusterID, uuid string) (ManagedUser, bool, err
 // (MigrateLedger makes them so), so the row locks hold.
 func LockDatabaseRowsForName(tx *gorm.DB, clusterID string, name string) ([]ManagedDatabase, error) {
 	var records []ManagedDatabase
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+	if err := tx.Clauses(clause.Locking{Strength: lockStrength}).
 		Find(&records, "LOWER(database_name) = LOWER(?)", name).Error; err != nil {
 		return nil, fmt.Errorf("locking the database ownership ledger rows for %q: %w", name, err)
 	}
@@ -565,7 +568,7 @@ func LockDatabaseRowsForName(tx *gorm.DB, clusterID string, name string) ([]Mana
 // host.
 func LockUserRowsByName(tx *gorm.DB, clusterID string, name string, host string) ([]ManagedUser, error) {
 	var records []ManagedUser
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+	if err := tx.Clauses(clause.Locking{Strength: lockStrength}).
 		Find(&records, "LOWER(username) = LOWER(?) AND LOWER(host) = LOWER(?)", name, host).Error; err != nil {
 		return nil, fmt.Errorf("locking the user ownership ledger rows for %q: %w", name, err)
 	}
@@ -582,7 +585,7 @@ func LockUserRowsByName(tx *gorm.DB, clusterID string, name string, host string)
 // rows are verified.
 func LockDatabaseRowsInNamespace(tx *gorm.DB, clusterID string, namespace string) ([]ManagedDatabase, error) {
 	var records []ManagedDatabase
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+	if err := tx.Clauses(clause.Locking{Strength: lockStrength}).
 		Find(&records, "namespace = ?", namespace).Error; err != nil {
 		return nil, fmt.Errorf("locking the database ownership ledger rows in namespace %q: %w", namespace, err)
 	}
@@ -597,7 +600,7 @@ func LockDatabaseRowsInNamespace(tx *gorm.DB, clusterID string, namespace string
 // LockUserRowsInNamespace is LockDatabaseRowsInNamespace for accounts.
 func LockUserRowsInNamespace(tx *gorm.DB, clusterID string, namespace string) ([]ManagedUser, error) {
 	var records []ManagedUser
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+	if err := tx.Clauses(clause.Locking{Strength: lockStrength}).
 		Find(&records, "namespace = ?", namespace).Error; err != nil {
 		return nil, fmt.Errorf("locking the user ownership ledger rows in namespace %q: %w", namespace, err)
 	}

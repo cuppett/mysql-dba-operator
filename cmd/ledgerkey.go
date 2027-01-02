@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"slices"
@@ -183,16 +185,25 @@ func sortedKeys(data map[string][]byte) []string {
 }
 
 // samePublicKey refuses a pub.pem that is not the public half of key.pem.
+// Both are compared as DER-encoded SPKI, as the key id is computed.
 func samePublicKey(pub any, want *ecdsa.PublicKey) error {
 	got, ok := pub.(*ecdsa.PublicKey)
 	if !ok {
 		return fmt.Errorf("ledger public key is a %T, not an ECDSA key", pub)
 	}
-	if got.Curve != want.Curve || got.X.Cmp(want.X) != 0 || got.Y.Cmp(want.Y) != 0 {
-		return errors.New("the ledger key Secret's pub.pem is not the public key of its key.pem")
-	}
-	if got.Curve != elliptic.P256() {
+	if got.Curve != elliptic.P256() || want.Curve != elliptic.P256() {
 		return errors.New("the ledger key is not an ECDSA P-256 key")
+	}
+	gotDER, err := x509.MarshalPKIXPublicKey(got)
+	if err != nil {
+		return fmt.Errorf("encoding the ledger public key: %w", err)
+	}
+	wantDER, err := x509.MarshalPKIXPublicKey(want)
+	if err != nil {
+		return fmt.Errorf("encoding the signing public key: %w", err)
+	}
+	if !bytes.Equal(gotDER, wantDER) {
+		return errors.New("the ledger key Secret's pub.pem is not the public key of its key.pem")
 	}
 	return nil
 }
