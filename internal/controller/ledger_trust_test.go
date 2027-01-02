@@ -111,6 +111,11 @@ var _ = Describe("LedgerVerifiable single writer", func() {
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
 			"SET cluster_id = 'other-cluster' WHERE uuid = "+quoteSQL(string(database.UID)))
 
+		// Scoped to this spec's row: the ledger is shared with every
+		// other spec, so the row's own trust state is asserted, not
+		// that the whole ledger is otherwise clean.
+		Expect(untrustedUuids(server)).To(ContainElement(string(database.UID)))
+
 		cluster.reconcileAdminConnection()
 		condition := ledgerVerifiable(cluster.fetchIsolatedAdminConnection())
 		Expect(condition).ToNot(BeNil())
@@ -174,14 +179,27 @@ var _ = Describe("LedgerVerifiable single writer", func() {
 		Expect(condition).ToNot(BeNil())
 		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 
-		// Repair the row under this cluster's key: the next whole-ledger
-		// check reports the condition True again.
+		// Repair the row under this cluster's key. Asserted scoped to
+		// this spec's row: the ledger is shared, so a leftover untrusted
+		// row from another spec must not make this row look unrepaired.
 		Expect(resignDatabaseRow(server, testClusterID, string(database.UID))).To(Succeed())
+		Expect(untrustedUuids(server)).ToNot(ContainElement(string(database.UID)))
+		found, ok, err := orm.OwnDatabaseRow(server, testClusterID, string(database.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ok).To(BeTrue())
+		Expect(found.Trusted).To(BeTrue(), found.UntrustedReason)
 		cluster.reconcileAdminConnection()
 		condition = ledgerVerifiable(cluster.fetchIsolatedAdminConnection())
 		Expect(condition).ToNot(BeNil())
-		Expect(condition.Status).To(Equal(metav1.ConditionTrue))
-		Expect(condition.Reason).To(Equal(mysqlv2alpha1.AdminConnectionReasonLedgerVerifiable))
+		// The condition must no longer report this row as the finding.
+		// It is True when this row was the only finding, and names some
+		// other row only when a leftover from another spec is present.
+		if condition.Status == metav1.ConditionFalse {
+			Expect(condition.Message).ToNot(ContainSubstring(string(database.UID)))
+		} else {
+			Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+			Expect(condition.Reason).To(Equal(mysqlv2alpha1.AdminConnectionReasonLedgerVerifiable))
+		}
 	})
 
 	It("a resource reconcile alone does not write the AdminConnection status", func() {

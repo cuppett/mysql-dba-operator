@@ -375,7 +375,12 @@ var _ = Describe("Deleting resources", func() {
 	})
 
 	It("tells every resource of an AdminConnection about it, however it is referenced", func() {
+		// The implicit reference omits the namespace: it resolves to the
+		// resource's own namespace, which for this fixture is the
+		// AdminConnection's namespace, so it matches too.
 		implicit := isolatedDatabase("implicit-db", "implicitdb")
+		implicit.Namespace = adminNamespace
+		implicit.Spec.AdminConnection.Namespace = ""
 		explicit := isolatedDatabase("explicit-db", "explicitdb")
 		explicit.Spec.AdminConnection.Namespace = adminNamespace
 		implicitUser := isolatedUser("implicit-user")
