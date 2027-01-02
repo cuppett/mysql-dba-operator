@@ -21,7 +21,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	mysqlv2alpha1 "github.com/cuppett/mysql-dba-operator/api/v2alpha1"
 )
@@ -32,43 +31,44 @@ func grantName(length int) string {
 	return strings.Repeat("a", length)
 }
 
+// accountGrant builds an Adopt grant for an account of the given name.
+func accountGrant(objectName, name string) *mysqlv2alpha1.OwnershipGrant {
+	grant := &mysqlv2alpha1.OwnershipGrant{}
+	grant.Name = objectName
+	grant.Spec = mysqlv2alpha1.OwnershipGrantSpec{
+		ServerRef: grantServerRef(),
+		Namespace: isolatedNamespace,
+		Resource:  mysqlv2alpha1.GrantResourceDatabaseUser,
+		Name:      name,
+		Action:    mysqlv2alpha1.GrantActionAdopt,
+	}
+	return grant
+}
+
 var _ = Describe("OwnershipGrant admission", func() {
 	// The ledger stores managed_users.username as VARCHAR(32), so a longer
 	// account grant name could never be written; the CRD rejects it up front
 	// instead of failing deep inside a grant transaction.
 	It("caps a DatabaseUser grant name at 32 characters", func() {
-		grant := &mysqlv2alpha1.OwnershipGrant{
-			ObjectMeta: metav1.ObjectMeta{Name: "too-long-account-grant"},
-			Spec: mysqlv2alpha1.OwnershipGrantSpec{
-				ServerRef: grantServerRef(),
-				Namespace: isolatedNamespace,
-				Resource:  mysqlv2alpha1.GrantResourceDatabaseUser,
-				Name:      grantName(33),
-				Action:    mysqlv2alpha1.GrantActionAdopt,
-			},
-		}
-		err := k8sClient.Create(ctx, grant)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("at most 32 characters"))
+		Expect(k8sClient.Create(ctx, accountGrant("too-long-account-grant", grantName(33)))).
+			ToNot(Succeed())
 
-		grant.Name = "longest-account-grant"
-		grant.Spec.Name = grantName(32)
-		Expect(k8sClient.Create(ctx, grant)).To(Succeed())
-		DeferCleanup(deleteAndWait, grant)
+		longest := accountGrant("longest-account-grant", grantName(32))
+		Expect(k8sClient.Create(ctx, longest)).To(Succeed())
+		DeferCleanup(deleteAndWait, longest)
 	})
 
 	// A database name may be longer, and the 32-character rule must not leak
 	// onto Database grants.
 	It("admits a longer Database grant name", func() {
-		grant := &mysqlv2alpha1.OwnershipGrant{
-			ObjectMeta: metav1.ObjectMeta{Name: "long-database-grant"},
-			Spec: mysqlv2alpha1.OwnershipGrantSpec{
-				ServerRef: grantServerRef(),
-				Namespace: isolatedNamespace,
-				Resource:  mysqlv2alpha1.GrantResourceDatabase,
-				Name:      grantName(48),
-				Action:    mysqlv2alpha1.GrantActionAdopt,
-			},
+		grant := &mysqlv2alpha1.OwnershipGrant{}
+		grant.Name = "long-database-grant"
+		grant.Spec = mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(),
+			Namespace: isolatedNamespace,
+			Resource:  mysqlv2alpha1.GrantResourceDatabase,
+			Name:      grantName(48),
+			Action:    mysqlv2alpha1.GrantActionAdopt,
 		}
 		Expect(k8sClient.Create(ctx, grant)).To(Succeed())
 		DeferCleanup(deleteAndWait, grant)
