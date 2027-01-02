@@ -25,13 +25,24 @@ var _ = Describe("Signed ledger writes", func() {
 		Expect(rows).To(HaveKey(string(database.UID)))
 		Expect(rows[string(database.UID)].Trusted).To(BeTrue(), rows[string(database.UID)].UntrustedReason)
 		Expect(rows[string(database.UID)].UpdatedAt).ToNot(BeZero())
+		createdAt := rows[string(database.UID)].CreatedAt
+		updatedAt := rows[string(database.UID)].UpdatedAt
 
-		// A second reconcile rewrites the owner row through the upsert's
-		// update branch; it must verify again.
-		Expect(cluster.reconcile(database)).To(Succeed())
+		// A second reconcile writes nothing: the row is already in sync.
+		// Force a real rewrite instead, through the same RecordDatabase
+		// path, with a changed field. The upsert's update branch must
+		// store the new signed values under the same key.
+		Expect(orm.RecordDatabase(server, testClusterID, orm.ManagedDatabase{
+			Uuid: string(database.UID), Namespace: isolatedNamespace,
+			Name: "signed-write-renamed", DatabaseName: "signed-write_db",
+		}, 0, func(other string) bool { return other == "signed-write_db" })).To(Succeed())
+
 		rows, err = orm.DatabaseRows(server, testClusterID, string(database.UID))
 		Expect(err).ToNot(HaveOccurred())
-		Expect(rows).To(HaveKey(string(database.UID)))
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[string(database.UID)].Name).To(Equal("signed-write-renamed"))
 		Expect(rows[string(database.UID)].Trusted).To(BeTrue(), rows[string(database.UID)].UntrustedReason)
+		Expect(rows[string(database.UID)].CreatedAt).To(Equal(createdAt))
+		Expect(rows[string(database.UID)].UpdatedAt.After(updatedAt)).To(BeTrue())
 	})
 })
