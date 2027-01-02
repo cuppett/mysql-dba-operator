@@ -385,3 +385,55 @@ var _ = Describe("A recorded name", func() {
 		}
 	})
 })
+
+var _ = Describe("accountMayBe with an untrusted rename row", func() {
+	It("refuses another user when the victim's rn: row is untrusted", func() {
+		server := serverDB()
+		const victim, existing = "maybe-victim", "maybe-existing"
+		DeferCleanup(forgetOnServer, server, []string{}, []string{victim, existing})
+
+		victimUser := isolatedUser(victim)
+		existingUser := isolatedUser(existing)
+		asker := isolatedUser(victim)
+		asker.Name = "maybe-asker"
+		asker.UID = types.UID("user-maybe-asker")
+		asker.Spec.Authentication = generatedPassword("maybe-asker")
+		cluster := newIsolatedCluster(victimUser, existingUser, asker)
+
+		for range 3 {
+			Expect(cluster.reconcile(victimUser)).To(Succeed())
+		}
+		Expect(userOnServer(server, victim)).To(BeTrue())
+		for range 3 {
+			Expect(cluster.reconcile(existingUser)).To(Succeed())
+		}
+		Expect(userOnServer(server, existing)).To(BeTrue())
+
+		// A forged, unsigned rn: row for the victim's UID naming the existing
+		// account, then the victim's account is dropped: accountMayBe would
+		// read the rename as done and free the name for another user.
+		execSQL(server, "INSERT INTO "+orm.DatabaseName+".managed_users "+
+			"(uuid, cluster_id, namespace, name, username, host, created_at, updated_at) VALUES ("+
+			quoteSQL(orm.RenameKey(string(victimUser.UID)))+", "+quoteSQL(testClusterID)+", "+
+			quoteSQL(isolatedNamespace)+", "+quoteSQL(victim)+", "+quoteSQL(existing)+", '%', NOW(3), NOW(3))")
+		execSQL(server, "DROP USER '"+victim+"'@'%'")
+
+		// The name check itself reports the untrusted row.
+		loop := &UserLoopContext{instance: asker, db: server, clusterID: testClusterID,
+			username: victim, host: "%"}
+		Expect(cluster.users.nameFree(ctx, loop, victim)).To(MatchError(orm.ErrUntrustedRow))
+
+		// A full reconcile refuses: no account is made, no owner row is
+		// written for the asker, and the victim's trusted row is intact.
+		Expect(cluster.reconcile(asker)).To(Succeed())
+		Expect(userOnServer(server, victim)).To(BeFalse())
+		rows, err := orm.UserRows(server, testClusterID, string(asker.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(BeEmpty())
+		victimRows, err := orm.UserRows(server, testClusterID, string(victimUser.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(victimRows).To(HaveKey(string(victimUser.UID)))
+		Expect(victimRows[string(victimUser.UID)].Trusted).To(BeTrue(),
+			victimRows[string(victimUser.UID)].UntrustedReason)
+	})
+})

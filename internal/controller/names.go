@@ -306,6 +306,13 @@ func accountMayBe(loop *UserLoopContext, row ledgerRow, uid string, username str
 	if err != nil {
 		return false, err
 	}
+	// An untrusted row of the other user never authorizes: a forged rn: row
+	// naming an existing account must not free the name for another user.
+	for _, other := range rows {
+		if !other.Trusted {
+			return false, untrustedError(orm.TableUsers, other.Uuid, other.ClusterId, other.Username, other.UntrustedReason)
+		}
+	}
 	var other string
 	switch row.key {
 	case uid:
