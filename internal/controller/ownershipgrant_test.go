@@ -286,6 +286,66 @@ var _ = Describe("Ownership grants (#217)", func() {
 		Expect(fresh.Status.Adopted).To(BeTrue())
 	})
 
+	It("T17: a named Takeover pends when the source row is bound to another namespace", func() {
+		server := serverDB()
+		const name = "bound-ns_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		foreignDatabaseRow(server, grantSourceCluster, "bound-ns-uid", "other-ns", name)
+
+		cluster := newIsolatedCluster()
+		grant := addGrant(cluster, "takeover-bound-ns", "grant-bound-ns", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase, Name: name,
+			Action:   mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		expectPending(cluster.fetchGrant(grant), "bound to namespace")
+
+		// Nothing was taken: the source row is intact and no reservation
+		// was written for this cluster.
+		rows, err := orm.DatabaseRows(server, grantSourceCluster, "bound-ns-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey("bound-ns-uid"))
+		ours, err := orm.DatabaseRows(server, testClusterID, orm.TombstoneKey(testClusterID, name))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ours).To(BeEmpty())
+	})
+
+	It("T17: a namespace-wide Takeover pends when this cluster's row for a taken name is bound elsewhere", func() {
+		server := serverDB()
+		const ns = "ns-bound"
+		const name = "ns-bound_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		foreignDatabaseRow(server, grantSourceCluster, "ns-bound-source", ns, name)
+		// This cluster's reservation for the same name, bound to another
+		// namespace: a reservation key carries no namespace, so writing
+		// one for ns would silently move it.
+		Expect(orm.TombstoneDatabase(server, testClusterID, orm.ManagedDatabase{
+			Namespace: "elsewhere-ns", Name: "elsewhere", DatabaseName: name,
+		})).To(Succeed())
+
+		cluster := newIsolatedCluster()
+		allow(cluster, ns)
+		grant := addGrant(cluster, "takeover-ns-bound", "grant-ns-bound", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: ns,
+			Resource: mysqlv2alpha1.GrantResourceDatabase,
+			Action:    mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		expectPending(cluster.fetchGrant(grant), "bound to namespace")
+
+		// Nothing was taken: the source row and this cluster's row are
+		// both intact.
+		source, err := orm.DatabaseRows(server, grantSourceCluster, "ns-bound-source")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(source).To(HaveKey("ns-bound-source"))
+		ours, err := orm.DatabaseRows(server, testClusterID, orm.TombstoneKey(testClusterID, name))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(ours).To(HaveKey(orm.TombstoneKey(testClusterID, name)))
+	})
+
 	It("T17: Takeover replaces the source cluster's owner row only", func() {
 		server := serverDB()
 		DeferCleanup(forgetOnServer, server, []string{"takeover_db"}, []string{})

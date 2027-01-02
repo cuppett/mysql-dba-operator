@@ -105,6 +105,32 @@ var _ = Describe("LedgerVerifiable single writer", func() {
 		Expect(ledgerVerifiable(admin).Message).To(Equal(condition.Message))
 	})
 
+	It("clears back to True once a tampered row is repaired", func() {
+		server := serverDB()
+		const name = "trust-cleared_db"
+		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
+
+		database := isolatedDatabase("trust-cleared", name)
+		cluster := newIsolatedCluster(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+
+		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET signature = '' "+
+			"WHERE uuid = "+quoteSQL(string(database.UID)))
+		cluster.reconcileAdminConnection()
+		condition := ledgerVerifiable(cluster.fetchIsolatedAdminConnection())
+		Expect(condition).ToNot(BeNil())
+		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+
+		// Repair the row under this cluster's key: the next whole-ledger
+		// check reports the condition True again.
+		Expect(resignDatabaseRow(server, testClusterID, string(database.UID))).To(Succeed())
+		cluster.reconcileAdminConnection()
+		condition = ledgerVerifiable(cluster.fetchIsolatedAdminConnection())
+		Expect(condition).ToNot(BeNil())
+		Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition.Reason).To(Equal(mysqlv2alpha1.AdminConnectionReasonLedgerVerifiable))
+	})
+
 	It("a resource reconcile alone does not write the AdminConnection status", func() {
 		server := serverDB()
 		const name = "trust-resource-only_db"

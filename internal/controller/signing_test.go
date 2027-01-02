@@ -186,4 +186,47 @@ var _ = Describe("Ledger signing", func() {
 		_, err = couldBeOwn(uloop, "chokepoint-user")
 		Expect(err).To(MatchError(orm.ErrUntrustedRow))
 	})
+
+	It("MigrateLedger converts a MyISAM ledger table to InnoDB", func() {
+		server := serverDB()
+		DeferCleanup(func() { Expect(orm.MigrateLedger(server, testClusterID)).To(Succeed()) })
+
+		engineOf := func(table string) string {
+			GinkgoHelper()
+			var engine string
+			Expect(server.Raw("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+				orm.DatabaseName, table).Scan(&engine).Error).To(Succeed())
+			return engine
+		}
+
+		execSQL(server, "ALTER TABLE "+orm.DatabaseName+".managed_databases ENGINE=MyISAM")
+		Expect(engineOf("managed_databases")).To(Equal("MyISAM"))
+
+		Expect(orm.MigrateLedger(server, testClusterID)).To(Succeed())
+		Expect(engineOf("managed_databases")).To(Equal("InnoDB"))
+	})
+
+	It("a row transplanted to another server identity does not verify", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"transplant_db"}, []string{})
+
+		database := isolatedDatabase("transplant-db", "transplant_db")
+		cluster := newIsolatedCluster(database)
+		Expect(cluster.reconcile(database)).To(Succeed())
+		rows, err := orm.DatabaseRows(server, testClusterID, string(database.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows[string(database.UID)].Trusted).To(BeTrue(), rows[string(database.UID)].UntrustedReason)
+
+		// The same physical row read through a connection carrying a
+		// different server identity: as if copied into another
+		// AdminConnection's ledger. The payload pins the server identity,
+		// so it fails verification there.
+		other := server.Session(&gorm.Session{Context: orm.WithServerIdentity(ctx, "other-server")})
+		Expect(orm.ServerIdentity(other)).To(Equal("other-server"))
+		rows, err = orm.DatabaseRows(other, testClusterID, string(database.UID))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(HaveKey(string(database.UID)))
+		Expect(rows[string(database.UID)].Trusted).To(BeFalse())
+		Expect(rows[string(database.UID)].UntrustedReason).ToNot(BeEmpty())
+	})
 })
