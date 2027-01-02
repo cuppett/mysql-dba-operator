@@ -219,9 +219,9 @@ func (r *AdminConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	})
 
 	// The whole-ledger check is the one place LedgerVerifiable is decided:
-	// every own-cluster row on this server is verified, and one untrusted
-	// row holds the condition False naming it. A resource's own reconcile
-	// verifies only its own rows and never clears this condition.
+	// every row on this server is checked, and one untrusted-own row holds
+	// the condition False naming it. A resource's own reconcile verifies
+	// only its own rows and never writes this condition.
 	untrusted, ledgerErr := verifyLedger(db, r.ClusterID)
 	if ledgerErr != nil {
 		// Neither verified nor a finding: the condition keeps its last

@@ -4,8 +4,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"gorm.io/gorm"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -67,18 +65,22 @@ var _ = Describe("Ledger signing", func() {
 			Expect(records).To(HaveKey(string(database.UID)))
 			Expect(records[string(database.UID)].Trusted).To(BeFalse())
 
+			before := &mysqlv2alpha1.AdminConnection{}
+			Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(cluster.adminConnection), before)).To(Succeed())
+
 			Expect(cluster.reconcile(database)).To(Succeed())
 			Expect(databaseOnServer(server, "tampered_db")).To(BeTrue())
 			fetched := &mysqlv2alpha1.Database{}
 			Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(database), fetched)).To(Succeed())
 			Expect(fetched.Status.Message).ToNot(Equal(messageInSync))
 
-			admin := &mysqlv2alpha1.AdminConnection{}
-			Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(cluster.adminConnection), admin)).To(Succeed())
-			condition := meta.FindStatusCondition(admin.Status.Conditions, mysqlv2alpha1.AdminConnectionLedgerVerifiable)
-			Expect(condition).ToNot(BeNil())
-			Expect(condition.Status).To(Equal(metav1.ConditionFalse))
-			Expect(condition.Message).To(ContainSubstring(string(database.UID)))
+			// The LedgerVerifiable condition is the AdminConnection
+			// reconciler's alone: a resource reconcile reports the row by
+			// Event and leaves the AdminConnection status untouched.
+			after := &mysqlv2alpha1.AdminConnection{}
+			Expect(cluster.client.Get(ctx, client.ObjectKeyFromObject(cluster.adminConnection), after)).To(Succeed())
+			Expect(after.ResourceVersion).To(Equal(before.ResourceVersion))
+			Expect(after.Status).To(Equal(before.Status))
 			recorder, ok := cluster.databases.Recorder.(*events.FakeRecorder)
 			Expect(ok).To(BeTrue())
 			Eventually(recorder.Events).Should(Receive(ContainSubstring("UntrustedLedgerRow")))

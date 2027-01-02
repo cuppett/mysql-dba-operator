@@ -167,7 +167,7 @@ func (r *DatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 			}
 		}
 		if untrusted := untrustedRow(err); untrusted != nil {
-			reportUntrusted(ctx, r.Client, r.Recorder, loop.instance, loop.adminConnection, untrusted)
+			reportUntrusted(r.Recorder, loop.instance, untrusted)
 			if loop.instance.GetDeletionTimestamp() == nil {
 				// A live resource requeues on the recheck interval instead
 				// of retrying hot. On deletion the error stays, so the

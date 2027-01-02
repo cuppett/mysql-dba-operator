@@ -469,32 +469,6 @@ func UserRowsInNamespace(gormDB *gorm.DB, clusterID string, namespace string) ([
 	return records, nil
 }
 
-// DatabaseRowsForCluster returns every database ledger row this cluster owns,
-// of every kind, verified. It is the whole-ledger read the AdminConnection
-// reconciler runs to decide LedgerVerifiable. Foreign rows are not returned.
-func DatabaseRowsForCluster(gormDB *gorm.DB, clusterID string) ([]ManagedDatabase, error) {
-	var records []ManagedDatabase
-	if err := gormDB.Find(&records, "cluster_id = BINARY ?", clusterID).Error; err != nil {
-		return nil, fmt.Errorf("reading the database ownership ledger: %w", err)
-	}
-	for i := range records {
-		VerifyDatabaseRow(&records[i], ServerIdentity(gormDB))
-	}
-	return records, nil
-}
-
-// UserRowsForCluster is DatabaseRowsForCluster for the accounts table.
-func UserRowsForCluster(gormDB *gorm.DB, clusterID string) ([]ManagedUser, error) {
-	var records []ManagedUser
-	if err := gormDB.Find(&records, "cluster_id = BINARY ?", clusterID).Error; err != nil {
-		return nil, fmt.Errorf("reading the user ownership ledger: %w", err)
-	}
-	for i := range records {
-		VerifyUserRow(&records[i], ServerIdentity(gormDB))
-	}
-	return records, nil
-}
-
 // OwnDatabaseRow returns this cluster's ledger row with the given uuid,
 // looked up by uuid alone — regardless of the row's cluster_id. It is for the
 // own-resource trust checks: a SQL writer who changes only cluster_id on a

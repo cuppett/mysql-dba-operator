@@ -185,7 +185,7 @@ func (r *DatabaseUserReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			}
 		}
 		if untrusted := untrustedRow(err); untrusted != nil {
-			reportUntrusted(ctx, r.Client, r.Recorder, loop.instance, loop.adminConnection, untrusted)
+			reportUntrusted(r.Recorder, loop.instance, untrusted)
 			if loop.instance.GetDeletionTimestamp() == nil {
 				// As for Database: a live resource requeues on the recheck
 				// interval; on deletion the error stays so the finalizer
