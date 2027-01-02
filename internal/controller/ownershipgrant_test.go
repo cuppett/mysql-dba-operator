@@ -723,6 +723,49 @@ var _ = Describe("Ownership grants (#217)", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(ours).To(BeEmpty())
 	})
+
+	It("a namespace-wide Takeover matches names by the server's case rules", func() {
+		server := serverDB()
+		DeferCleanup(forgetOnServer, server, []string{"Shop", "shop"}, []string{})
+		naming, err := orm.ReadGrantNaming(server)
+		Expect(err).ToNot(HaveOccurred())
+		if naming.LowerCaseNames {
+			Skip("the server folds database name case")
+		}
+
+		// This cluster's own trusted row for shop is a different
+		// database than the source cluster's Shop on a case-sensitive
+		// server, so it must not block the namespace-wide takeover.
+		own := orm.ManagedDatabase{
+			Uuid: "ns-shop-own-uid", ClusterId: testClusterID,
+			Namespace: isolatedNamespace, Name: "ns-shop-own", DatabaseName: "shop",
+		}
+		Expect(server.Create(&own).Error).To(Succeed())
+		Expect(resignDatabaseRow(server, testClusterID, "ns-shop-own-uid")).To(Succeed())
+		DeferCleanup(func() {
+			server.Delete(&orm.ManagedDatabase{}, "uuid = ?", "ns-shop-own-uid")
+		})
+		foreignDatabaseRow(server, grantSourceCluster, "ns-shop-upper-uid", isolatedNamespace, "Shop")
+
+		cluster := newIsolatedCluster()
+		grant := addGrant(cluster, "takeover-ns-shop", "grant-ns-shop", mysqlv2alpha1.OwnershipGrantSpec{
+			ServerRef: grantServerRef(), Namespace: isolatedNamespace,
+			Resource: mysqlv2alpha1.GrantResourceDatabase,
+			Action:   mysqlv2alpha1.GrantActionTakeover, SourceCluster: grantSourceCluster,
+		})
+		cluster.reconcileGrant(grant)
+		applied := cluster.fetchGrant(grant)
+		expectApplied(applied)
+		Expect(applied.Status.Rows).To(Equal([]string{orm.TombstoneKey(testClusterID, "Shop")}))
+
+		// The source row is gone and our own shop row is untouched.
+		gone, err := orm.DatabaseRows(server, grantSourceCluster, "ns-shop-upper-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(gone).To(BeEmpty())
+		kept, err := orm.DatabaseRows(server, testClusterID, "ns-shop-own-uid")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(kept).To(HaveKey("ns-shop-own-uid"))
+	})
 })
 
 var _ = Describe("OwnershipGrant admission (#217)", func() {
@@ -774,6 +817,29 @@ var _ = Describe("OwnershipGrant admission (#217)", func() {
 		Expect(k8sClient.Update(ctx, fresh)).To(HaveOccurred())
 	})
 })
+
+// blockingOwnDatabase matches by the server's case rules: on a folding
+// server our Shop blocks a source shop; on a case-sensitive server our
+// shop does not block a different database Shop.
+func TestBlockingOwnDatabaseSameName(t *testing.T) {
+	r := &OwnershipGrantReconciler{ClusterID: testClusterID}
+	rows := []orm.ManagedDatabase{{Uuid: "own-shop", ClusterId: testClusterID,
+		Namespace: isolatedNamespace, DatabaseName: "Shop", Trusted: true}}
+	folding := orm.GrantNaming{LowerCaseNames: true}
+	if got := r.blockingOwnDatabase(rows, []string{"shop"}, folding, isolatedNamespace); got == "" {
+		t.Error("folding server: own Shop should block source shop")
+	}
+	if got := r.blockingOwnDatabase(rows, []string{"shop"}, orm.GrantNaming{}, isolatedNamespace); got != "" {
+		t.Errorf("case-sensitive server: own Shop should not block source shop, got %q", got)
+	}
+	rows[0].DatabaseName = "shop"
+	if got := r.blockingOwnDatabase(rows, []string{"Shop"}, orm.GrantNaming{}, isolatedNamespace); got != "" {
+		t.Errorf("case-sensitive server: own shop should not block source Shop, got %q", got)
+	}
+	if got := r.blockingOwnDatabase(rows, []string{"shop"}, orm.GrantNaming{}, isolatedNamespace); got == "" {
+		t.Error("case-sensitive server: own shop should block source shop")
+	}
+}
 
 func TestTruncateStatusMessage(t *testing.T) {
 	if got := truncateStatusMessage("short"); got != "short" {

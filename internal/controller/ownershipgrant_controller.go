@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -721,6 +720,10 @@ func (r *OwnershipGrantReconciler) grantDatabaseNamespace(db *gorm.DB,
 
 	var decision grantDecision
 	err := db.Transaction(func(tx *gorm.DB) error {
+		naming, err := orm.ReadGrantNaming(tx)
+		if err != nil {
+			return err
+		}
 		all, err := orm.LockDatabaseRowsInNamespace(tx, r.ClusterID, grant.Spec.Namespace)
 		if err != nil {
 			return err
@@ -732,11 +735,15 @@ func (r *OwnershipGrantReconciler) grantDatabaseNamespace(db *gorm.DB,
 			}
 		}
 		var source []orm.ManagedDatabase
-		names := map[string]bool{}
+		var names []string
 		for _, row := range inNamespace {
 			if row.ClusterId == grant.Spec.SourceCluster {
 				source = append(source, row)
-				names[row.DatabaseName] = true
+				if !slices.ContainsFunc(names, func(other string) bool {
+					return naming.SameName(other, row.DatabaseName)
+				}) {
+					names = append(names, row.DatabaseName)
+				}
 			}
 		}
 		if len(source) == 0 {
@@ -747,22 +754,23 @@ func (r *OwnershipGrantReconciler) grantDatabaseNamespace(db *gorm.DB,
 		// Only this cluster's rows for the names actually being taken over
 		// block: an unrelated own-cluster name in the same namespace is
 		// someone else's and does not pend the grant.
-		if message := r.blockingOwnDatabase(inNamespace, names, grant.Spec.Namespace); message != "" {
+		if message := r.blockingOwnDatabase(inNamespace, names, naming, grant.Spec.Namespace); message != "" {
 			decision.message = message
 			return errPendingDecision
 		}
-		sorted := slices.Sorted(maps.Keys(names))
+		slices.Sort(names)
 		// A reservation key is (cluster_id, name) with no namespace, so the
 		// upsert for a name would rewrite this cluster's row for that name
 		// bound to another namespace. Never move a reservation across
 		// namespaces implicitly: pend naming the row that holds it.
-		for _, name := range sorted {
+		for _, name := range names {
 			cross, err := orm.LockDatabaseRowsForName(tx, r.ClusterID, name)
 			if err != nil {
 				return err
 			}
 			for _, row := range cross {
-				if row.ClusterId == r.ClusterID && row.Namespace != grant.Spec.Namespace {
+				if row.ClusterId == r.ClusterID && row.Namespace != grant.Spec.Namespace &&
+					naming.SameName(row.DatabaseName, name) {
 					decision.message = fmt.Sprintf("ledger row %s of this cluster for %q is bound to namespace %q, not %q",
 						row.Uuid, name, row.Namespace, grant.Spec.Namespace)
 					return errPendingDecision
@@ -787,8 +795,8 @@ func (r *OwnershipGrantReconciler) grantDatabaseNamespace(db *gorm.DB,
 			"cluster_id = BINARY ? AND uuid IN ?", grant.Spec.SourceCluster, keys).Error; err != nil {
 			return fmt.Errorf("removing taken-over database rows: %w", err)
 		}
-		written := make([]string, 0, len(sorted))
-		for _, name := range sorted {
+		written := make([]string, 0, len(names))
+		for _, name := range names {
 			key, err := orm.WriteGrantedDatabaseTombstone(tx, r.ClusterID, string(grant.UID),
 				grant.Spec.Namespace, name)
 			if err != nil {
@@ -802,13 +810,23 @@ func (r *OwnershipGrantReconciler) grantDatabaseNamespace(db *gorm.DB,
 	return settled(decision, err, pending)
 }
 
-// blockingOwnDatabase reports this cluster's own rows whose database name is
-// one of names: a trusted one is never replaced, an untrusted one is not
-// takeable.
-func (r *OwnershipGrantReconciler) blockingOwnDatabase(rows []orm.ManagedDatabase, names map[string]bool,
-	namespace string) string {
+// blockingOwnDatabase reports this cluster's own rows whose database name
+// is one of names, matched by the server's case rules: a trusted one is
+// never replaced, an untrusted one is not takeable.
+func (r *OwnershipGrantReconciler) blockingOwnDatabase(rows []orm.ManagedDatabase, names []string,
+	naming orm.GrantNaming, namespace string) string {
 	for _, row := range rows {
-		if row.ClusterId != r.ClusterID || !names[row.DatabaseName] {
+		if row.ClusterId != r.ClusterID {
+			continue
+		}
+		matched := false
+		for _, name := range names {
+			if naming.SameName(row.DatabaseName, name) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			continue
 		}
 		if !row.Trusted {
