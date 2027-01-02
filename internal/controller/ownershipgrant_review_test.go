@@ -154,7 +154,7 @@ var _ = Describe("OwnershipGrant review fixes (#217)", func() {
 			Namespace: ns, Name: "review-own", DatabaseName: "review_own_db",
 		}
 		Expect(server.Create(&ownRow).Error).To(Succeed())
-		Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, "review-own-uid")).To(Succeed())
+		Expect(resignDatabaseRow(server, testClusterID, "review-own-uid")).To(Succeed())
 		DeferCleanup(func() {
 			server.Delete(&orm.ManagedDatabase{}, "uuid = ?", "review-own-uid")
 		})
@@ -204,7 +204,7 @@ var _ = Describe("OwnershipGrant review fixes (#217)", func() {
 		Expect(server.Create(&scoped).Error).To(Succeed())
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_users "+
 			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = 'review-host-uid'")
-		Expect(orm.AdminSweepResignUserRow(server, grantSourceCluster, "review-host-uid")).To(Succeed())
+		Expect(resignUserRow(server, grantSourceCluster, "review-host-uid")).To(Succeed())
 		DeferCleanup(func() {
 			server.Delete(&orm.ManagedUser{}, "uuid = ?", "review-host-uid")
 		})
@@ -279,7 +279,7 @@ var _ = Describe("OwnershipGrant review fixes (#217)", func() {
 			Namespace: isolatedNamespace, Name: "hidden", DatabaseName: name,
 		}
 		Expect(server.Create(&row).Error).To(Succeed())
-		Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, "hidden-uid")).To(Succeed())
+		Expect(resignDatabaseRow(server, testClusterID, "hidden-uid")).To(Succeed())
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases SET cluster_id = 'other' WHERE uuid = 'hidden-uid'")
 		DeferCleanup(func() {
 			server.Delete(&orm.ManagedDatabase{}, "uuid = ?", "hidden-uid")

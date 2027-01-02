@@ -161,7 +161,7 @@ var _ = Describe("Leases (#217)", func() {
 		// lease_until and signature change.
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
 			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 5 MINUTE) WHERE uuid = '"+uid+"'")
-		Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, uid)).To(Succeed())
+		Expect(resignDatabaseRow(server, testClusterID, uid)).To(Succeed())
 		due, err := orm.DatabaseRows(server, testClusterID, uid)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(due[uid].Trusted).To(BeTrue(), due[uid].UntrustedReason)
@@ -201,7 +201,7 @@ var _ = Describe("Leases (#217)", func() {
 		// Make the stored row due, then take a stale snapshot of it.
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
 			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 5 MINUTE) WHERE uuid = '"+uid+"'")
-		Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, uid)).To(Succeed())
+		Expect(resignDatabaseRow(server, testClusterID, uid)).To(Succeed())
 		rows, err := orm.DatabaseRows(server, testClusterID, uid)
 		Expect(err).ToNot(HaveOccurred())
 		stale := rows[uid]
@@ -210,7 +210,7 @@ var _ = Describe("Leases (#217)", func() {
 		// A concurrent writer renews the lease underneath the snapshot.
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
 			"SET lease_until = DATE_ADD(NOW(3), INTERVAL 1 HOUR) WHERE uuid = '"+uid+"'")
-		Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, uid)).To(Succeed())
+		Expect(resignDatabaseRow(server, testClusterID, uid)).To(Succeed())
 		concurrent, err := orm.DatabaseRows(server, testClusterID, uid)
 		Expect(err).ToNot(HaveOccurred())
 
@@ -363,7 +363,7 @@ var _ = Describe("Leases (#217)", func() {
 			Namespace: isolatedNamespace, Name: "foreign-obj", DatabaseName: "t19_db",
 		}
 		Expect(server.Create(&row).Error).To(Succeed())
-		Expect(orm.AdminSweepResignDatabaseRow(server, grantSourceCluster, "t19-uid")).To(Succeed())
+		Expect(resignDatabaseRow(server, grantSourceCluster, "t19-uid")).To(Succeed())
 		Expect(orm.HasLease(databaseLease(server, grantSourceCluster, "t19-uid"))).To(BeFalse())
 
 		cluster := newIsolatedCluster()
@@ -386,7 +386,7 @@ var _ = Describe("Leases (#217)", func() {
 		// The same row with a real, expired lease is taken over.
 		execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
 			"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = 't19-uid'")
-		Expect(orm.AdminSweepResignDatabaseRow(server, grantSourceCluster, "t19-uid")).To(Succeed())
+		Expect(resignDatabaseRow(server, grantSourceCluster, "t19-uid")).To(Succeed())
 		cluster.reconcileGrant(grant)
 		expectApplied(cluster.fetchGrant(grant))
 		gone, err := orm.DatabaseRows(server, grantSourceCluster, "t19-uid")
@@ -402,7 +402,7 @@ var _ = Describe("Leases (#217)", func() {
 			Namespace: isolatedNamespace, Name: "foreign-obj", Username: "t19-user", Host: "%",
 		}
 		Expect(server.Create(&row).Error).To(Succeed())
-		Expect(orm.AdminSweepResignUserRow(server, grantSourceCluster, "t19-user-uid")).To(Succeed())
+		Expect(resignUserRow(server, grantSourceCluster, "t19-user-uid")).To(Succeed())
 
 		cluster := newIsolatedCluster()
 		grant := addGrant(cluster, "takeover-t19-user", "grant-t19-user", mysqlv2alpha1.OwnershipGrantSpec{

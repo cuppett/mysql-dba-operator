@@ -380,44 +380,6 @@ func LedgerVerifier() *VerifierSet {
 	return ledgerVerifier
 }
 
-// AdminSweepResignDatabaseRow signs the stored database row again, under the
-// current signer and for the connection's server identity. It exists for the
-// C3 rotation re-sign sweep, run by an administrator over rows the operator
-// itself wrote; it signs whatever row it finds, so a reconcile path must
-// never call it — that would launder any untrusted row into a trusted one.
-func AdminSweepResignDatabaseRow(gormDB *gorm.DB, clusterID string, uuid string) error {
-	serverID, err := requireServerIdentity(gormDB)
-	if err != nil {
-		return err
-	}
-	var row ManagedDatabase
-	if err := gormDB.First(&row, "cluster_id = BINARY ? AND uuid = ?", clusterID, uuid).Error; err != nil {
-		return fmt.Errorf("reading the row to resign: %w", err)
-	}
-	if err := signDatabaseRow(&row, serverID); err != nil {
-		return err
-	}
-	return gormDB.Exec("UPDATE "+DatabaseName+".managed_databases SET signature = ? WHERE cluster_id = BINARY ? AND uuid = ?",
-		row.Signature, clusterID, uuid).Error
-}
-
-// AdminSweepResignUserRow is AdminSweepResignDatabaseRow for a user row.
-func AdminSweepResignUserRow(gormDB *gorm.DB, clusterID string, uuid string) error {
-	serverID, err := requireServerIdentity(gormDB)
-	if err != nil {
-		return err
-	}
-	var row ManagedUser
-	if err := gormDB.First(&row, "cluster_id = BINARY ? AND uuid = ?", clusterID, uuid).Error; err != nil {
-		return fmt.Errorf("reading the row to resign: %w", err)
-	}
-	if err := signUserRow(&row, serverID); err != nil {
-		return err
-	}
-	return gormDB.Exec("UPDATE "+DatabaseName+".managed_users SET signature = ? WHERE cluster_id = BINARY ? AND uuid = ?",
-		row.Signature, clusterID, uuid).Error
-}
-
 func signDatabaseRow(row *ManagedDatabase, serverID string) error {
 	if serverID == "" {
 		return errors.New("no server identity is configured for this connection")

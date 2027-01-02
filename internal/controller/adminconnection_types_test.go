@@ -135,7 +135,7 @@ var _ = Describe("AdminConnection_Types", func() {
 				tx := gormDB.Create(managedDatabase)
 				Expect(tx.Error).ToNot(HaveOccurred())
 				// Signed, as the operator would have written it.
-				Expect(orm.AdminSweepResignDatabaseRow(gormDB, testClusterID, managedDatabase.Uuid)).To(Succeed())
+				Expect(resignDatabaseRow(gormDB, testClusterID, managedDatabase.Uuid)).To(Succeed())
 			}
 
 			if createDb {
@@ -193,7 +193,7 @@ var _ = Describe("AdminConnection_Types", func() {
 				other := *managedDatabase
 				other.Uuid = otherUID
 				Expect(gormDB.Create(&other).Error).To(Succeed())
-				Expect(orm.AdminSweepResignDatabaseRow(gormDB, testClusterID, otherUID)).To(Succeed())
+				Expect(resignDatabaseRow(gormDB, testClusterID, otherUID)).To(Succeed())
 				DeferCleanup(func() {
 					Expect(gormDB.Delete(&orm.ManagedDatabase{}, "uuid = ?", otherUID).Error).To(Succeed())
 				})
@@ -212,7 +212,7 @@ var _ = Describe("AdminConnection_Types", func() {
 				other.Uuid = otherUID
 				other.DatabaseName = "Mine-Check"
 				Expect(gormDB.Create(&other).Error).To(Succeed())
-				Expect(orm.AdminSweepResignDatabaseRow(gormDB, testClusterID, otherUID)).To(Succeed())
+				Expect(resignDatabaseRow(gormDB, testClusterID, otherUID)).To(Succeed())
 				DeferCleanup(func() {
 					Expect(gormDB.Delete(&orm.ManagedDatabase{}, "uuid = ?", otherUID).Error).To(Succeed())
 				})
@@ -307,7 +307,7 @@ var _ = Describe("AdminConnection_Types", func() {
 				tx := gormDB.Create(managedUser)
 				Expect(tx.Error).ToNot(HaveOccurred())
 				// Signed, as the operator would have written it.
-				Expect(orm.AdminSweepResignUserRow(gormDB, testClusterID, managedUser.Uuid)).To(Succeed())
+				Expect(resignUserRow(gormDB, testClusterID, managedUser.Uuid)).To(Succeed())
 			}
 
 			if createUser {
@@ -334,7 +334,7 @@ var _ = Describe("AdminConnection_Types", func() {
 				other := *managedUser
 				other.Uuid = otherUID
 				Expect(gormDB.Create(&other).Error).To(Succeed())
-				Expect(orm.AdminSweepResignUserRow(gormDB, testClusterID, otherUID)).To(Succeed())
+				Expect(resignUserRow(gormDB, testClusterID, otherUID)).To(Succeed())
 				DeferCleanup(func() {
 					Expect(gormDB.Delete(&orm.ManagedUser{}, "uuid = ?", otherUID).Error).To(Succeed())
 				})

@@ -96,7 +96,7 @@ func foreignDatabaseRow(server *gorm.DB, clusterID, uid, namespace, name string)
 	Expect(server.Create(&row).Error).To(Succeed())
 	execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
 		"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = "+quoteSQL(uid))
-	Expect(orm.AdminSweepResignDatabaseRow(server, clusterID, uid)).To(Succeed())
+	Expect(resignDatabaseRow(server, clusterID, uid)).To(Succeed())
 }
 
 // foreignDatabaseTombstone writes a signed tombstone of another cluster.
@@ -107,7 +107,7 @@ func foreignDatabaseTombstone(server *gorm.DB, clusterID, namespace, name string
 		Namespace: namespace, Name: "foreign-obj", DatabaseName: name,
 	}
 	Expect(server.Create(&row).Error).To(Succeed())
-	Expect(orm.AdminSweepResignDatabaseRow(server, clusterID, row.Uuid)).To(Succeed())
+	Expect(resignDatabaseRow(server, clusterID, row.Uuid)).To(Succeed())
 }
 
 // foreignUserRow writes a signed owner row of another cluster for an
@@ -121,7 +121,7 @@ func foreignUserRow(server *gorm.DB, clusterID, uid, namespace, name string) {
 	Expect(server.Create(&row).Error).To(Succeed())
 	execSQL(server, "UPDATE "+orm.DatabaseName+".managed_users "+
 		"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = "+quoteSQL(uid))
-	Expect(orm.AdminSweepResignUserRow(server, clusterID, uid)).To(Succeed())
+	Expect(resignUserRow(server, clusterID, uid)).To(Succeed())
 }
 
 var _ = Describe("Ownership grants (#217)", func() {

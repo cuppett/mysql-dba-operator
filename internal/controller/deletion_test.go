@@ -200,9 +200,9 @@ var _ = Describe("Deleting resources", func() {
 			// The re-keyed row still verifies under its new key: it is
 			// another owner's signed row, not a tampered one.
 			if kind == "database" {
-				Expect(orm.AdminSweepResignDatabaseRow(server, testClusterID, "another-owner")).To(Succeed())
+				Expect(resignDatabaseRow(server, testClusterID, "another-owner")).To(Succeed())
 			} else {
-				Expect(orm.AdminSweepResignUserRow(server, testClusterID, "another-owner")).To(Succeed())
+				Expect(resignUserRow(server, testClusterID, "another-owner")).To(Succeed())
 			}
 			DeferCleanup(func() {
 				Expect(server.Where("uuid = ?", "another-owner").Delete(ledger).Error).To(Succeed())
