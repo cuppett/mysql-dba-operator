@@ -121,6 +121,10 @@ spec:
                 size(self.sourceCluster) > 0)'
             - message: name must not be empty when set
               rule: '!has(self.name) || size(self.name) > 0'
+            - message: name is at most 32 characters for DatabaseUser grants, because
+                managed_users.username is VARCHAR(32)
+              rule: '!(self.resource == ''DatabaseUser'') || !has(self.name) || size(self.name)
+                <= 32'
           status:
             description: status of the OwnershipGrant.
             properties:

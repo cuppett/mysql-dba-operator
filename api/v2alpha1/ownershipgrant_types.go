@@ -53,6 +53,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="!(self.action == 'Adopt') || (has(self.name) && size(self.name) > 0)",message="name is required for Adopt"
 // +kubebuilder:validation:XValidation:rule="!(self.action == 'Takeover') || (has(self.sourceCluster) && size(self.sourceCluster) > 0)",message="sourceCluster is required for Takeover"
 // +kubebuilder:validation:XValidation:rule="!has(self.name) || size(self.name) > 0",message="name must not be empty when set"
+// +kubebuilder:validation:XValidation:rule="!(self.resource == 'DatabaseUser') || !has(self.name) || size(self.name) <= 32",message="name is at most 32 characters for DatabaseUser grants, because managed_users.username is VARCHAR(32)"
 type OwnershipGrantSpec struct {
 	// serverRef names the AdminConnection for the server whose ledger is
 	// affected. The grant is cluster-scoped, so serverRef.namespace is
