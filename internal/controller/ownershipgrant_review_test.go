@@ -95,7 +95,16 @@ var _ = Describe("OwnershipGrant review fixes (#217)", func() {
 		DeferCleanup(forgetOnServer, server, []string{name}, []string{})
 
 		// A row seeded at this resource's UID, signed for another cluster.
-		foreignDatabaseRow(server, foreignCluster, "seeded-uid", isolatedNamespace, name)
+		// It carries our key: a cluster sharing this key (a clone, or a
+		// disaster-recovery rebuild) writes rows that verify under our
+		// verifier set, and the upsert must not overwrite them. Rows
+		// signed with a genuinely foreign key do not verify here at all.
+		row := orm.ManagedDatabase{
+			Uuid: "seeded-uid", ClusterId: foreignCluster,
+			Namespace: isolatedNamespace, Name: "foreign-obj", DatabaseName: name,
+		}
+		Expect(server.Create(&row).Error).To(Succeed())
+		Expect(resignDatabaseRow(server, foreignCluster, "seeded-uid")).To(Succeed())
 		rows, err := orm.DatabaseRows(server, foreignCluster, "seeded-uid")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(rows["seeded-uid"].Trusted).To(BeTrue())

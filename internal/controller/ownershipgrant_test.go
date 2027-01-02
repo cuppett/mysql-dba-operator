@@ -86,7 +86,9 @@ func expectPending(grant *mysqlv2alpha1.OwnershipGrant, messageSubstr string) {
 // foreignDatabaseRow writes a signed owner row of another cluster, with a
 // real lease already expired: the C2 lease guard only takes over owner
 // rows whose lease has lapsed, so fixtures for takeable rows must carry
-// one. The lease is set by SQL and the row re-signed over it.
+// one. The lease is set by SQL and the row re-signed over it. The row is
+// signed with a foreign keypair, as the other cluster's operator would
+// have: it never verifies under this cluster's verifier set.
 func foreignDatabaseRow(server *gorm.DB, clusterID, uid, namespace, name string) {
 	GinkgoHelper()
 	row := orm.ManagedDatabase{
@@ -96,10 +98,11 @@ func foreignDatabaseRow(server *gorm.DB, clusterID, uid, namespace, name string)
 	Expect(server.Create(&row).Error).To(Succeed())
 	execSQL(server, "UPDATE "+orm.DatabaseName+".managed_databases "+
 		"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = "+quoteSQL(uid))
-	Expect(resignDatabaseRow(server, clusterID, uid)).To(Succeed())
+	Expect(resignDatabaseRowWith(server, clusterID, uid, foreignLedgerSigner())).To(Succeed())
 }
 
-// foreignDatabaseTombstone writes a signed tombstone of another cluster.
+// foreignDatabaseTombstone writes a signed tombstone of another cluster,
+// signed with a foreign keypair as foreignDatabaseRow.
 func foreignDatabaseTombstone(server *gorm.DB, clusterID, namespace, name string) {
 	GinkgoHelper()
 	row := orm.ManagedDatabase{
@@ -107,7 +110,7 @@ func foreignDatabaseTombstone(server *gorm.DB, clusterID, namespace, name string
 		Namespace: namespace, Name: "foreign-obj", DatabaseName: name,
 	}
 	Expect(server.Create(&row).Error).To(Succeed())
-	Expect(resignDatabaseRow(server, clusterID, row.Uuid)).To(Succeed())
+	Expect(resignDatabaseRowWith(server, clusterID, row.Uuid, foreignLedgerSigner())).To(Succeed())
 }
 
 // foreignUserRow writes a signed owner row of another cluster for an
@@ -121,7 +124,7 @@ func foreignUserRow(server *gorm.DB, clusterID, uid, namespace, name string) {
 	Expect(server.Create(&row).Error).To(Succeed())
 	execSQL(server, "UPDATE "+orm.DatabaseName+".managed_users "+
 		"SET lease_until = DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE uuid = "+quoteSQL(uid))
-	Expect(resignUserRow(server, clusterID, uid)).To(Succeed())
+	Expect(resignUserRowWith(server, clusterID, uid, foreignLedgerSigner())).To(Succeed())
 }
 
 var _ = Describe("Ownership grants (#217)", func() {
