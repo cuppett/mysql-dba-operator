@@ -586,11 +586,14 @@ func LockUserRowsInNamespace(tx *gorm.DB, clusterID string, namespace string) ([
 	return records, nil
 }
 
-// ServerNow reads the server's clock, NOW(3). Lease decisions compare a
-// row's lease_until against the server's time, never a cluster clock.
+// ServerNow reads the server's clock, UTC_TIMESTAMP(3). Lease decisions
+// compare a row's lease_until against the server's time, never a cluster
+// clock. UTC_TIMESTAMP is used, not NOW(3), because NOW follows the
+// session time zone: a DST jump forward would end every lease an hour
+// early.
 func ServerNow(gormDB *gorm.DB) (time.Time, error) {
 	var now time.Time
-	if err := gormDB.Raw("SELECT NOW(3)").Scan(&now).Error; err != nil {
+	if err := gormDB.Raw("SELECT UTC_TIMESTAMP(3)").Scan(&now).Error; err != nil {
 		return time.Time{}, fmt.Errorf("reading the server clock: %w", err)
 	}
 	return now, nil

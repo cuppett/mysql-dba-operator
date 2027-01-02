@@ -437,6 +437,27 @@ var _ = Describe("Leases (#217)", func() {
 		Expect(gone).To(BeEmpty())
 	})
 
+	It("ServerNow ignores the session time zone", func() {
+		server := serverDB()
+		sqlDB, err := server.DB()
+		Expect(err).ToNot(HaveOccurred())
+		// One pooled connection, so the session time zone set here is the
+		// one ServerNow reads through. NOW(3) is five and a half hours
+		// ahead of UTC on this session, so a NOW-based ServerNow would be
+		// off by that much.
+		sqlDB.SetMaxOpenConns(1)
+		execSQL(server, "SET time_zone = '+05:30'")
+
+		var local, utc time.Time
+		Expect(server.Raw("SELECT NOW(3)").Scan(&local).Error).To(Succeed())
+		Expect(server.Raw("SELECT UTC_TIMESTAMP(3)").Scan(&utc).Error).To(Succeed())
+		Expect(local.Sub(utc)).To(BeNumerically(">", 5*time.Hour))
+
+		now, err := orm.ServerNow(server)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(now.Sub(utc)).To(BeNumerically("~", 0, 2*time.Second))
+	})
+
 	It("owner rows carry a real lease and tombstones never do", func() {
 		server := serverDB()
 		DeferCleanup(forgetOnServer, server, []string{"lease-shape_db"}, []string{})

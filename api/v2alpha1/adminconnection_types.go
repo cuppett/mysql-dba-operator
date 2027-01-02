@@ -123,7 +123,7 @@ type AdminConnectionSpec struct {
 
 	// leaseTimeout is how long an ownership row keeps its claim without a
 	// renewal from its owner. Default 24h, minimum 10s. Owner rows are
-	// stamped server NOW(3) + leaseTimeout and renewed at half-life.
+	// stamped server UTC_TIMESTAMP(3) + leaseTimeout and renewed at half-life.
 	// +optional
 	// +default="24h"
 	// +kubebuilder:validation:MinLength=2
