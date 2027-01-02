@@ -100,7 +100,7 @@ grant's namespace: the grant deletes the source cluster's row(s) and
 writes its own signed `ts:` reservation, after which the tenant adopts as
 above. Only rows whose `cluster_id` is `sourceCluster` are ever deleted
 — the grant's sole privilege — and only once their `lease_until` is at
-or before the server's `NOW(3)`; a trusted own-cluster row is never
+or before the server's `UTC_TIMESTAMP(3)`; a trusted own-cluster row is never
 replaced, and rows of other clusters are never touched (they still bind
 the name by the ordinary claim rules). Omit `name` to take over every
 row of `sourceCluster` in the namespace, owner rows and `ts:` rows
@@ -132,7 +132,7 @@ stay pending while it runs. The wait is bounded by the source cluster's
 the `AdminConnection` on the source cluster, not from the taking
 cluster's. Lowering `leaseTimeout` on the source cluster's `AdminConnection`
 **does not shorten leases already stamped**: rows keep the `lease_until`
-they were written with (`server NOW(3) + leaseTimeout` at write time), and
+they were written with (`server UTC_TIMESTAMP(3) + leaseTimeout` at write time), and
 the renewal loop compares the *remaining* lease against half the **new**
 timeout, so a lowered value only shortens leases stamped after the change.
 Pre-flight for a fast promotion is therefore either to lower `leaseTimeout`
@@ -150,8 +150,12 @@ in the signature is the `AdminConnection`'s namespace/name, so an
 `AdminConnection` may be deleted and re-created freely without orphaning
 the rows it wrote. One `AdminConnection` per managed server is the
 supported topology: a second `AdminConnection` to the same server, under
-a different namespace/name, sees the first one's rows as another server's
-and cannot own them.
+a different namespace/name, does **not** see the first one's rows as
+another server's — both share the cluster's `cluster_id`, so each
+reports the other's rows as untrusted-own (the payload's server identity
+differs) and neither may own them. Do not delete healthy rows to clear
+the resulting `LedgerVerifiable` condition; use one `AdminConnection`
+per server.
 
 What happens on adoption:
 
@@ -305,8 +309,20 @@ This is the one documented exception to the rule above that a claimed
 owner row must never be deleted by hand: a tampered row can never
 verify again, and the operator will not remove it on its own. Delete
 the row, scoped by `uuid` and `cluster_id`, as in the abandoned-owner
-case above. The resource then needs an `Adopt` grant (procedure 1) or
-re-creation: the database or account itself is untouched by the
+case above. Use the `cluster_id` the row **currently** carries, not
+the one it was written with: if the tampering edited `cluster_id`, a
+`DELETE` scoped by the original value matches nothing. Read the row
+first (`SELECT cluster_id FROM ... WHERE uuid = ...`) and delete with
+the value now stored. The resource then needs an `Adopt` grant
+(procedure 1) or re-creation: the database or account itself is untouched by the
 deletion of its ledger row, and the operator re-records it only once
 ownership is authorized again.
+
+> **Two `AdminConnection`s to one server.** If a second
+> `AdminConnection` to the same server, under a different namespace/name,
+> reports the first one's rows as untrusted, that is expected and the
+> rows are healthy: both share the cluster's `cluster_id`, so each
+> sees the other's rows as untrusted-own. Do not delete them to clear
+> the `LedgerVerifiable` condition — keep one `AdminConnection` per
+> managed server.
 

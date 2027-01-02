@@ -43,14 +43,20 @@ so any cross-cluster fact must live in the ledger.
    One process-wide key signs every AdminConnection, so the server identity is
    what stops a SQL principal copying a signed `ts:` reservation (or any row)
    from server A's ledger to server B's: the payload was produced for server
-   A, so it fails verification on B. Payload version `v2` (the prefix changed
+   A, so it fails verification on B — unless the same-named
+   `AdminConnection` (same namespace/name) is re-pointed or re-created
+   against B, in which case the identity matches again and the rows verify.
+   Payload version `v2` (the prefix changed
    from `v1` when the server identity was added; no released installs, no
    migration — rows signed under `v1` fail closed). The identity is
    namespace/name, not the UID, so deleting and re-creating an
    `AdminConnection` does not orphan the rows it wrote; one
    `AdminConnection` per managed server is the supported topology, and a
-   second one to the same server under a different namespace/name sees
-   the first one's rows as another server's. The envelope stays `v2`:
+   second one to the same server under a different namespace/name does
+   not see the first one's rows as another server's: both share the
+   cluster's `cluster_id`, so each reports the other's rows as
+   untrusted-own (different server identity in the payload), and neither
+   may own them. The envelope stays `v2`:
    the structure is unchanged and there are no released installs to
    migrate.
    `alg` is explicit (`ES256`, `MLDSA44/65/87`, ...). The envelope shape
@@ -115,11 +121,11 @@ so any cross-cluster fact must live in the ledger.
    no keyring, no cross-account key policy: each cluster signs with its own key
    and every handover is an audited Kubernetes object.
 6. **The lease.** Owner rows (`uuid`, `cr:`, `rn:`) carry
-   `lease_until = server NOW(3) + leaseTimeout`, inside the signature.
+   `lease_until = server UTC_TIMESTAMP(3) + leaseTimeout`, inside the signature.
    Tombstones carry the **epoch sentinel** `1970-01-01 00:00:00.000` —
    the column default and what `stampLease` writes — for no lease; a zero
    `time.Time` reads the same way (no lease). The owner renews on its recheck loop when
-   `lease_until − NOW(3) < leaseTimeout/2`, as a compare-and-swap on the old
+   `lease_until − UTC_TIMESTAMP(3) < leaseTimeout/2`, as a compare-and-swap on the old
    signature; the requeue becomes `min(recheckInterval, leaseTimeout/4)`.
    `leaseTimeout` is `AdminConnection.spec.leaseTimeout` (default `24h`,
    minimum `10s`) and is a **writer-side** policy: the taker compares the

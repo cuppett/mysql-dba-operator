@@ -154,7 +154,7 @@ frees the name for any cluster and namespace). Each axis defaults to
 <code>10s</code>) is how long an ownership row keeps its claim without a
 renewal from its owner. Owner rows (<code>uuid</code>, <code>cr:</code>,
 <code>rn:</code>) carry a real lease inside their signature,
-<code>lease_until = server NOW(3) + leaseTimeout</code>; the owner renews it
+<code>lease_until = server UTC_TIMESTAMP(3) + leaseTimeout</code>; the owner renews it
 on its recheck loop when less than half the timeout remains, as a
 compare-and-swap on the old signature, and requeues at
 <code>min(recheckInterval, leaseTimeout/4)</code>. With the default 24h
@@ -284,8 +284,10 @@ key is separate: restore the key Secret (or KMS key, later) and keep the old
 grant; an <code>AdminConnection</code> may be re-created freely, since the
 server identity in the signature is its namespace/name, not its UID. Do not
 hand-edit a row's <code>cluster_id</code> in SQL: the signature covers it, so
-the row becomes untrusted. Legacy rows written before cluster ids carry no
-cluster id, and the first operator to upgrade stamps them all with its own id.</p>
+the row becomes untrusted. Legacy rows written before signing carry no
+signature, so they are unsigned and untrusted: they block their name and
+are not stamped or adopted as-is; delete the row and authorize the name
+again with an <code>OwnershipGrant</code>.</p>
 
 If the operator cannot tell whether the owner still exists, as when its
 namespace is not watched, the name is not taken and
